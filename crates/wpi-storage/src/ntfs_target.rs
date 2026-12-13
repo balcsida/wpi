@@ -1,0 +1,417 @@
+//! Files of an NTFS volume, read and patched in place.
+
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
+
+use wpi_patch::{PatchTarget, split_relative_path};
+
+use crate::journal::JournalState;
+use crate::ntfs_volume::{Located, Volume, check_readable, pieces_of, read_range};
+use crate::record::FileRecord;
+use crate::{Error, Result};
+
+/// The largest file that is read into memory as a whole.
+const MAX_FILE_SIZE: u64 = 1 << 31;
+
+/// How the system that used an NTFS volume last has left it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VolumeState {
+    /// What the journal of the volume says.
+    pub journal: JournalState,
+    /// Whether the volume is marked as dirty, which makes Windows check it
+    /// at the next start.
+    pub dirty: bool,
+}
+
+impl VolumeState {
+    /// Returns whether it is safe to write below the file system: the
+    /// journal holds nothing that Windows would still apply, and no check of
+    /// the volume is pending.
+    pub fn is_clean(&self) -> bool {
+        self.problem().is_none()
+    }
+
+    fn problem(&self) -> Option<&'static str> {
+        match self.journal {
+            JournalState::Unclean => Some("its journal holds changes that Windows still applies"),
+            JournalState::Unknown => Some("its journal cannot be read"),
+            JournalState::Clean | JournalState::Empty | JournalState::Idle if self.dirty => {
+                Some("it is marked for a check")
+            }
+            JournalState::Clean | JournalState::Empty | JournalState::Idle => None,
+        }
+    }
+}
+
+/// A run of clusters of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Extent {
+    /// Offset in the file of the first byte of the run.
+    pub file_offset: u64,
+    /// Length of the run in bytes: a whole number of clusters.
+    pub len: u64,
+    /// Offset on the volume of the first byte of the run. `None` for a part
+    /// of a sparse file that has no clusters and reads as zeros.
+    pub volume_offset: Option<u64>,
+}
+
+/// Where the content of a file is stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileStorage {
+    /// In the record of the file in the master file table, which small files
+    /// are.
+    Resident {
+        /// Offset on the volume of the record.
+        record_offset: u64,
+        /// Size of the record in bytes.
+        record_len: u64,
+        /// Offset of the content in the record, after the update sequence of
+        /// the record was removed. On the volume, the last two bytes of
+        /// every 512 bytes of a record are kept elsewhere in the record.
+        value_offset: u64,
+    },
+    /// In clusters of the volume.
+    Clusters {
+        /// The runs, in the order of the file. More than one run is a
+        /// fragmented file.
+        extents: Vec<Extent>,
+    },
+}
+
+/// Where the content of a file lies on its NTFS volume, and how it is stored.
+///
+/// The content is the unnamed data stream. Alternate data streams cannot be
+/// named in a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileLayout {
+    /// Number of the record of the file in the master file table.
+    pub record_number: u64,
+    /// Number of directory entries that name the file: its hard links, and
+    /// the short 8.3 names that they have. Every name leads to the same
+    /// content, so a change through one name shows through all of them.
+    pub link_count: u16,
+    /// Size of the file in bytes.
+    pub size: u64,
+    /// How much of the file was ever written. NTFS reads everything after it
+    /// as zeros, whatever the clusters hold.
+    pub initialized_size: u64,
+    /// Whether NTFS stores the content compressed.
+    pub compressed: bool,
+    /// Whether NTFS stores the content encrypted (EFS).
+    pub encrypted: bool,
+    /// Whether the file is marked as sparse.
+    pub sparse: bool,
+    /// Where the content is.
+    pub storage: FileStorage,
+}
+
+impl FileLayout {
+    /// Returns whether the content is in the record of the file.
+    pub fn is_resident(&self) -> bool {
+        matches!(self.storage, FileStorage::Resident { .. })
+    }
+
+    /// The runs of clusters of the file. A resident file has none.
+    pub fn extents(&self) -> &[Extent] {
+        match &self.storage {
+            FileStorage::Resident { .. } => &[],
+            FileStorage::Clusters { extents } => extents,
+        }
+    }
+
+    /// The byte ranges of the volume that a write to the file can change:
+    /// its record when it is resident, or else its clusters.
+    pub fn volume_ranges(&self) -> Vec<Range<u64>> {
+        match &self.storage {
+            FileStorage::Resident {
+                record_offset,
+                record_len,
+                ..
+            } => {
+                let record = *record_offset..record_offset + record_len;
+                vec![record]
+            }
+            FileStorage::Clusters { extents } => extents
+                .iter()
+                .filter_map(|extent| {
+                    extent
+                        .volume_offset
+                        .map(|offset| offset..offset + extent.len)
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The files of an NTFS volume as a [`PatchTarget`]: the MainOS partition of
+/// a phone in Mass Storage mode, or an image of it.
+///
+/// On Windows the C# patches the files of the phone through the drive letter
+/// that Windows gives the volume. Linux and macOS do not mount the volume in
+/// a way that can be relied on, and an image is not mounted at all, so this
+/// target works on the volume itself. It finds a file by its path, without
+/// regard to case, and writes the new bytes straight to the clusters of the
+/// file. Nothing else on the volume changes: no time stamp, no journal entry,
+/// no change journal record. A file cannot grow or shrink.
+///
+/// `T` is the storage of the volume: a [`PartitionStream`](crate::PartitionStream),
+/// a file with the image of the partition, or a `Cursor` over its bytes. It
+/// has to start at the boot sector of the volume.
+///
+/// # What is refused
+///
+/// Reading and writing fail with a clear error instead of doing something
+/// that could be wrong. The error is found with
+/// [`Error::from_patch_error`]:
+///
+/// * A volume that is encrypted with BitLocker: [`Error::BitLocker`], from
+///   [`new`](Self::new).
+/// * A file whose content NTFS stores compressed ([`Error::Compressed`]) or
+///   encrypted ([`Error::Encrypted`]).
+/// * A write to a part of a sparse file that has no clusters
+///   ([`Error::SparseRange`]), and a write past the initialised size of a
+///   file ([`Error::BeyondInitializedSize`]). Both would need changes to the
+///   file system structures.
+/// * A path that leads through or to a reparse point, such as a junction or
+///   a symbolic link ([`Error::ReparsePoint`]), a directory, and a file of
+///   the file system itself like `$MFT` ([`Error::NotAFile`]).
+/// * Any write to a volume that was not shut down cleanly
+///   ([`Error::UncleanVolume`]), unless
+///   [`allow_unclean_volume`](Self::allow_unclean_volume) was called. See
+///   [`JournalState::Unclean`].
+///
+/// Small files, whose content is in a record of the file table, fragmented
+/// files, files with an attribute list, files with alternate data streams
+/// and files with several hard links are handled.
+///
+/// # Windows
+///
+/// Windows does not allow a write to the sectors of a volume that it has
+/// mounted. Use the drive letter of the volume there, with
+/// [`mounted_target`](crate::mounted_target).
+///
+/// ```
+/// # fn patch(
+/// #     disk: wpi_storage::FileDisk,
+/// #     engine: &wpi_patch::PatchEngine,
+/// # ) -> Result<(), Box<dyn std::error::Error>> {
+/// use wpi_storage::{MassStorage, NtfsTarget};
+///
+/// let mut storage = MassStorage::new(disk);
+/// let mut main_os = NtfsTarget::new(storage.partition_stream("MainOS")?)?;
+/// engine.patch(&mut main_os, "SecureBootHack-MainOS")?;
+/// # Ok(())
+/// # }
+/// ```
+pub struct NtfsTarget<T> {
+    fs: T,
+    volume: Volume,
+    state: VolumeState,
+    allow_unclean: bool,
+}
+
+impl<T> std::fmt::Debug for NtfsTarget<T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NtfsTarget")
+            .field("size", &self.volume.ntfs.size())
+            .field("cluster_size", &self.volume.ntfs.cluster_size())
+            .field("state", &self.state)
+            .field("allow_unclean", &self.allow_unclean)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T: Read + Write + Seek> NtfsTarget<T> {
+    /// Opens the NTFS volume that `fs` holds.
+    ///
+    /// Fails with [`Error::BitLocker`] when the volume is encrypted, and with
+    /// [`Error::NotNtfs`] when it holds something else.
+    pub fn new(mut fs: T) -> Result<Self> {
+        let volume = Volume::open(&mut fs)?;
+        let state = volume.state(&mut fs)?;
+        Ok(NtfsTarget {
+            fs,
+            volume,
+            state,
+            allow_unclean: false,
+        })
+    }
+
+    /// Allows writing to a volume that was not shut down cleanly.
+    ///
+    /// Only do this when the user knows what it means. See
+    /// [`JournalState::Unclean`].
+    pub fn allow_unclean_volume(mut self, allow: bool) -> Self {
+        self.allow_unclean = allow;
+        self
+    }
+
+    /// How the volume was left.
+    pub fn state(&self) -> VolumeState {
+        self.state
+    }
+
+    /// Size of a cluster of the volume in bytes.
+    pub fn cluster_size(&self) -> u32 {
+        self.volume.ntfs.cluster_size()
+    }
+
+    /// Size of the volume in bytes, from its boot sector.
+    pub fn size(&self) -> u64 {
+        self.volume.ntfs.size()
+    }
+
+    /// Gives the storage back.
+    pub fn into_inner(self) -> T {
+        self.fs
+    }
+
+    /// Tells where the content of a file lies on the volume.
+    ///
+    /// Fails with [`wpi_patch::Error::FileNotFound`] when there is no such
+    /// file. A compressed or encrypted file has a layout, although it can be
+    /// neither read nor written.
+    pub fn layout(&mut self, path: &str) -> wpi_patch::Result<FileLayout> {
+        Ok(self.locate(path)?.layout)
+    }
+
+    /// Finds the file that a path names and the place of its content.
+    fn locate(&mut self, path: &str) -> wpi_patch::Result<Located> {
+        let components = split_relative_path(path)?;
+        match self.volume.locate(&mut self.fs, path, &components) {
+            Ok(Some(located)) => Ok(located),
+            Ok(None) => Err(wpi_patch::Error::FileNotFound(path.to_owned())),
+            Err(error) => Err(patch_error(path, error)),
+        }
+    }
+
+    /// Writes inside a file whose place is known. The range was checked
+    /// against the size of the file.
+    fn write_located(
+        &mut self,
+        located: &Located,
+        path: &str,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let layout = &located.layout;
+        let end = offset + bytes.len() as u64;
+
+        if !self.allow_unclean
+            && let Some(problem) = self.state.problem()
+        {
+            return Err(Error::UncleanVolume(problem));
+        }
+        check_readable(layout, path)?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        if end > layout.initialized_size {
+            return Err(Error::BeyondInitializedSize {
+                path: path.to_owned(),
+                offset,
+                len: bytes.len(),
+                initialized_size: layout.initialized_size,
+            });
+        }
+
+        match &layout.storage {
+            FileStorage::Resident {
+                record_offset,
+                value_offset,
+                ..
+            } => {
+                // The record is read again and written back as a whole, with
+                // its update sequence put back in.
+                let record_size = self.volume.ntfs.file_record_size() as usize;
+                let mut record = FileRecord::read(&mut self.fs, *record_offset, record_size)?;
+                let start = (*value_offset + offset) as usize;
+                let place = record
+                    .data
+                    .get_mut(start..start + bytes.len())
+                    .ok_or_else(|| {
+                        Error::corrupt(*record_offset, "the content reaches past its record")
+                    })?;
+                place.copy_from_slice(bytes);
+                record.write(&mut self.fs)?;
+            }
+            FileStorage::Clusters { extents } => {
+                // Everything is checked before the first byte is written.
+                let pieces = pieces_of(extents, offset, end);
+                if let Some(hole) = pieces.iter().find(|piece| piece.volume_offset.is_none()) {
+                    return Err(Error::SparseRange {
+                        path: path.to_owned(),
+                        offset: hole.file_offset,
+                    });
+                }
+                for piece in pieces {
+                    let Some(position) = piece.volume_offset else {
+                        continue;
+                    };
+                    let start = (piece.file_offset - offset) as usize;
+                    let data = &bytes[start..start + piece.len as usize];
+                    self.fs
+                        .seek(SeekFrom::Start(position))
+                        .and_then(|_| self.fs.write_all(data))
+                        .map_err(|source| Error::volume_io("write", position, source))?;
+                }
+            }
+        }
+        self.fs
+            .flush()
+            .map_err(|source| Error::volume_io("flush", 0, source))
+    }
+}
+
+impl<T: Read + Write + Seek> PatchTarget for NtfsTarget<T> {
+    fn exists(&mut self, path: &str) -> wpi_patch::Result<bool> {
+        let components = split_relative_path(path)?;
+        match self.volume.resolve(&mut self.fs, &components) {
+            Ok(Some(file)) => Ok(!file.is_directory()),
+            Ok(None) => Ok(false),
+            Err(error) => Err(patch_error(path, error)),
+        }
+    }
+
+    fn read(&mut self, path: &str) -> wpi_patch::Result<Vec<u8>> {
+        let located = self.locate(path)?;
+        let size = located.layout.size;
+        if size > MAX_FILE_SIZE {
+            let error = Error::FileTooLarge {
+                path: path.to_owned(),
+                size,
+            };
+            return Err(patch_error(path, error));
+        }
+        read_range(&mut self.fs, &located, path, 0, size as usize)
+            .map_err(|error| patch_error(path, error))
+    }
+
+    fn write_at(&mut self, path: &str, offset: u64, bytes: &[u8]) -> wpi_patch::Result<()> {
+        let located = self.locate(path)?;
+        let size = located.layout.size;
+        let fits = u64::try_from(bytes.len())
+            .ok()
+            .and_then(|len| offset.checked_add(len))
+            .is_some_and(|end| end <= size);
+        if !fits {
+            return Err(wpi_patch::Error::OutOfBounds {
+                path: path.to_owned(),
+                offset,
+                len: bytes.len(),
+                size,
+            });
+        }
+        self.write_located(&located, path, offset, bytes)
+            .map_err(|error| patch_error(path, error))
+    }
+}
+
+/// An error of this crate inside the error type of the patch engine.
+fn patch_error(path: &str, error: Error) -> wpi_patch::Error {
+    wpi_patch::Error::Io {
+        path: path.to_owned(),
+        source: io::Error::from(error),
+    }
+}

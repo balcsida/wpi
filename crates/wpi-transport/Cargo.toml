@@ -1,0 +1,14 @@
+[package]
+name = "wpi-transport"
+description = "The connection to a phone as the WPinternals protocol crates see it: one pipe in, one pipe out, and test doubles for it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true

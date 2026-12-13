@@ -1,0 +1,1017 @@
+//! Every screen in every state is drawn without a window, and checked for
+//! panics and for widgets without an accessible name. The screens are also
+//! rendered to PNG files under `target/agent-wpi-gui/screenshots/` when a
+//! graphics adapter can be found, to be looked at.
+
+mod common;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use wpi_core::sim::{EndlessWait, SimBus};
+use wpi_gui::demo::{DemoConfig, DemoLumia, DemoMode};
+use wpi_gui::model::{
+    Activity, AppState, Busy, Command, Engine, Event, Outcome, Request, Screen, Severity, Sink,
+};
+use wpi_gui::view::{self, Action, ViewState};
+
+struct Shown {
+    state: AppState,
+    view: ViewState,
+    actions: Vec<Action>,
+}
+
+fn harness(state: AppState, size: [f32; 2], theme: egui::Theme) -> Harness<'static, Shown> {
+    Harness::builder()
+        .with_size(size)
+        .with_theme(theme)
+        .build_ui_state(
+            |ui, shown: &mut Shown| {
+                let actions = view::show(ui, &shown.state, &mut shown.view);
+                shown.actions.extend(actions);
+            },
+            Shown {
+                state,
+                view: ViewState {
+                    demo: true,
+                    ..ViewState::default()
+                },
+                actions: Vec::new(),
+            },
+        )
+}
+
+fn screenshots() -> PathBuf {
+    let folder =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/agent-wpi-gui/screenshots");
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// Draws a state a few frames long, and saves a picture of it when the
+/// machine can render one.
+/// The graphics driver of the test machine crashed when several tests
+/// rendered at the same time, so they take turns.
+static RENDERING: Mutex<()> = Mutex::new(());
+
+fn draw(name: &str, state: AppState, size: [f32; 2], theme: egui::Theme) -> Vec<Action> {
+    let _turn = RENDERING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut harness = harness(state, size, theme);
+    // Spinners ask for frames all the time, so a fixed number is run.
+    harness.run_steps(4);
+    if std::env::var_os("WPI_GUI_NO_SCREENSHOTS").is_none() {
+        match harness.render() {
+            Ok(image) => image
+                .save(screenshots().join(format!("{name}.png")))
+                .unwrap(),
+            Err(error) => eprintln!("{name}: no picture, the screen cannot be rendered: {error}"),
+        }
+    }
+    std::mem::take(&mut harness.state_mut().actions)
+}
+
+const WIDE: [f32; 2] = [1000.0, 720.0];
+const NARROW: [f32; 2] = [460.0, 640.0];
+/// For the long pages, so that their buttons at the bottom are in the picture.
+const TALL: [f32; 2] = [1000.0, 1800.0];
+
+fn sim_bus() -> SimBus {
+    let bus = SimBus::new();
+    bus.on_endless_wait(EndlessWait::GiveUp);
+    bus
+}
+
+/// The state that the screens show for a demo phone in `start` mode, built
+/// from what the engine really reports about it.
+fn with_phone(start: Option<DemoMode>, screen: Screen) -> (AppState, SimBus) {
+    let bus = sim_bus();
+    if let Some(start) = start {
+        bus.plug(
+            "USB 1",
+            DemoLumia::new(DemoConfig {
+                start,
+                ..DemoConfig::default()
+            }),
+        );
+    }
+    let events: Arc<Mutex<Vec<Event>>> = Arc::default();
+    let record = Arc::clone(&events);
+    let sink: Sink = Arc::new(move |event| record.lock().unwrap().push(event));
+    let mut engine = Engine::new(bus.clone(), sink);
+    engine.poll();
+    let mut state = AppState::new(true);
+    for event in events.lock().unwrap().drain(..) {
+        state.apply(event);
+    }
+    state.command(Command::Navigate(screen));
+    (state, bus)
+}
+
+fn phone_state(start: DemoMode, screen: Screen) -> AppState {
+    with_phone(Some(start), screen).0
+}
+
+fn no_phone(screen: Screen) -> AppState {
+    with_phone(None, screen).0
+}
+
+fn modes() -> [(DemoMode, &'static str); 6] {
+    [
+        (DemoMode::Normal, "normal"),
+        (DemoMode::Label, "label"),
+        (DemoMode::BootManager, "bootmgr"),
+        (DemoMode::Flash, "flash"),
+        (DemoMode::PhoneInfo, "phoneinfo"),
+        (DemoMode::MassStorage, "massstorage"),
+    ]
+}
+
+/// What the engine says about an FFU image, put into a state.
+fn with_image(mut state: AppState, path: PathBuf, flash: bool) -> AppState {
+    let command = if flash {
+        Command::ChooseFlashImage(path.clone())
+    } else {
+        Command::ChooseDumpImage(path.clone())
+    };
+    let request = state.command(command).expect("the image is read");
+    let events: Arc<Mutex<Vec<Event>>> = Arc::default();
+    let record = Arc::clone(&events);
+    let sink: Sink = Arc::new(move |event| record.lock().unwrap().push(event));
+    let mut engine = Engine::new(sim_bus(), sink);
+    engine.handle(request);
+    for event in events.lock().unwrap().drain(..) {
+        state.apply(event);
+    }
+    state
+}
+
+#[test]
+fn the_disclaimer_comes_first_and_is_answered_with_the_keyboard() {
+    let state = AppState::new(false);
+    draw("disclaimer", state.clone(), WIDE, egui::Theme::Light);
+
+    let mut harness = harness(state, WIDE, egui::Theme::Light);
+    harness.run_steps(2);
+    // The focus starts on "Continue".
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
+    assert!(
+        harness
+            .state()
+            .actions
+            .contains(&Action::Command(Command::AcceptDisclaimer)),
+        "{:?}",
+        harness.state().actions
+    );
+
+    let mut harness = harness_with_exit();
+    harness.get_by_label("Exit").click();
+    harness.run_steps(2);
+    assert!(harness.state().actions.contains(&Action::Exit));
+}
+
+fn harness_with_exit() -> Harness<'static, Shown> {
+    let mut harness = harness(AppState::new(false), WIDE, egui::Theme::Dark);
+    harness.run_steps(2);
+    harness
+}
+
+#[test]
+fn the_text_screens_are_drawn() {
+    for (screen, name) in [
+        (Screen::GettingStarted, "getting-started"),
+        (Screen::About, "about"),
+    ] {
+        draw(name, no_phone(screen), WIDE, egui::Theme::Light);
+        draw(
+            &format!("{name}-narrow"),
+            no_phone(screen),
+            NARROW,
+            egui::Theme::Dark,
+        );
+    }
+}
+
+#[test]
+fn the_info_screen_is_drawn_for_every_mode() {
+    draw(
+        "info-no-phone",
+        no_phone(Screen::Info),
+        WIDE,
+        egui::Theme::Light,
+    );
+    for (mode, name) in modes() {
+        let state = phone_state(mode, Screen::Info);
+        assert!(state.info.is_some(), "{name}");
+        draw(&format!("info-{name}"), state, WIDE, egui::Theme::Light);
+    }
+    draw(
+        "info-normal-narrow-dark",
+        phone_state(DemoMode::Normal, Screen::Info),
+        NARROW,
+        egui::Theme::Dark,
+    );
+}
+
+#[test]
+fn the_info_screen_offers_a_choice_of_two_phones_and_a_retry() {
+    let bus = sim_bus();
+    bus.plug("USB 1", DemoLumia::new(DemoConfig::default()));
+    bus.plug(
+        "USB 2",
+        DemoLumia::new(DemoConfig {
+            start: DemoMode::Flash,
+            ..DemoConfig::default()
+        }),
+    );
+    let events: Arc<Mutex<Vec<Event>>> = Arc::default();
+    let record = Arc::clone(&events);
+    let sink: Sink = Arc::new(move |event| record.lock().unwrap().push(event));
+    let mut engine = Engine::new(bus.clone(), sink);
+    engine.poll();
+    let mut state = AppState::new(true);
+    for event in events.lock().unwrap().drain(..) {
+        state.apply(event);
+    }
+    let actions = draw("info-two-phones", state.clone(), WIDE, egui::Theme::Light);
+    assert!(actions.is_empty());
+
+    let mut harness = harness(state.clone(), WIDE, egui::Theme::Light);
+    harness.run_steps(2);
+    let buttons = harness.get_all_by_label("Use this phone").count();
+    assert_eq!(buttons, 2);
+
+    let mut failed = state;
+    failed.apply(Event::ConnectFailed {
+        device: failed.devices[0].clone(),
+        error: "The phone did not answer.".to_owned(),
+    });
+    draw("info-failed", failed, WIDE, egui::Theme::Light);
+}
+
+#[test]
+fn the_manual_mode_screen_is_drawn_for_every_mode() {
+    draw(
+        "manual-no-phone",
+        no_phone(Screen::ManualMode),
+        WIDE,
+        egui::Theme::Light,
+    );
+    for (mode, name) in modes() {
+        draw(
+            &format!("manual-{name}"),
+            phone_state(mode, Screen::ManualMode),
+            WIDE,
+            egui::Theme::Light,
+        );
+    }
+}
+
+#[test]
+fn a_mode_switch_is_asked_for_with_a_click() {
+    let state = phone_state(DemoMode::Normal, Screen::ManualMode);
+    let mut harness = harness(state, WIDE, egui::Theme::Light);
+    harness.run_steps(2);
+    harness.get_by_label("Switch to Flash-mode").click();
+    harness.run_steps(2);
+    let actions = &harness.state().actions;
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            Action::Command(Command::Switch(wpi_gui::model::Target::Mode(
+                wpi_core::Mode::Flash
+            )))
+        )),
+        "{actions:?}"
+    );
+}
+
+#[test]
+fn an_operation_shows_its_progress_and_its_result() {
+    let mut state = phone_state(DemoMode::Flash, Screen::Flash);
+    state.apply(Event::Started {
+        title: "Flashing original FFU...".to_owned(),
+    });
+    state.apply(Event::Step("Flashing original FFU...".to_owned()));
+    state.apply(Event::Progress {
+        done: 120,
+        total: 300,
+    });
+    assert!(matches!(state.activity, Activity::Busy(Busy { .. })));
+    draw("flash-busy", state.clone(), WIDE, egui::Theme::Light);
+    draw(
+        "flash-busy-narrow",
+        state.clone(),
+        NARROW,
+        egui::Theme::Dark,
+    );
+
+    let mut done = state.clone();
+    done.apply(Event::Finished(
+        Outcome::success("Flash successful!").with_detail("The phone is restarting."),
+    ));
+    draw("result-success", done, WIDE, egui::Theme::Light);
+
+    let mut failed = state;
+    failed.apply(Event::Log(
+        Severity::Warning,
+        "The phone stopped answering.".to_owned(),
+    ));
+    failed.apply(Event::Finished(
+        Outcome::failure("Flash failed!").with_detail("Hash mismatch (0x1003)"),
+    ));
+    let mut harness = harness(failed.clone(), WIDE, egui::Theme::Light);
+    harness.run_steps(2);
+    harness.get_by_label("OK").click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .state()
+            .actions
+            .contains(&Action::Command(Command::DismissResult))
+    );
+    draw("result-failure", failed, WIDE, egui::Theme::Dark);
+}
+
+#[test]
+fn the_flash_screen_is_drawn_in_every_state() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = common::ffu_file(folder.path(), 8);
+
+    draw(
+        "flash-no-phone",
+        no_phone(Screen::Flash),
+        WIDE,
+        egui::Theme::Light,
+    );
+    draw(
+        "flash-no-image",
+        phone_state(DemoMode::Normal, Screen::Flash),
+        WIDE,
+        egui::Theme::Light,
+    );
+
+    let ready = with_image(
+        phone_state(DemoMode::Normal, Screen::Flash),
+        path.clone(),
+        true,
+    );
+    assert!(ready.flash_check().can_start, "{:?}", ready.flash_check());
+    draw(
+        "flash-ready-normal",
+        ready.clone(),
+        WIDE,
+        egui::Theme::Light,
+    );
+    let ready_flash = with_image(
+        phone_state(DemoMode::Flash, Screen::Flash),
+        path.clone(),
+        true,
+    );
+    draw("flash-ready-flash", ready_flash, WIDE, egui::Theme::Light);
+
+    // Flash, then the question.
+    let mut harness = harness(ready.clone(), WIDE, egui::Theme::Light);
+    harness.run_steps(2);
+    harness.get_by_label("Flash FFU image").click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .state()
+            .actions
+            .contains(&Action::Command(Command::StartFlash))
+    );
+    let mut confirming = ready;
+    assert!(confirming.command(Command::StartFlash).is_none());
+    assert!(confirming.flash.confirming);
+    draw("flash-confirm", confirming, WIDE, egui::Theme::Light);
+
+    // An image that is no FFU.
+    let junk = folder.path().join("junk.ffu");
+    std::fs::write(&junk, b"not an image").unwrap();
+    let failed = with_image(phone_state(DemoMode::Normal, Screen::Flash), junk, true);
+    draw("flash-bad-image", failed, WIDE, egui::Theme::Light);
+
+    // A phone of another platform.
+    let bus = sim_bus();
+    bus.plug(
+        "USB 1",
+        DemoLumia::new(DemoConfig {
+            start: DemoMode::Flash,
+            platform_id: "Microsoft.MSM8994.P6211.1.1".to_owned(),
+            ..DemoConfig::default()
+        }),
+    );
+    let events: Arc<Mutex<Vec<Event>>> = Arc::default();
+    let record = Arc::clone(&events);
+    let sink: Sink = Arc::new(move |event| record.lock().unwrap().push(event));
+    let mut engine = Engine::new(bus, sink);
+    engine.poll();
+    let mut other = AppState::new(true);
+    for event in events.lock().unwrap().drain(..) {
+        other.apply(event);
+    }
+    other.command(Command::Navigate(Screen::Flash));
+    let other = with_image(other, path, true);
+    assert!(!other.flash_check().can_start);
+    draw("flash-other-platform", other, WIDE, egui::Theme::Light);
+}
+
+#[test]
+fn the_dump_and_backup_screens_are_drawn() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = common::ffu_file(folder.path(), 8);
+    draw(
+        "dump-empty",
+        no_phone(Screen::Dump),
+        WIDE,
+        egui::Theme::Light,
+    );
+    let mut chosen = with_image(no_phone(Screen::Dump), path, false);
+    chosen.command(Command::ChooseDumpFolder(folder.path().join("dump")));
+    assert!(chosen.dump_ready());
+    draw("dump-ready", chosen.clone(), WIDE, egui::Theme::Light);
+    draw("dump-ready-narrow", chosen, NARROW, egui::Theme::Dark);
+
+    draw(
+        "backup-no-phone",
+        no_phone(Screen::Backup),
+        WIDE,
+        egui::Theme::Light,
+    );
+    let mut backup = phone_state(DemoMode::Normal, Screen::Backup);
+    backup.command(Command::ChooseBackupFile(
+        folder.path().join("Partitions.xml"),
+    ));
+    draw("backup-ready", backup, WIDE, egui::Theme::Light);
+}
+
+#[test]
+fn every_screen_can_be_reached_from_the_navigation() {
+    let state = no_phone(Screen::GettingStarted);
+    for screen in Screen::ALL {
+        let mut harness = harness(state.clone(), WIDE, egui::Theme::Light);
+        harness.run_steps(2);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, screen.title())
+            .click();
+        harness.run_steps(2);
+        assert!(
+            harness
+                .state()
+                .actions
+                .contains(&Action::Command(Command::Navigate(screen))),
+            "{screen:?}"
+        );
+    }
+}
+
+#[test]
+fn the_log_follows_what_happened() {
+    let mut state = phone_state(DemoMode::Normal, Screen::Info);
+    for line in 0..40 {
+        state.apply(Event::Log(
+            Severity::Info,
+            format!("Line {line} of the log"),
+        ));
+    }
+    state.apply(Event::Log(Severity::Error, "Something failed.".to_owned()));
+    draw("log-long", state, WIDE, egui::Theme::Dark);
+}
+
+#[test]
+fn the_demo_shows_its_mark() {
+    let mut state = phone_state(DemoMode::Normal, Screen::Info);
+    state.apply(Event::Bus(Vec::new()));
+    state.apply(Event::Disconnected);
+    let mut harness = harness(state, WIDE, egui::Theme::Light);
+    harness.run_steps(2);
+    harness.get_by_label("DEMO: simulated phone");
+    let _ = Request::RefreshInfo;
+}
+
+// ---------------------------------------------------------------------------
+// Unlock, Root Access, the backups in mass storage mode, the custom flashes
+// and the repository
+// ---------------------------------------------------------------------------
+
+use wpi_gui::model::{
+    BackupKind, FfuCheck, ImageCard, ImageFile, PageCommand, Part, RepoChange, RepositoryFile,
+    RepositoryList, UnlockFacts,
+};
+
+fn facts(spec_b: bool, repository: bool) -> UnlockFacts {
+    UnlockFacts {
+        mode: wpi_core::Mode::Flash,
+        spec_b,
+        platform_id: Some(wpi_gui::demo::DEMO_PLATFORM.to_owned()),
+        root_key_hash: Some(
+            "9CFA9AD01D54360D1DB2579C8C642E1C755A8C247E0692523EA9832F6E9DF818".to_owned(),
+        ),
+        boot_loader_unlocked: false,
+        already_unlocked: false,
+        profile_ffu: repository.then(|| PathBuf::from(r"C:\Repository\RM976_3058.50000.ffu")),
+        profile_supported: repository.then_some(true),
+        donor_ffu: None,
+        programmer: repository.then(|| PathBuf::from(r"C:\Repository\RM976_ede.hex")),
+    }
+}
+
+fn page(state: &mut AppState, command: PageCommand) -> Option<Request> {
+    state.command(Command::Page(command))
+}
+
+fn read(start: DemoMode, screen: Screen, facts: UnlockFacts) -> AppState {
+    let mut state = phone_state(start, screen);
+    state.apply(Event::UnlockFacts(Box::new(facts)));
+    state
+}
+
+#[test]
+fn the_unlock_page_is_drawn_in_every_state() {
+    draw(
+        "unlock-no-phone",
+        no_phone(Screen::UnlockBootloader),
+        WIDE,
+        egui::Theme::Light,
+    );
+    let unread = phone_state(DemoMode::Normal, Screen::UnlockBootloader);
+    assert_eq!(
+        unread
+            .clone()
+            .command(Command::Page(PageCommand::ReadPhone)),
+        Some(Request::ReadUnlockFacts)
+    );
+    draw("unlock-not-read", unread, TALL, egui::Theme::Light);
+
+    // Spec B, with everything from the repository.
+    let ready = read(DemoMode::Flash, Screen::UnlockBootloader, facts(true, true));
+    assert!(
+        ready.unlock_readiness(false).ready(),
+        "{:?}",
+        ready.unlock_readiness(false)
+    );
+    draw(
+        "unlock-spec-b-ready",
+        ready.clone(),
+        TALL,
+        egui::Theme::Light,
+    );
+    draw(
+        "unlock-spec-b-ready-narrow",
+        ready.clone(),
+        NARROW,
+        egui::Theme::Dark,
+    );
+
+    // The question, then the request.
+    let mut asking = ready.clone();
+    assert_eq!(page(&mut asking, PageCommand::StartUnlock), None);
+    let question = asking.confirmation.clone().expect("the user is asked");
+    assert!(
+        question
+            .lines
+            .iter()
+            .any(|line| line.contains("IS_UNLOCKED"))
+    );
+    assert!(
+        question
+            .lines
+            .iter()
+            .any(|line| line.contains(wpi_storage::access_hint()))
+    );
+    draw("unlock-confirm", asking.clone(), TALL, egui::Theme::Light);
+    assert!(matches!(
+        asking.clone().command(Command::Confirm),
+        Some(Request::UnlockBootloader(plan)) if plan.spec_b && plan.programmer.is_some()
+    ));
+    let mut declined = asking;
+    assert_eq!(declined.command(Command::Decline), None);
+    assert!(declined.confirmation.is_none());
+
+    // Nothing in the repository.
+    let empty = read(
+        DemoMode::Flash,
+        Screen::UnlockBootloader,
+        facts(true, false),
+    );
+    assert!(!empty.unlock_readiness(false).ready());
+    draw(
+        "unlock-spec-b-no-files",
+        empty.clone(),
+        TALL,
+        egui::Theme::Light,
+    );
+
+    // An image the user chose, whose OS needs a donor.
+    let mut chosen = empty.clone();
+    let path = PathBuf::from(r"D:\Images\RM976.ffu");
+    assert!(matches!(
+        page(&mut chosen, PageCommand::ChooseProfile(path.clone())),
+        Some(Request::CheckUnlockFfu { .. })
+    ));
+    draw("unlock-checking", chosen.clone(), TALL, egui::Theme::Light);
+    chosen.apply(Event::UnlockFfu(Box::new(FfuCheck {
+        path,
+        fits: Ok(true),
+        supported: Ok(false),
+    })));
+    assert!(chosen.needs_donor());
+    draw(
+        "unlock-needs-donor",
+        chosen.clone(),
+        TALL,
+        egui::Theme::Light,
+    );
+
+    // An image for another phone.
+    let mut other = empty;
+    let path = PathBuf::from(r"D:\Images\RM1085.ffu");
+    page(&mut other, PageCommand::ChooseProfile(path.clone()));
+    other.apply(Event::UnlockFfu(Box::new(FfuCheck {
+        path,
+        fits: Ok(false),
+        supported: Ok(true),
+    })));
+    assert!(!other.unlock_readiness(false).ready());
+    draw("unlock-other-phone", other, TALL, egui::Theme::Light);
+
+    // Spec A: the loaders and the engineering SBL3.
+    let mut spec_a = read(
+        DemoMode::Flash,
+        Screen::UnlockBootloader,
+        facts(false, true),
+    );
+    assert!(!spec_a.unlock_readiness(false).ready());
+    draw("unlock-spec-a", spec_a.clone(), TALL, egui::Theme::Light);
+    page(
+        &mut spec_a,
+        PageCommand::ChooseLoaders(PathBuf::from(r"D:\Loaders")),
+    );
+    page(
+        &mut spec_a,
+        PageCommand::ChooseSbl3(Some(PathBuf::from(r"D:\Engineering\SBL3.bin"))),
+    );
+    page(
+        &mut spec_a,
+        PageCommand::ChooseMounted(Some(PathBuf::from(r"E:\"))),
+    );
+    assert!(spec_a.unlock_readiness(false).ready());
+    draw("unlock-spec-a-ready", spec_a, TALL, egui::Theme::Light);
+
+    // While it runs: a step, a second line, and a restart by hand.
+    let mut busy = ready;
+    busy.apply(Event::Started {
+        title: "Unlocking bootloader...".to_owned(),
+    });
+    busy.apply(Event::Step("Flashing unlocked bootloader...".to_owned()));
+    busy.apply(Event::Detail("Attempt 2 of 8".to_owned()));
+    busy.apply(Event::Progress { done: 3, total: 10 });
+    busy.apply(Event::ManualReset(
+        "Reboot the phone by pressing and holding the power-button until the phone vibrates."
+            .to_owned(),
+    ));
+    draw("unlock-busy", busy, TALL, egui::Theme::Light);
+}
+
+#[test]
+fn the_restore_page_is_drawn_in_every_state() {
+    draw(
+        "restore-not-read",
+        phone_state(DemoMode::Normal, Screen::RestoreBootloader),
+        WIDE,
+        egui::Theme::Light,
+    );
+    let ready = read(
+        DemoMode::Flash,
+        Screen::RestoreBootloader,
+        facts(true, true),
+    );
+    assert!(ready.unlock_readiness(true).ready());
+    draw(
+        "restore-spec-b-ready",
+        ready.clone(),
+        TALL,
+        egui::Theme::Light,
+    );
+    let mut asking = ready;
+    page(&mut asking, PageCommand::StartRestore);
+    assert!(asking.confirmation.is_some());
+    draw("restore-confirm", asking, TALL, egui::Theme::Dark);
+
+    let missing = read(
+        DemoMode::Flash,
+        Screen::RestoreBootloader,
+        facts(true, false),
+    );
+    assert!(!missing.unlock_readiness(true).ready());
+    draw("restore-no-profile", missing, TALL, egui::Theme::Light);
+    draw(
+        "restore-spec-a",
+        read(
+            DemoMode::Flash,
+            Screen::RestoreBootloader,
+            facts(false, true),
+        ),
+        WIDE,
+        egui::Theme::Light,
+    );
+}
+
+#[test]
+fn the_root_access_pages_are_drawn_in_every_state() {
+    for (screen, name) in [
+        (Screen::EnableRootAccess, "root-enable"),
+        (Screen::DisableRootAccess, "root-disable"),
+    ] {
+        draw(
+            &format!("{name}-no-phone"),
+            no_phone(screen),
+            TALL,
+            egui::Theme::Light,
+        );
+        draw(
+            &format!("{name}-normal"),
+            phone_state(DemoMode::Normal, screen),
+            WIDE,
+            egui::Theme::Light,
+        );
+        let mut mounted = phone_state(DemoMode::MassStorage, screen);
+        page(
+            &mut mounted,
+            PageCommand::ChooseMounted(Some(PathBuf::from(r"E:\"))),
+        );
+        draw(
+            &format!("{name}-mass-storage-mounted"),
+            mounted,
+            TALL,
+            egui::Theme::Dark,
+        );
+    }
+
+    let mut asking = phone_state(DemoMode::Normal, Screen::EnableRootAccess);
+    page(&mut asking, PageCommand::EnableRoot);
+    assert!(asking.confirmation.is_some());
+    draw(
+        "root-enable-confirm",
+        asking.clone(),
+        TALL,
+        egui::Theme::Light,
+    );
+    assert!(matches!(
+        asking.command(Command::Confirm),
+        Some(Request::RootAccess {
+            enable: true,
+            mounted: None
+        })
+    ));
+
+    // ROM images: files, then a mix of a file and a folder.
+    let folder = tempfile::tempdir().unwrap();
+    let mut images = no_phone(Screen::EnableRootAccess);
+    for (file, name) in [
+        (ImageFile::Efiesp, "EFIESP.bin"),
+        (ImageFile::MainOs, "MainOS.bin"),
+    ] {
+        page(
+            &mut images,
+            PageCommand::ChooseImage(ImageCard::Root, file, Some(folder.path().join(name))),
+        );
+    }
+    assert!(images.image_readiness(ImageCard::Root).ready());
+    draw(
+        "root-images-ready",
+        images.clone(),
+        TALL,
+        egui::Theme::Light,
+    );
+    let mut mixed = images.clone();
+    page(
+        &mut mixed,
+        PageCommand::ChooseImage(
+            ImageCard::Root,
+            ImageFile::MainOs,
+            Some(folder.path().to_owned()),
+        ),
+    );
+    assert!(!mixed.image_readiness(ImageCard::Root).ready());
+    draw("root-images-mixed", mixed, TALL, egui::Theme::Light);
+    page(&mut images, PageCommand::StartImages(ImageCard::Root));
+    assert!(images.confirmation.is_some());
+    draw("root-images-confirm", images, TALL, egui::Theme::Light);
+}
+
+#[test]
+fn the_backup_page_is_drawn_in_every_state() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut state = phone_state(DemoMode::Normal, Screen::Backup);
+    page(
+        &mut state,
+        PageCommand::ChooseBackupArchive(folder.path().join("Backup.zip")),
+    );
+    page(
+        &mut state,
+        PageCommand::ChooseBackupPart(Part::MainOs, Some(folder.path().join("MainOS.bin"))),
+    );
+    page(
+        &mut state,
+        PageCommand::ChooseBackupPart(Part::Data, Some(folder.path().join("Data.bin"))),
+    );
+    assert!(state.backup_readiness(BackupKind::Files).ready());
+    assert!(!state.backup_readiness(BackupKind::Provisioning).ready());
+    draw(
+        "backup-files-chosen",
+        state.clone(),
+        TALL,
+        egui::Theme::Light,
+    );
+    draw(
+        "backup-mass-storage",
+        phone_state(DemoMode::MassStorage, Screen::Backup),
+        WIDE,
+        egui::Theme::Dark,
+    );
+
+    let mut asking = state.clone();
+    page(&mut asking, PageCommand::StartBackup(BackupKind::Files));
+    draw("backup-confirm", asking.clone(), TALL, egui::Theme::Light);
+    assert!(matches!(
+        asking.command(Command::Confirm),
+        Some(Request::Backup(_))
+    ));
+
+    // Running, with the button that stops it, and after it was pressed.
+    let mut running = state;
+    running.apply(Event::Started {
+        title: "Creating backup...".to_owned(),
+    });
+    running.apply(Event::Cancellable);
+    running.apply(Event::Step(
+        "Create backup of partition MainOS (1/2)".to_owned(),
+    ));
+    running.apply(Event::Progress {
+        done: 0x30000,
+        total: 0x80000,
+    });
+    draw("backup-running", running.clone(), TALL, egui::Theme::Light);
+    let mut harness = harness(running.clone(), WIDE, egui::Theme::Light);
+    harness.run_steps(2);
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .state()
+            .actions
+            .contains(&Action::Command(Command::CancelOperation))
+    );
+    assert_eq!(
+        running.command(Command::CancelOperation),
+        Some(Request::Cancel)
+    );
+    draw("backup-cancelling", running, TALL, egui::Theme::Light);
+}
+
+#[test]
+fn the_custom_flashes_are_drawn_in_every_state() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut state = phone_state(DemoMode::Flash, Screen::Flash);
+    page(
+        &mut state,
+        PageCommand::ChooseRom(folder.path().join("CustomROM.zip")),
+    );
+    page(
+        &mut state,
+        PageCommand::ChooseFlashPart(Part::Efiesp, Some(folder.path().join("EFIESP.bin"))),
+    );
+    assert!(state.custom_flash_readiness(true).ready());
+    assert!(state.custom_flash_readiness(false).ready());
+    draw(
+        "flash-custom-chosen",
+        state.clone(),
+        [1000.0, 1500.0],
+        egui::Theme::Light,
+    );
+    let mut rom = state.clone();
+    page(&mut rom, PageCommand::StartRom);
+    draw(
+        "flash-custom-confirm",
+        rom.clone(),
+        TALL,
+        egui::Theme::Light,
+    );
+    assert!(matches!(
+        rom.command(Command::Confirm),
+        Some(Request::FlashCustomRom(_))
+    ));
+    let mut parts = state;
+    page(&mut parts, PageCommand::StartPartitions);
+    assert!(matches!(
+        parts.command(Command::Confirm),
+        Some(Request::FlashPartitions(_))
+    ));
+    draw(
+        "flash-custom-no-phone",
+        no_phone(Screen::Flash),
+        [1000.0, 1500.0],
+        egui::Theme::Dark,
+    );
+}
+
+#[test]
+fn the_download_page_shows_the_repository() {
+    let mut state = no_phone(Screen::GettingStarted);
+    assert_eq!(
+        state.command(Command::Navigate(Screen::Download)),
+        Some(Request::ListRepository)
+    );
+    draw("download-reading", state.clone(), TALL, egui::Theme::Light);
+    let mut harness = harness(state.clone(), WIDE, egui::Theme::Light);
+    harness.run_steps(2);
+    harness.get_by_label_contains("not available in this version");
+
+    state.apply(Event::Repository(Box::default()));
+    draw("download-empty", state.clone(), TALL, egui::Theme::Light);
+
+    let file = |path: &str, about: &str, exists: bool| RepositoryFile {
+        path: path.to_owned(),
+        about: about.to_owned(),
+        exists,
+    };
+    state.apply(Event::Repository(Box::new(RepositoryList {
+        ffus: vec![
+            file(
+                r"C:\Repository\RM976_3058.50000.ffu",
+                "Nokia.MSM8226.P6036, firmware 3058.50000.1425.0005, OS 8.10.14234.375",
+                true,
+            ),
+            file(
+                r"D:\Gone\RM1085.ffu",
+                "Microsoft.MSM8994.P6211, firmware ?, OS 10.0.15063.297",
+                false,
+            ),
+        ],
+        sec_wims: vec![file(
+            r"C:\Repository\RM976.secwim",
+            "firmware 3058.50000.1425.0005",
+            true,
+        )],
+        emergency: vec![file(r"C:\Repository\RM976_ede.hex", "RM-976", true)],
+        file: Some(PathBuf::from(
+            r"C:\ProgramData\WPInternals\WPInternals.config",
+        )),
+        last_change: vec!["File \"RM976.secwim\" was added to the repository.".to_owned()],
+    })));
+    draw("download-list", state.clone(), TALL, egui::Theme::Light);
+    draw(
+        "download-list-narrow",
+        state.clone(),
+        NARROW,
+        egui::Theme::Dark,
+    );
+    assert_eq!(
+        page(
+            &mut state,
+            PageCommand::ChangeRepository(RepoChange::RemoveFfu(r"D:\Gone\RM1085.ffu".to_owned()))
+        ),
+        Some(Request::ChangeRepository(RepoChange::RemoveFfu(
+            r"D:\Gone\RM1085.ffu".to_owned()
+        )))
+    );
+}
+
+#[test]
+fn manual_mode_takes_a_test_mode_package_for_label_mode() {
+    let mut state = phone_state(DemoMode::Flash, Screen::ManualMode);
+    page(
+        &mut state,
+        PageCommand::ChooseTestModePackage(Some(PathBuf::from(r"C:\Repository\RM976.secwim"))),
+    );
+    draw(
+        "manual-flash-test-mode-package",
+        state.clone(),
+        [1000.0, 1300.0],
+        egui::Theme::Light,
+    );
+    assert!(matches!(
+        state.command(Command::Switch(wpi_gui::model::Target::Mode(
+            wpi_core::Mode::Label
+        ))),
+        Some(Request::SwitchUsing { .. })
+    ));
+    assert!(matches!(
+        state.command(Command::Switch(wpi_gui::model::Target::Mode(
+            wpi_core::Mode::Normal
+        ))),
+        Some(Request::Switch(_))
+    ));
+    draw(
+        "manual-massstorage-tall",
+        phone_state(DemoMode::MassStorage, Screen::ManualMode),
+        [1000.0, 1100.0],
+        egui::Theme::Dark,
+    );
+}

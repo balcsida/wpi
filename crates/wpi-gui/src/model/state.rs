@@ -1,0 +1,1013 @@
+//! What the screens show, and the commands a screen can give.
+//!
+//! [`AppState`] changes in two ways only: [`AppState::apply`] takes in what
+//! the background thread reports, and [`AppState::command`] takes in what
+//! the user did and answers with the [`Request`] to send to the background
+//! thread, if any. The view draws the state and turns clicks into
+//! [`Command`]s; it decides nothing itself.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use wpi_core::{BusDevice, Mode};
+
+use super::event::{Event, Outcome, Severity};
+use super::ffu::{self, FfuSummary, Fit};
+use super::forms::{
+    BackupFiles, Confirmation, CustomFlashForm, DownloadForm, ImageForm, PageCommand, UnlockForm,
+};
+use super::info::{InfoPage, mode_title};
+use super::modes::{self, ModeScreen, Target};
+use super::operation::{Request, UNLOCKED_WARNING};
+
+/// A page of the program, as the navigation lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Screen {
+    /// General → Getting started.
+    GettingStarted,
+    /// Phone → Info.
+    Info,
+    /// Phone → Manual mode.
+    ManualMode,
+    /// Unlock → Unlock bootloader.
+    UnlockBootloader,
+    /// Unlock → Restore bootloader.
+    RestoreBootloader,
+    /// Unlock → Enable root access.
+    EnableRootAccess,
+    /// Unlock → Disable root access.
+    DisableRootAccess,
+    /// Platform → Backup.
+    Backup,
+    /// Platform → Flash.
+    Flash,
+    /// Platform → Dump.
+    Dump,
+    /// Platform → Download.
+    Download,
+    /// Help → About.
+    About,
+}
+
+/// The navigation: groups of screens with the names of the original.
+pub const NAVIGATION: [(&str, &[Screen]); 5] = [
+    ("General", &[Screen::GettingStarted]),
+    ("Phone", &[Screen::Info, Screen::ManualMode]),
+    (
+        "Unlock",
+        &[
+            Screen::UnlockBootloader,
+            Screen::RestoreBootloader,
+            Screen::EnableRootAccess,
+            Screen::DisableRootAccess,
+        ],
+    ),
+    (
+        "Platform",
+        &[
+            Screen::Backup,
+            Screen::Flash,
+            Screen::Dump,
+            Screen::Download,
+        ],
+    ),
+    ("Help", &[Screen::About]),
+];
+
+impl Screen {
+    /// Every screen, in the order of the navigation.
+    pub const ALL: [Screen; 12] = [
+        Screen::GettingStarted,
+        Screen::Info,
+        Screen::ManualMode,
+        Screen::UnlockBootloader,
+        Screen::RestoreBootloader,
+        Screen::EnableRootAccess,
+        Screen::DisableRootAccess,
+        Screen::Backup,
+        Screen::Flash,
+        Screen::Dump,
+        Screen::Download,
+        Screen::About,
+    ];
+
+    /// The name in the navigation.
+    pub fn title(self) -> &'static str {
+        match self {
+            Screen::GettingStarted => "Getting started",
+            Screen::Info => "Info",
+            Screen::ManualMode => "Manual mode",
+            Screen::UnlockBootloader => "Unlock bootloader",
+            Screen::RestoreBootloader => "Restore bootloader",
+            Screen::EnableRootAccess => "Enable root access",
+            Screen::DisableRootAccess => "Disable root access",
+            Screen::Backup => "Backup",
+            Screen::Flash => "Flash",
+            Screen::Dump => "Dump",
+            Screen::Download => "Download",
+            Screen::About => "About",
+        }
+    }
+}
+
+/// What is known about the phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Connection {
+    /// No phone is plugged in, or none in a mode this tool knows.
+    NoPhone,
+    /// Several phones are plugged in and the user has not chosen one.
+    Choose,
+    /// A phone is connected and its mode is known.
+    Connected {
+        /// The phone as the bus shows it.
+        device: BusDevice,
+        /// Its mode.
+        mode: Mode,
+    },
+    /// A phone is plugged in but could not be opened.
+    Failed {
+        /// The phone as the bus shows it.
+        device: BusDevice,
+        /// Why.
+        error: String,
+    },
+}
+
+/// An operation that is running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Busy {
+    /// What is being done, for example `Flashing original FFU...`.
+    pub title: String,
+    /// The step it is at.
+    pub step: Option<String>,
+    /// How far the step is: done and total.
+    pub progress: Option<(u64, u64)>,
+    /// A second line for the step, such as which attempt it is.
+    pub detail: Option<String>,
+    /// What the user has to do to restart the phone by hand, while the
+    /// operation waits for it.
+    pub manual_reset: Option<String>,
+    /// Whether the operation can be stopped.
+    pub cancellable: bool,
+    /// Whether the user asked to stop it.
+    pub cancelling: bool,
+}
+
+impl Busy {
+    /// The progress as a fraction from 0 to 1, when it is known.
+    pub fn fraction(&self) -> Option<f32> {
+        let (done, total) = self.progress?;
+        (total > 0).then(|| (done.min(total) as f64 / total as f64) as f32)
+    }
+}
+
+/// What the program is doing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Activity {
+    /// Nothing. Commands can be given.
+    #[default]
+    Idle,
+    /// An operation runs. Other operations wait until it has ended.
+    Busy(Busy),
+    /// An operation ended, and its result stays until the user has seen it.
+    Done(Outcome),
+}
+
+/// One line of the log pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogLine {
+    /// When it happened, counted from the start of the program.
+    pub at: Duration,
+    /// How much it matters.
+    pub severity: Severity,
+    /// What happened.
+    pub text: String,
+}
+
+impl LogLine {
+    /// The time as minutes and seconds, as the log pane shows it.
+    pub fn time(&self) -> String {
+        let seconds = self.at.as_secs();
+        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+/// An FFU file that was chosen, and what was found in it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum FfuChoice {
+    /// None chosen yet.
+    #[default]
+    None,
+    /// The file is being read.
+    Reading(PathBuf),
+    /// What the file holds.
+    Read(Box<FfuSummary>),
+    /// The file cannot be used.
+    Failed {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        error: String,
+    },
+}
+
+impl FfuChoice {
+    /// The chosen file.
+    pub fn path(&self) -> Option<&PathBuf> {
+        match self {
+            FfuChoice::None => None,
+            FfuChoice::Reading(path) | FfuChoice::Failed { path, .. } => Some(path),
+            FfuChoice::Read(summary) => Some(&summary.path),
+        }
+    }
+
+    /// What the file holds, once it was read.
+    pub fn summary(&self) -> Option<&FfuSummary> {
+        match self {
+            FfuChoice::Read(summary) => Some(summary),
+            _ => None,
+        }
+    }
+
+    fn take_result(&mut self, path: &PathBuf, result: &Result<Box<FfuSummary>, String>) {
+        if self.path() != Some(path) {
+            return;
+        }
+        *self = match result {
+            Ok(summary) => FfuChoice::Read(summary.clone()),
+            Err(error) => FfuChoice::Failed {
+                path: path.clone(),
+                error: error.clone(),
+            },
+        };
+    }
+}
+
+/// What the Flash screen holds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FlashForm {
+    /// The FFU image to flash.
+    pub image: FfuChoice,
+    /// Whether the user chose to go on although the image looks made for
+    /// another phone or the phone looks unlocked.
+    pub anyway: bool,
+    /// Whether the question "everything on the phone is replaced" is open.
+    pub confirming: bool,
+}
+
+/// What the Dump screen holds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DumpForm {
+    /// The FFU image to take the partitions from.
+    pub image: FfuChoice,
+    /// The folder to write them to.
+    pub folder: Option<PathBuf>,
+    /// Whether the partitions are written compressed.
+    pub compress: bool,
+    /// The partitions that are left out. All others that the image holds
+    /// are written.
+    pub skipped: Vec<String>,
+}
+
+/// What the Backup screen holds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BackupForm {
+    /// The file to save the partition table to.
+    pub xml: Option<PathBuf>,
+}
+
+/// What the user did on a screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Go to a screen.
+    Navigate(Screen),
+    /// The disclaimer was accepted.
+    AcceptDisclaimer,
+    /// Work with the phone in this socket.
+    UsePhone(String),
+    /// Read the info of the phone again, or try again to open it.
+    Refresh,
+    /// Send the phone to another mode, restart it or switch it off.
+    Switch(Target),
+    /// Save the log files that the phone hands out to this folder.
+    SaveDeviceLogs(PathBuf),
+    /// An FFU file was chosen on the Flash screen.
+    ChooseFlashImage(PathBuf),
+    /// Go on although the image or the phone look wrong.
+    SetFlashAnyway(bool),
+    /// The Flash button: asks whether everything may be replaced.
+    StartFlash,
+    /// The answer "yes" to that question.
+    ConfirmFlash,
+    /// The answer "no".
+    CancelFlash,
+    /// An FFU file was chosen on the Dump screen.
+    ChooseDumpImage(PathBuf),
+    /// The folder for the dump was chosen.
+    ChooseDumpFolder(PathBuf),
+    /// Whether the dump is compressed.
+    SetDumpCompress(bool),
+    /// Whether a partition is part of the dump.
+    SetDumpPartition(String, bool),
+    /// Write the dump.
+    StartDump,
+    /// The file for the partition table was chosen.
+    ChooseBackupFile(PathBuf),
+    /// Read the partition table and save it.
+    StartBackup,
+    /// A command of the pages of the unlock, the backups, the custom
+    /// flashes and the repository.
+    Page(PageCommand),
+    /// The answer "go on" to the open [`Confirmation`].
+    Confirm,
+    /// The answer "no" to it.
+    Decline,
+    /// Stop the operation that runs, where it can be stopped.
+    CancelOperation,
+    /// The result of an operation was seen.
+    DismissResult,
+    /// Empty the log pane.
+    ClearLog,
+}
+
+/// What the program knows and what the screens show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppState {
+    /// The screen that is shown.
+    pub screen: Screen,
+    /// Whether the disclaimer was accepted. Until it is, nothing else is shown.
+    pub disclaimer_accepted: bool,
+    /// The phones on the bus.
+    pub devices: Vec<BusDevice>,
+    /// The phone that is worked with.
+    pub connection: Connection,
+    /// What the Info screen shows, once it was read.
+    pub info: Option<InfoPage>,
+    /// What the program is doing.
+    pub activity: Activity,
+    /// The log pane.
+    pub log: Vec<LogLine>,
+    /// Why the bus cannot be read, while it cannot.
+    pub bus_error: Option<String>,
+    /// The Flash screen.
+    pub flash: FlashForm,
+    /// The Dump screen.
+    pub dump: DumpForm,
+    /// The Backup screen.
+    pub backup: BackupForm,
+    /// The other backups of the Backup screen.
+    pub backup_files: BackupFiles,
+    /// The Unlock and Restore bootloader screens.
+    pub unlock: UnlockForm,
+    /// The ROM images of the Enable Root Access screen.
+    pub root_images: ImageForm,
+    /// The custom flashes of the Flash screen.
+    pub custom_flash: CustomFlashForm,
+    /// The Download screen.
+    pub download: DownloadForm,
+    /// The Test Mode package for label mode, chosen on Manual mode.
+    pub test_mode_package: Option<PathBuf>,
+    /// The question before an operation, while it is open.
+    pub confirmation: Option<Confirmation>,
+    /// The time of the program, for the log. Set by the caller.
+    pub now: Duration,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new(false)
+    }
+}
+
+/// What the Flash screen says about a phone and an image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlashCheck {
+    /// The line about the phone, as the original writes it.
+    pub phone_line: &'static str,
+    /// Whether the platform of the image fits the phone.
+    pub fit: Option<Fit>,
+    /// Reasons the flash cannot start.
+    pub blockers: Vec<String>,
+    /// Things the user has to accept with "flash anyway".
+    pub warnings: Vec<String>,
+    /// Whether the Flash button works.
+    pub can_start: bool,
+}
+
+/// What the original writes when no phone is connected.
+pub const CONNECT_FIRST: &str = "You have to connect your phone before you can continue.";
+
+impl AppState {
+    /// The state at the start of the program. `disclaimer_accepted` comes
+    /// from what was stored the last time.
+    pub fn new(disclaimer_accepted: bool) -> Self {
+        AppState {
+            screen: if disclaimer_accepted {
+                Screen::Info
+            } else {
+                Screen::GettingStarted
+            },
+            disclaimer_accepted,
+            devices: Vec::new(),
+            connection: Connection::NoPhone,
+            info: None,
+            activity: Activity::Idle,
+            log: Vec::new(),
+            bus_error: None,
+            flash: FlashForm::default(),
+            dump: DumpForm::default(),
+            backup: BackupForm::default(),
+            backup_files: BackupFiles::default(),
+            unlock: UnlockForm::default(),
+            root_images: ImageForm::default(),
+            custom_flash: CustomFlashForm::default(),
+            download: DownloadForm::default(),
+            test_mode_package: None,
+            confirmation: None,
+            now: Duration::ZERO,
+        }
+    }
+
+    /// Whether an operation runs.
+    pub fn is_busy(&self) -> bool {
+        matches!(self.activity, Activity::Busy(_))
+    }
+
+    /// Whether a new operation can be started now.
+    pub fn can_start(&self) -> bool {
+        matches!(self.activity, Activity::Idle)
+    }
+
+    /// The mode of the connected phone.
+    pub fn mode(&self) -> Option<Mode> {
+        match &self.connection {
+            Connection::Connected { mode, .. } => Some(*mode),
+            _ => None,
+        }
+    }
+
+    /// Writes a line to the log pane.
+    pub(crate) fn note(&mut self, severity: Severity, text: impl Into<String>) {
+        self.write_log(severity, text);
+    }
+
+    fn write_log(&mut self, severity: Severity, text: impl Into<String>) {
+        self.log.push(LogLine {
+            at: self.now,
+            severity,
+            text: text.into(),
+        });
+    }
+
+    /// Takes in what the background thread reports.
+    pub fn apply(&mut self, event: Event) {
+        match event {
+            Event::Bus(devices) => {
+                self.bus_error = None;
+                self.devices = devices;
+                // Facts of a phone that left may be of another phone when one
+                // comes back.
+                if self.devices.is_empty() {
+                    self.unlock.facts = None;
+                }
+                match &self.connection {
+                    Connection::Connected { device, .. } | Connection::Failed { device, .. }
+                        if self
+                            .devices
+                            .iter()
+                            .any(|other| other.is_same_connection(device)) => {}
+                    _ => {
+                        self.connection = if self.devices.len() > 1 {
+                            Connection::Choose
+                        } else {
+                            Connection::NoPhone
+                        };
+                    }
+                }
+            }
+            Event::BusFailed(error) => {
+                self.write_log(
+                    Severity::Error,
+                    format!("The list of USB devices cannot be read: {error}"),
+                );
+                self.bus_error = Some(error);
+            }
+            Event::Connected { device, mode } => {
+                self.write_log(Severity::Info, "Connected device: Lumia");
+                self.write_log(Severity::Info, format!("Mode: {}", mode_title(mode)));
+                self.connection = Connection::Connected { device, mode };
+                self.info = None;
+            }
+            Event::ConnectFailed { device, error } => {
+                self.write_log(
+                    Severity::Error,
+                    format!(
+                        "The phone ({}) could not be opened: {error}",
+                        device.describe()
+                    ),
+                );
+                self.connection = Connection::Failed { device, error };
+                self.info = None;
+            }
+            Event::Disconnected => {
+                self.write_log(Severity::Info, "Phone disconnected");
+                self.connection = if self.devices.len() > 1 {
+                    Connection::Choose
+                } else {
+                    Connection::NoPhone
+                };
+                self.info = None;
+            }
+            Event::Info(page) => {
+                if self.mode() == Some(page.mode) {
+                    self.info = Some(*page);
+                }
+            }
+            Event::Log(severity, text) => self.write_log(severity, text),
+            Event::Started { title } => {
+                self.write_log(Severity::Info, title.clone());
+                self.activity = Activity::Busy(Busy {
+                    title,
+                    step: None,
+                    progress: None,
+                    detail: None,
+                    manual_reset: None,
+                    cancellable: false,
+                    cancelling: false,
+                });
+            }
+            Event::Step(line) => {
+                self.write_log(Severity::Info, line.clone());
+                if let Activity::Busy(busy) = &mut self.activity {
+                    busy.step = Some(line);
+                    busy.progress = None;
+                    busy.detail = None;
+                    busy.manual_reset = None;
+                }
+            }
+            Event::Progress { done, total } => {
+                if let Activity::Busy(busy) = &mut self.activity {
+                    busy.progress = Some((done, total));
+                }
+            }
+            Event::Finished(outcome) => {
+                let severity = if outcome.success {
+                    Severity::Info
+                } else {
+                    Severity::Error
+                };
+                self.write_log(severity, outcome.message.clone());
+                if let Some(detail) = &outcome.detail {
+                    self.write_log(severity, detail.clone());
+                }
+                self.activity = if outcome.stays {
+                    Activity::Done(outcome)
+                } else {
+                    Activity::Idle
+                };
+            }
+            Event::Ffu { path, result } => {
+                if let Err(error) = &result {
+                    self.write_log(Severity::Error, format!("{}: {error}", path.display()));
+                }
+                self.flash.image.take_result(&path, &result);
+                self.dump.image.take_result(&path, &result);
+            }
+            Event::Detail(detail) => {
+                if let Activity::Busy(busy) = &mut self.activity {
+                    busy.detail = Some(detail);
+                }
+            }
+            Event::ManualReset(text) => {
+                self.write_log(Severity::Warning, text.clone());
+                if let Activity::Busy(busy) = &mut self.activity {
+                    busy.manual_reset = Some(text);
+                }
+            }
+            Event::Cancellable => {
+                if let Activity::Busy(busy) = &mut self.activity {
+                    busy.cancellable = true;
+                }
+            }
+            Event::UnlockFacts(facts) => {
+                self.unlock.facts = Some(*facts);
+                // The files were checked against the phone that was read
+                // before; they are chosen again for this one.
+                self.unlock.profile = None;
+                self.unlock.profile_check = None;
+                self.unlock.donor = None;
+                self.unlock.donor_check = None;
+            }
+            Event::UnlockFfu(check) => self.take_ffu_check(*check),
+            Event::Repository(list) => self.download.list = Some(*list),
+        }
+    }
+
+    /// Takes in what the user did. Returns the request for the background
+    /// thread, when there is one. A command that would start an operation
+    /// while another runs is ignored.
+    pub fn command(&mut self, command: Command) -> Option<Request> {
+        match command {
+            Command::Navigate(screen) => {
+                self.screen = screen;
+                // The repository may have changed on another page.
+                (screen == Screen::Download).then_some(Request::ListRepository)
+            }
+            Command::AcceptDisclaimer => {
+                self.disclaimer_accepted = true;
+                None
+            }
+            Command::UsePhone(socket) => Some(Request::Use(socket)),
+            Command::Refresh => Some(Request::RefreshInfo),
+            Command::Switch(target) => {
+                let offered = self.mode_screen().is_some_and(|screen| {
+                    screen.choices.iter().any(|choice| choice.target == target)
+                });
+                if !(self.can_start() && offered) {
+                    return None;
+                }
+                match (&self.test_mode_package, target) {
+                    (Some(package), Target::Mode(Mode::Label)) => Some(Request::SwitchUsing {
+                        target,
+                        test_mode_package: package.clone(),
+                    }),
+                    _ => Some(Request::Switch(target)),
+                }
+            }
+            Command::SaveDeviceLogs(folder) => {
+                let has_logs = self
+                    .info
+                    .as_ref()
+                    .is_some_and(|page| !page.log_files.is_empty());
+                (self.can_start() && has_logs).then_some(Request::SaveLogs { folder })
+            }
+            Command::ChooseFlashImage(path) => {
+                self.flash = FlashForm {
+                    image: FfuChoice::Reading(path.clone()),
+                    ..FlashForm::default()
+                };
+                Some(Request::InspectFfu(path))
+            }
+            Command::SetFlashAnyway(anyway) => {
+                self.flash.anyway = anyway;
+                None
+            }
+            Command::StartFlash => {
+                self.flash.confirming = self.can_start() && self.flash_check().can_start;
+                None
+            }
+            Command::ConfirmFlash => {
+                let confirming = std::mem::take(&mut self.flash.confirming);
+                let path = self.flash.image.path().cloned()?;
+                (confirming && self.can_start() && self.flash_check().can_start).then_some(
+                    Request::FlashFfu {
+                        path,
+                        anyway: self.flash.anyway,
+                    },
+                )
+            }
+            Command::CancelFlash => {
+                self.flash.confirming = false;
+                None
+            }
+            Command::ChooseDumpImage(path) => {
+                self.dump.image = FfuChoice::Reading(path.clone());
+                self.dump.skipped.clear();
+                Some(Request::InspectFfu(path))
+            }
+            Command::ChooseDumpFolder(folder) => {
+                self.dump.folder = Some(folder);
+                None
+            }
+            Command::SetDumpCompress(compress) => {
+                self.dump.compress = compress;
+                None
+            }
+            Command::SetDumpPartition(name, included) => {
+                self.dump.skipped.retain(|skipped| *skipped != name);
+                if !included {
+                    self.dump.skipped.push(name);
+                }
+                None
+            }
+            Command::StartDump => {
+                if !self.can_start() || !self.dump_ready() {
+                    return None;
+                }
+                let summary = self.dump.image.summary()?;
+                let partitions = self.dump_partitions();
+                Some(Request::DumpFfu {
+                    ffu: summary.path.clone(),
+                    folder: self.dump.folder.clone()?,
+                    compress: self.dump.compress,
+                    partitions,
+                })
+            }
+            Command::ChooseBackupFile(xml) => {
+                self.backup.xml = Some(xml);
+                None
+            }
+            Command::StartBackup => {
+                let xml = self.backup.xml.clone()?;
+                (self.can_start() && self.mode().is_some())
+                    .then_some(Request::BackupPartitionTable { xml })
+            }
+            Command::Page(command) => self.page_command(command),
+            Command::Confirm => {
+                let confirmation = self.confirmation.take()?;
+                self.can_start().then_some(confirmation.request)
+            }
+            Command::Decline => {
+                self.confirmation = None;
+                None
+            }
+            Command::CancelOperation => match &mut self.activity {
+                Activity::Busy(busy) if busy.cancellable => {
+                    busy.cancelling = true;
+                    Some(Request::Cancel)
+                }
+                _ => None,
+            },
+            Command::DismissResult => {
+                if matches!(self.activity, Activity::Done(_)) {
+                    self.activity = Activity::Idle;
+                }
+                None
+            }
+            Command::ClearLog => {
+                self.log.clear();
+                None
+            }
+        }
+    }
+
+    /// What the Manual mode screen offers for the connected phone.
+    pub fn mode_screen(&self) -> Option<ModeScreen> {
+        let mode = self.mode()?;
+        let security = self.info.as_ref().and_then(|page| page.bootloader_security);
+        Some(modes::screen(mode, security))
+    }
+
+    /// What the Flash screen says about the chosen image and the phone.
+    pub fn flash_check(&self) -> FlashCheck {
+        let phone_line = match self.mode() {
+            None => CONNECT_FIRST,
+            Some(Mode::Flash) => {
+                "The phone is in Flash mode. You can continue to flash the FFU image."
+            }
+            Some(_) => {
+                "When you continue, the phone will be switched to Flash mode and then the FFU image \
+                 will be flashed."
+            }
+        };
+        let mut blockers = Vec::new();
+        let mut warnings = Vec::new();
+        let mut fit = None;
+        match &self.flash.image {
+            FfuChoice::None => {
+                blockers.push("Select the FFU-file to flash to the phone.".to_owned())
+            }
+            FfuChoice::Reading(_) => blockers.push("The FFU-file is being read.".to_owned()),
+            FfuChoice::Failed { error, .. } => {
+                blockers.push(format!("This file cannot be flashed: {error}"));
+            }
+            FfuChoice::Read(summary) => {
+                if summary.partial {
+                    blockers.push(
+                        "The FFU image was only downloaded in part. It cannot be flashed."
+                            .to_owned(),
+                    );
+                }
+                let page_platform = self
+                    .info
+                    .as_ref()
+                    .and_then(|page| page.platform_id.as_deref());
+                let found = ffu::fit(&summary.platform_id, page_platform);
+                if let Fit::Differs { phone, image } = &found {
+                    warnings.push(format!(
+                        "The FFU image is made for platform {image}, and the phone is {phone}."
+                    ));
+                }
+                fit = Some(found);
+            }
+        }
+        if self.info.as_ref().is_some_and(|page| page.looks_unlocked) {
+            warnings.push(UNLOCKED_WARNING.to_owned());
+        }
+        if self.mode().is_none() {
+            blockers.push(CONNECT_FIRST.to_owned());
+        }
+        let can_start = blockers.is_empty() && (warnings.is_empty() || self.flash.anyway);
+        FlashCheck {
+            phone_line,
+            fit,
+            blockers,
+            warnings,
+            can_start,
+        }
+    }
+
+    /// The partitions the dump writes.
+    pub fn dump_partitions(&self) -> Vec<String> {
+        self.dump
+            .image
+            .summary()
+            .map(|summary| {
+                summary
+                    .partitions
+                    .iter()
+                    .filter(|partition| {
+                        partition.present && !self.dump.skipped.contains(&partition.name)
+                    })
+                    .map(|partition| partition.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Whether the dump has all it needs.
+    pub fn dump_ready(&self) -> bool {
+        self.dump
+            .image
+            .summary()
+            .is_some_and(|summary| !summary.partial)
+            && self.dump.folder.is_some()
+            && !self.dump_partitions().is_empty()
+    }
+
+    /// A short line about the phone for the top of the window.
+    pub fn phone_summary(&self) -> String {
+        match &self.connection {
+            Connection::NoPhone => "No phone connected".to_owned(),
+            Connection::Choose => format!(
+                "{} phones connected: choose the one to work with",
+                self.devices.len()
+            ),
+            Connection::Connected { device, mode } => {
+                let name = device
+                    .product
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("Lumia");
+                format!("{name} in {} mode", mode_title(*mode))
+            }
+            Connection::Failed { device, .. } => {
+                format!("{} could not be opened", device.describe())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ffu::FfuPartition;
+
+    fn device(socket: &str, product_id: u16) -> BusDevice {
+        BusDevice {
+            vendor_id: 0x0421,
+            product_id,
+            mode: wpi_usb::PhoneMode::Uefi,
+            product: Some("Lumia 630".to_owned()),
+            serial_number: None,
+            socket: socket.to_owned(),
+            connection: format!("c{socket}"),
+        }
+    }
+
+    fn summary(platform: &str) -> Box<FfuSummary> {
+        Box::new(FfuSummary {
+            path: PathBuf::from("image.ffu"),
+            platform_id: platform.to_owned(),
+            firmware: None,
+            os_version: None,
+            size: 1 << 30,
+            partial: false,
+            partitions: vec![
+                FfuPartition {
+                    name: "EFIESP".to_owned(),
+                    size: 1 << 20,
+                    present: true,
+                },
+                FfuPartition {
+                    name: "Data".to_owned(),
+                    size: 1 << 20,
+                    present: false,
+                },
+            ],
+        })
+    }
+
+    #[test]
+    fn a_flash_needs_an_image_a_phone_and_a_confirmation() {
+        let mut state = AppState::new(true);
+        assert!(!state.flash_check().can_start);
+        assert_eq!(
+            state.command(Command::ChooseFlashImage(PathBuf::from("image.ffu"))),
+            Some(Request::InspectFfu(PathBuf::from("image.ffu")))
+        );
+        state.apply(Event::Ffu {
+            path: PathBuf::from("image.ffu"),
+            result: Ok(summary("Nokia.MSM8226.P6036")),
+        });
+        assert_eq!(state.flash_check().blockers, [CONNECT_FIRST]);
+
+        state.apply(Event::Connected {
+            device: device("1", 0x066E),
+            mode: Mode::Flash,
+        });
+        assert!(state.flash_check().can_start);
+        assert_eq!(state.command(Command::ConfirmFlash), None);
+        assert_eq!(state.command(Command::StartFlash), None);
+        assert!(state.flash.confirming);
+        assert!(matches!(
+            state.command(Command::ConfirmFlash),
+            Some(Request::FlashFfu { anyway: false, .. })
+        ));
+        assert!(!state.flash.confirming);
+    }
+
+    #[test]
+    fn an_image_for_another_platform_needs_the_choice_to_go_on_anyway() {
+        let mut state = AppState::new(true);
+        state.apply(Event::Connected {
+            device: device("1", 0x066E),
+            mode: Mode::Flash,
+        });
+        let mut page = InfoPage::new(Mode::Flash);
+        page.platform_id = Some("Nokia.MSM8926.P6211.1.1".to_owned());
+        state.apply(Event::Info(Box::new(page)));
+        state.command(Command::ChooseFlashImage(PathBuf::from("image.ffu")));
+        state.apply(Event::Ffu {
+            path: PathBuf::from("image.ffu"),
+            result: Ok(summary("Nokia.MSM8226.P6036")),
+        });
+        let check = state.flash_check();
+        assert!(matches!(check.fit, Some(Fit::Differs { .. })));
+        assert!(!check.can_start);
+        state.command(Command::SetFlashAnyway(true));
+        assert!(state.flash_check().can_start);
+    }
+
+    #[test]
+    fn progress_belongs_to_the_step_and_a_result_stays_until_it_was_seen() {
+        let mut state = AppState::new(true);
+        state.apply(Event::Started {
+            title: "Flashing original FFU...".to_owned(),
+        });
+        assert!(state.is_busy());
+        assert_eq!(state.command(Command::StartBackup), None);
+        state.apply(Event::Progress { done: 5, total: 10 });
+        let Activity::Busy(busy) = &state.activity else {
+            panic!("not busy");
+        };
+        assert_eq!(busy.fraction(), Some(0.5));
+        state.apply(Event::Step("Rebooting phone to Flash mode...".to_owned()));
+        let Activity::Busy(busy) = &state.activity else {
+            panic!("not busy");
+        };
+        assert_eq!(busy.progress, None);
+        state.apply(Event::Finished(Outcome::failure("Flash failed!")));
+        assert!(matches!(state.activity, Activity::Done(_)));
+        state.command(Command::DismissResult);
+        assert_eq!(state.activity, Activity::Idle);
+        assert!(state.log.iter().any(|line| line.text == "Flash failed!"));
+    }
+
+    #[test]
+    fn two_phones_ask_for_a_choice_and_a_phone_that_left_is_forgotten() {
+        let mut state = AppState::new(true);
+        state.apply(Event::Bus(vec![device("1", 0x0661), device("2", 0x0661)]));
+        assert_eq!(state.connection, Connection::Choose);
+        assert_eq!(
+            state.command(Command::UsePhone("2".to_owned())),
+            Some(Request::Use("2".to_owned()))
+        );
+        state.apply(Event::Connected {
+            device: device("2", 0x0661),
+            mode: Mode::Normal,
+        });
+        assert_eq!(state.mode(), Some(Mode::Normal));
+        state.apply(Event::Bus(vec![device("1", 0x0661)]));
+        assert_eq!(state.connection, Connection::NoPhone);
+    }
+
+    #[test]
+    fn the_dump_writes_the_partitions_that_are_present_and_chosen() {
+        let mut state = AppState::new(true);
+        state.command(Command::ChooseDumpImage(PathBuf::from("image.ffu")));
+        state.apply(Event::Ffu {
+            path: PathBuf::from("image.ffu"),
+            result: Ok(summary("Nokia.MSM8226.P6036")),
+        });
+        assert_eq!(state.dump_partitions(), ["EFIESP"]);
+        assert_eq!(state.command(Command::StartDump), None);
+        state.command(Command::ChooseDumpFolder(PathBuf::from("out")));
+        assert!(matches!(
+            state.command(Command::StartDump),
+            Some(Request::DumpFfu { ref partitions, .. }) if partitions == &["EFIESP"]
+        ));
+        state.command(Command::SetDumpPartition("EFIESP".to_owned(), false));
+        assert!(!state.dump_ready());
+    }
+}

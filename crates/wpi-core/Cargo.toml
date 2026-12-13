@@ -1,0 +1,27 @@
+[package]
+name = "wpi-core"
+description = "Follows a Lumia phone through its modes and runs the service operations of Windows Phone Internals on it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+lumia-flashapp.workspace = true
+lumia-ncsd.workspace = true
+ms-simpleio.workspace = true
+ms-ufp.workspace = true
+qcom-edl.workspace = true
+thiserror.workspace = true
+wpi-ffu.workspace = true
+wpi-gpt.workspace = true
+wpi-storage.workspace = true
+wpi-transport.workspace = true
+wpi-usb.workspace = true
+
+[dev-dependencies]
+wpi-test-oracle.workspace = true
+
+[lints]
+workspace = true

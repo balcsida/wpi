@@ -1,0 +1,23 @@
+[package]
+name = "wpi-customflash"
+description = "Builds what the custom flash of a Lumia sends: payload chunks, hash tables, generated FFU headers and catalogs, and the model of the memory of the flash application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+wpi-bytes.workspace = true
+wpi-ffu.workspace = true
+wpi-gpt.workspace = true
+wpi-uefi.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+wpi-test-oracle.workspace = true
+
+[lints]
+workspace = true

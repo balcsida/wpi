@@ -1,0 +1,54 @@
+[package]
+name = "wpi-gui"
+description = "The graphical interface of the Rust port of WPinternals"
+version.workspace = true
+edition.workspace = true
+# eframe 0.38 needs a newer compiler than the rest of the workspace.
+rust-version = "1.95"
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "wpi-gui"
+path = "src/main.rs"
+
+[dependencies]
+wpi-bytes.workspace = true
+wpi-core.workspace = true
+wpi-ffu.workspace = true
+wpi-gpt.workspace = true
+wpi-transport.workspace = true
+wpi-usb.workspace = true
+lumia-flashapp.workspace = true
+lumia-ncsd.workspace = true
+ms-simpleio.workspace = true
+ms-ufp.workspace = true
+wpi-backup.workspace = true
+wpi-imagepatch.workspace = true
+wpi-patch.workspace = true
+wpi-repo.workspace = true
+wpi-storage.workspace = true
+wpi-unlock.workspace = true
+# `persistence` gives the storage that remembers the accepted disclaimer.
+eframe = { version = "0.38", features = ["persistence"] }
+# The same egui that eframe brings; named so that the view can use it directly.
+egui = "0.38"
+rfd = "0.18"
+
+[dev-dependencies]
+# `wgpu` renders the screens to images without a window.
+egui_kittest = { version = "0.38", features = ["wgpu"] }
+# Only to write those images as PNG files. The version that egui_kittest uses.
+image = { version = "0.25", default-features = false, features = ["png"] }
+tempfile.workspace = true
+# To read the recorded reference data when WPI_ORACLE_DIR is set.
+wpi-test-oracle.workspace = true
+# What the fake phone of the tests of wpi-unlock needs, which the model
+# tests borrow, and the archives of a custom ROM.
+wpi-customflash.workspace = true
+zip.workspace = true
+wpi-uefi.workspace = true
+qcom-edl.workspace = true
+
+[lints]
+workspace = true

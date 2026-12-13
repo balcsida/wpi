@@ -1,0 +1,20 @@
+[package]
+name = "qcom-edl"
+description = "The Qualcomm emergency download protocols: HDLC framing, Sahara, Firehose and the older download and streaming protocols"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+wpi-bytes.workspace = true
+wpi-transport.workspace = true
+
+[dev-dependencies]
+wpi-qcom-image.workspace = true
+wpi-test-oracle.workspace = true
+
+[lints]
+workspace = true

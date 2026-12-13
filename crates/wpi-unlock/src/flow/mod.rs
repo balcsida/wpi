@@ -1,0 +1,337 @@
+//! The unlock and the relock of the boot loader, and the changes of the
+//! phone in mass storage mode that go with them: the flows of
+//! `LumiaUnlockBootloaderViewModel`, `LumiaV2UnlockBootViewModel` and
+//! `LumiaUnlockRootViewModel`, and the commands of `CommandLine.cs` built on
+//! them.
+//!
+//! Each flow takes the phone as the session found it, the [`SwitchHooks`]
+//! with the host that hears what happens (the texts of the original) and
+//! the store with the repository, and the files it needs. A flow that uses
+//! the disk of the phone also takes a [`DiskOpener`] and says how the
+//! volumes are reached ([`VolumeAccess`]). It ends with [`Done`]: the text
+//! the original shows at the end, and the phone if it is connected.
+//!
+//! The original waits for the phone without a time limit in many places;
+//! here every wait has one (see [`Limits`] and [`Wait`]).
+
+mod mass;
+mod plan;
+mod relock;
+mod unlock;
+mod v1;
+
+pub use mass::{
+    disable_root_access, enable_root_access, enable_root_access_command, fix_boot,
+    switch_to_mass_storage,
+};
+pub use plan::{
+    Generation, PhoneFacts, donor_ffu_needed, ffu_fits_phone, ffu_supported_for_unlock,
+    find_donor_ffu, find_profile_ffu, find_programmer, inspect,
+};
+pub use relock::{RelockUefi, relock_uefi, relock_uefi_and_boot};
+pub use unlock::{UnlockUefi, unlock_uefi, unlock_uefi_and_boot};
+pub use v1::{
+    RelockFirmware, UnlockFirmware, relock_firmware_v1, restore_gpt_with_loader, unlock_firmware_v1,
+};
+
+use std::time::Duration;
+
+use wpi_core::{Bus, DISK_TIMEOUT, Mode, OPERATING_SYSTEM_TIMEOUT, Phone, Session};
+use wpi_imagepatch::VolumeAccess;
+use wpi_storage::{Access, DiskOpener, MassStorage};
+
+use crate::error::{Error, Result, Wait};
+use crate::flash::{Flasher, Kept};
+use crate::hooks::SwitchHooks;
+use crate::host::{Activity, Event, Limits};
+use crate::tracker::Tracker;
+
+/// How a flow ended well.
+pub struct Done<L> {
+    /// What the original shows at the end (`ExitSuccess`), such as
+    /// "Bootloader unlocked successfully!".
+    pub message: &'static str,
+    /// The line below it, when the original has one.
+    pub detail: Option<&'static str>,
+    /// The phone, if it is connected at the end.
+    pub phone: Kept<L>,
+}
+
+/// A flow on the phone: the hooks with the host and the store, and the
+/// phone as the notifier of the original sees it.
+pub(crate) struct Run<'r, 'h, 's, B: Bus> {
+    hooks: &'r mut SwitchHooks<'h>,
+    pub(crate) t: Tracker<'s, B>,
+}
+
+impl<'r, 'h, 's, B: Bus> Run<'r, 'h, 's, B> {
+    pub(crate) fn new(
+        hooks: &'r mut SwitchHooks<'h>,
+        session: &'s mut Session<B>,
+        phone: Phone<B::Link>,
+    ) -> Self {
+        Run {
+            hooks,
+            t: Tracker::new(session, Some(phone)),
+        }
+    }
+
+    pub(crate) fn finish(
+        self,
+        message: &'static str,
+        detail: Option<&'static str>,
+    ) -> Done<B::Link> {
+        Done {
+            message,
+            detail,
+            phone: self.t.into_phone(),
+        }
+    }
+
+    pub(crate) fn status(&mut self, activity: Activity, message: &str, detail: Option<&str>) {
+        self.hooks.tell(Event::Status {
+            activity,
+            message: Some(message),
+            detail,
+        });
+    }
+
+    pub(crate) fn log(&mut self, line: &str) {
+        self.hooks.tell(Event::Log(line));
+    }
+
+    pub(crate) fn limits(&self) -> Limits {
+        self.hooks.limits()
+    }
+
+    pub(crate) fn mode(&self) -> Option<Mode> {
+        self.t.mode()
+    }
+
+    /// Runs `run` with a flasher on the phone; see
+    /// [`SwitchHooks::with_flasher`].
+    pub(crate) fn flasher<R>(
+        &mut self,
+        flashing: bool,
+        run: impl FnOnce(&mut Flasher<'_>, &mut Tracker<'s, B>) -> Result<R>,
+    ) -> Result<R> {
+        let t = &mut self.t;
+        self.hooks.with_flasher(flashing, |flasher| run(flasher, t))
+    }
+
+    /// `SwitchModeViewModel.SwitchTo`, with the lines of the switch as
+    /// status. A phone that is not connected is waited for first.
+    pub(crate) fn switch_to(&mut self, target: Mode) -> Result<()> {
+        if self.t.mode().is_none() {
+            let limit = self.limits().app_switch;
+            self.t.expect_arrival(limit, Wait::AppSwitch)?;
+        }
+        let mut options = self.hooks.options();
+        self.t.switch_to(target, &mut options)
+    }
+
+    /// `if (CurrentInterface is not one of modes) await WaitForArrival();`
+    /// with a time limit. When it runs out the phone is as it was, and the
+    /// check that always follows in the original tells.
+    pub(crate) fn wait_unless(&mut self, modes: &[Mode], limit: Duration) -> Result<()> {
+        if !self.in_mode(modes) {
+            self.t.wait_for_arrival(limit)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn in_mode(&self, modes: &[Mode]) -> bool {
+        self.t.mode().is_some_and(|mode| modes.contains(&mode))
+    }
+
+    /// Waits for flash mode unless the phone is there, then insists on it
+    /// ("Unexpected Mode").
+    pub(crate) fn expect_flash(&mut self) -> Result<()> {
+        let limit = self.limits().app_switch;
+        self.wait_unless(&[Mode::Flash], limit)?;
+        if self.in_mode(&[Mode::Flash]) {
+            Ok(())
+        } else {
+            Err(self.t.unexpected(Mode::Flash))
+        }
+    }
+
+    /// Waits for the boot manager or flash mode after a flash unless the
+    /// phone is in one of them, then insists on it ("Error: Phone is in
+    /// wrong mode").
+    pub(crate) fn expect_boot_manager_or_flash(&mut self) -> Result<()> {
+        let limit = self.limits().app_switch;
+        self.wait_unless(&[Mode::BootManager, Mode::Flash], limit)?;
+        if self.in_mode(&[Mode::BootManager, Mode::Flash]) {
+            Ok(())
+        } else {
+            Err(Error::WrongMode {
+                found: self.t.mode(),
+            })
+        }
+    }
+
+    /// `SwitchToFlashAppContext` of the boot manager.
+    pub(crate) fn flash_app_context(&mut self) -> Result<()> {
+        let change = self.t.boot_manager()?.switch_to_flash_app()?;
+        self.t.follow(change)
+    }
+
+    /// From the boot manager to the flash application the way the original
+    /// does it after a restart: on the open connection for a boot manager of
+    /// protocol 2 or later, else with a restart (`ResetPhoneToFlashMode`).
+    pub(crate) fn boot_manager_to_flash(&mut self) -> Result<()> {
+        let manager = self.t.boot_manager()?;
+        let modern = manager
+            .read_phone_info()?
+            .boot_manager_protocol_version_major
+            >= 2;
+        let change = if modern {
+            manager.switch_to_flash_app()?
+        } else {
+            manager.reset_phone_to_flash_mode()?
+        };
+        self.t.follow(change)
+    }
+
+    /// The disk of the phone in mass storage mode, opened for writing when
+    /// the volumes are reached through its partitions, and for reading only
+    /// when they are mounted.
+    pub(crate) fn open_disk<O: DiskOpener>(
+        &mut self,
+        opener: &O,
+        volumes: &VolumeAccess,
+    ) -> Result<MassStorage<O::Disk>> {
+        let disk = wpi_core::wait_for_phone_disk(self.t.bus_mut(), opener, DISK_TIMEOUT)?;
+        let access = match volumes {
+            VolumeAccess::Partitions => Access::ReadWrite,
+            VolumeAccess::Mounted(_) => Access::Read,
+        };
+        Ok(disk.open(opener, access)?)
+    }
+
+    /// `LeaveMassStorageMode`: restarts the phone through its diagnostic
+    /// channel into flash mode (`DoesDeviceSupportReboot`), or, where that
+    /// channel is missing or the phone stays, has the user restart it.
+    pub(crate) fn leave_mass_storage(&mut self, sequence: &str) -> Result<()> {
+        self.status(Activity::Initializing, "Rebooting phone...", None);
+        match self.switch_to(Mode::Flash) {
+            Ok(()) => Ok(()),
+            Err(error) if cannot_restart_mass_storage(&error) => {
+                self.log(&format!("The phone cannot be restarted from here: {error}"));
+                self.manual_reset_in_mass_storage(sequence)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The manual restart of a phone in mass storage mode, with the texts of
+    /// the original.
+    pub(crate) fn manual_reset_in_mass_storage(&mut self, sequence: &str) -> Result<()> {
+        for line in [
+            "The phone is currently in Mass Storage Mode".to_owned(),
+            format!("To continue the {sequence}-sequence, the phone needs to be rebooted"),
+            "Keep the phone connected to the PC".to_owned(),
+            "Reboot the phone manually by pressing and holding the power-button of the phone for about 10 seconds until it vibrates".to_owned(),
+            format!("The {sequence}-sequence will resume automatically"),
+            "Waiting for manual reset of the phone...".to_owned(),
+        ] {
+            self.log(&line);
+        }
+        let detail = format!(
+            "The phone is currently in Mass Storage Mode. To continue the {sequence}-sequence, the phone needs to be rebooted. Keep the phone connected to the PC. The {sequence}-sequence will resume automatically."
+        );
+        self.status(
+            Activity::WaitingForManualReset,
+            "You need to manually reset your phone now!",
+            Some(&detail),
+        );
+        let limit = self.limits().manual_reset;
+        if !self.t.wait_for_removal(limit)? {
+            return Err(Error::Timeout {
+                what: Wait::ManualResetLeave,
+                waited: limit,
+            });
+        }
+        self.status(Activity::Initializing, "Rebooting phone...", None);
+        self.t.expect_arrival(limit, Wait::ManualResetReturn)
+    }
+
+    /// `ContinueBoot` on a phone in the boot manager. A boot manager that is
+    /// gone already is on its way to Windows; that is no failure.
+    fn continue_boot(&mut self) -> Result<()> {
+        if self.t.mode() != Some(Mode::BootManager) {
+            return Ok(());
+        }
+        match self.t.boot_manager()?.continue_boot() {
+            Ok(change) => self.t.follow(change),
+            Err(error) => {
+                self.log(&format!(
+                    "The boot manager did not take the command to boot: {error}"
+                ));
+                Ok(())
+            }
+        }
+    }
+
+    /// The end of the unlock and the relock of the view models: "Booting
+    /// phone...", then up to three times `ContinueBoot` on the boot manager
+    /// and a wait for the phone. Returns whether Windows came up.
+    ///
+    /// With `wait_first` the phone is waited for first, as the wrappers of
+    /// the newer generation do. Each wait has the limit of a start of
+    /// Windows; when it runs out the check that follows fails.
+    pub(crate) fn boot(&mut self, wait_first: bool) -> Result<bool> {
+        self.status(Activity::Initializing, "Booting phone...", None);
+        if wait_first {
+            self.t.wait_for_arrival(OPERATING_SYSTEM_TIMEOUT)?;
+        }
+        for _ in 0..2 {
+            self.continue_boot()?;
+            self.wait_unless(&[Mode::Normal], OPERATING_SYSTEM_TIMEOUT)?;
+        }
+        self.continue_boot()?;
+        Ok(self.t.mode() == Some(Mode::Normal))
+    }
+}
+
+/// Whether a switch out of mass storage mode failed because the phone could
+/// not be told to restart, so that the user has to do it.
+pub(crate) fn cannot_restart_mass_storage(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Core(
+            wpi_core::Error::Supplied(_)
+                | wpi_core::Error::NotSupplied { .. }
+                | wpi_core::Error::StillThere { .. }
+        )
+    )
+}
+
+/// `true` when a slice holds only zeros (`StructuralEqualityComparer`
+/// against a new array).
+pub(crate) fn all_zero(data: &[u8]) -> bool {
+    data.iter().all(|byte| *byte == 0)
+}
+
+/// The name of a mode as the original writes `PhoneInterfaces`, for its
+/// messages.
+pub(crate) fn interface_name(mode: Option<Mode>) -> &'static str {
+    match mode {
+        None => "",
+        Some(Mode::Normal) => "Lumia_Normal",
+        Some(Mode::Label) => "Lumia_Label",
+        Some(Mode::BootManager) => "Lumia_Bootloader",
+        Some(Mode::Flash) => "Lumia_Flash",
+        Some(Mode::PhoneInfo) => "Lumia_PhoneInfo",
+        Some(Mode::MassStorage) => "Lumia_MassStorage",
+        Some(Mode::QualcommDownload) => "Qualcomm_Download",
+        Some(Mode::QualcommFlash) => "Qualcomm_Flash",
+        Some(Mode::Ufp) => "Lumia_UFP",
+        Some(Mode::SimpleIo) => "Lumia_SimpleIO",
+    }
+}
+
+/// A time that is long enough for the phone to come back from a restart
+/// that the original waits for without a limit.
+pub(crate) const RESTART_LIMIT: Duration = wpi_core::BOOT_LOADER_TIMEOUT;

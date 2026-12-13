@@ -1,0 +1,21 @@
+[package]
+name = "lumia-flashapp"
+description = "The protocol of the UEFI applications of a Lumia: boot manager, flash application and phone info application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+wpi-bytes.workspace = true
+wpi-ffu.workspace = true
+wpi-gpt.workspace = true
+wpi-transport.workspace = true
+
+[dev-dependencies]
+wpi-test-oracle.workspace = true
+
+[lints]
+workspace = true

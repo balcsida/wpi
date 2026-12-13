@@ -1,0 +1,28 @@
+[package]
+name = "wpi-patch"
+description = "The WPinternals patch engine: patch definitions matched to files by hash and applied as byte overwrites"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["fat"]
+# Patching inside a FAT file system image or partition, without mounting it.
+fat = ["dep:fatfs"]
+
+[dependencies]
+wpi-bytes.workspace = true
+thiserror.workspace = true
+sha1.workspace = true
+quick-xml.workspace = true
+fatfs = { workspace = true, optional = true }
+
+[dev-dependencies]
+fatfs.workspace = true
+tempfile.workspace = true
+wpi-test-oracle.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "wpi-ffu"
+description = "Full Flash Update (FFU) image reading for Windows Phone"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wpi-bytes.workspace = true
+wpi-gpt.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+flate2.workspace = true
+fatfs.workspace = true
+
+[dev-dependencies]
+wpi-test-oracle.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

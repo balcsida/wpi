@@ -1,0 +1,27 @@
+# udev rules for Lumia phones, for the Rust port of WPinternals.
+#
+# Install:
+#   sudo cp 60-wpinternals.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+# then plug the phone in again.
+#
+# The rules give the user who sits at the machine access to the phone in each
+# of its modes (TAG "uaccess"), so the tool does not have to run as root. The
+# file name has to sort before 73-seat-late.rules for that tag to work.
+
+# Nokia: label mode, normal mode, boot manager and flash mode.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0421", ATTR{idProduct}=="05ee|0660|0661|066e|06fc|0713|0714", TAG+="uaccess"
+
+# Microsoft: normal mode, label mode, flash mode, Simple IO and Unified Flashing Platform.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="045e", ATTR{idProduct}=="0a00|0a01|0a02|062a|0658", TAG+="uaccess"
+
+# Qualcomm emergency download mode. ModemManager would take the port for a
+# modem and send AT commands to it, which breaks the download protocol.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="05c6", ATTR{idProduct}=="9008", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
+
+# Mass storage mode: the USB device, and the disk that it offers. Access to the
+# disk lets the tool read and write the partitions of the phone.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="05c6", ATTR{idProduct}=="9006", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="045e", ATTR{idProduct}=="9006", TAG+="uaccess"
+SUBSYSTEM=="block", ENV{ID_VENDOR_ID}=="05c6", ENV{ID_MODEL_ID}=="9006", TAG+="uaccess", ENV{UDISKS_IGNORE}="1"
+SUBSYSTEM=="block", ENV{ID_VENDOR_ID}=="045e", ENV{ID_MODEL_ID}=="9006", TAG+="uaccess", ENV{UDISKS_IGNORE}="1"

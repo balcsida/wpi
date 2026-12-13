@@ -1,0 +1,19 @@
+[package]
+name = "wpi-qcom-image"
+description = "Qualcomm boot image parsing: MBN and ELF partitions, root key hashes, emergency programmers and the SBL patches"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wpi-bytes.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+wpi-test-oracle.workspace = true
+
+[lints]
+workspace = true

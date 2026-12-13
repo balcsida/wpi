@@ -1,0 +1,477 @@
+//! What the operations need besides the phone: the disks of the computer,
+//! the settings file with the repository, the diagnostic channel of a phone
+//! in mass storage mode, and the flag that cancels an operation.
+//!
+//! The program on the USB bus gets [`Environment::system`]. The demo and the
+//! tests get [`Environment::simulated`] or [`Environment::default`]: their
+//! disks are images in memory and their settings never touch the settings
+//! file of the computer.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use wpi_core::switch::DiagnosticSend;
+use wpi_core::{Bus, MassStorageDiagnostic, UsbBus};
+use wpi_repo::{Change, Config};
+use wpi_storage::{Access, Candidate, DiskOpener, SectorDisk, SystemDisks};
+use wpi_unlock::ConfigStore;
+
+use super::event::{Event, Severity};
+use super::operation::Sink;
+
+/// A disk of any kind, so that the operations need not know which opener
+/// made it.
+pub struct AnyDisk(Box<dyn SectorDisk>);
+
+impl SectorDisk for AnyDisk {
+    fn read_sectors(&mut self, first_sector: u64, buffer: &mut [u8]) -> wpi_storage::Result<()> {
+        self.0.read_sectors(first_sector, buffer)
+    }
+
+    fn write_sectors(&mut self, first_sector: u64, data: &[u8]) -> wpi_storage::Result<()> {
+        self.0.write_sectors(first_sector, data)
+    }
+
+    fn flush(&mut self) -> wpi_storage::Result<()> {
+        self.0.flush()
+    }
+
+    fn sector_count(&self) -> Option<u64> {
+        self.0.sector_count()
+    }
+}
+
+/// An opener whose disks are [`AnyDisk`]s.
+struct Erased<O>(O);
+
+impl<O> DiskOpener for Erased<O>
+where
+    O: DiskOpener,
+    O::Disk: 'static,
+{
+    type Disk = AnyDisk;
+
+    fn candidates(&self) -> io::Result<Vec<Candidate>> {
+        self.0.candidates()
+    }
+
+    fn open(&self, candidate: &Candidate, access: Access) -> io::Result<AnyDisk> {
+        Ok(AnyDisk(Box::new(self.0.open(candidate, access)?)))
+    }
+
+    fn mounted_volumes(&self, candidate: &Candidate) -> io::Result<Vec<String>> {
+        self.0.mounted_volumes(candidate)
+    }
+}
+
+/// A computer without disks to offer.
+struct NoDisks;
+
+impl DiskOpener for NoDisks {
+    type Disk = AnyDisk;
+
+    fn candidates(&self) -> io::Result<Vec<Candidate>> {
+        Ok(Vec::new())
+    }
+
+    fn open(&self, _candidate: &Candidate, _access: Access) -> io::Result<AnyDisk> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+}
+
+/// One disk image in memory, shown as a disk of the computer while a
+/// condition holds: the disk of a simulated phone, for the demo and the
+/// tests. Every open shares the same bytes, so what one operation writes,
+/// the next one reads.
+#[derive(Clone)]
+pub struct MemoryDisks {
+    image: Arc<Mutex<Vec<u8>>>,
+    present: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl MemoryDisks {
+    /// The disk `image`, listed while `present` returns true.
+    pub fn new(image: Vec<u8>, present: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        MemoryDisks {
+            image: Arc::new(Mutex::new(image)),
+            present: Arc::new(present),
+        }
+    }
+
+    /// A copy of the bytes of the disk as they are now.
+    pub fn image(&self) -> Vec<u8> {
+        lock(&self.image).clone()
+    }
+}
+
+/// The name under which [`MemoryDisks`] lists its disk.
+pub const MEMORY_DISK: &str = "Memory disk of the simulated phone";
+
+impl DiskOpener for MemoryDisks {
+    type Disk = wpi_storage::StreamDisk<SharedImage>;
+
+    fn candidates(&self) -> io::Result<Vec<Candidate>> {
+        if !(self.present)() {
+            return Ok(Vec::new());
+        }
+        Ok(vec![Candidate {
+            path: PathBuf::from(MEMORY_DISK),
+            usb: Some(true),
+            removable: Some(true),
+            vendor: Some("Qualcomm".to_owned()),
+            model: Some("MMC Storage".to_owned()),
+        }])
+    }
+
+    fn open(&self, candidate: &Candidate, access: Access) -> io::Result<Self::Disk> {
+        if candidate.path != Path::new(MEMORY_DISK) || !(self.present)() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let disk = wpi_storage::StreamDisk::new(SharedImage {
+            image: Arc::clone(&self.image),
+            present: Arc::clone(&self.present),
+            position: 0,
+        });
+        Ok(match access {
+            Access::Read => disk.read_only(),
+            Access::ReadWrite => disk,
+        })
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A panic while the lock was held leaves bytes that are as good as any.
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The bytes of a [`MemoryDisks`] as a stream, with a position of its own.
+pub struct SharedImage {
+    image: Arc<Mutex<Vec<u8>>>,
+    present: Arc<dyn Fn() -> bool + Send + Sync>,
+    position: u64,
+}
+
+impl SharedImage {
+    /// A disk that left with its phone fails as a real one does.
+    fn still_there(&self) -> io::Result<()> {
+        if (self.present)() {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::NotConnected.into())
+        }
+    }
+}
+
+impl io::Read for SharedImage {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.still_there()?;
+        let image = lock(&self.image);
+        let start = usize::try_from(self.position)
+            .unwrap_or(usize::MAX)
+            .min(image.len());
+        let count = buffer.len().min(image.len() - start);
+        buffer[..count].copy_from_slice(&image[start..start + count]);
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+
+impl io::Write for SharedImage {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.still_there()?;
+        let mut image = lock(&self.image);
+        let start = usize::try_from(self.position)
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        // A disk does not grow: what goes past its end is refused.
+        let count = data.len().min(image.len().saturating_sub(start));
+        if count == 0 && !data.is_empty() {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        image[start..start + count].copy_from_slice(&data[..count]);
+        self.position += count as u64;
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl io::Seek for SharedImage {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        let len = lock(&self.image).len() as i128;
+        let target = match to {
+            io::SeekFrom::Start(offset) => i128::from(offset),
+            io::SeekFrom::End(offset) => len + i128::from(offset),
+            io::SeekFrom::Current(offset) => i128::from(self.position) + i128::from(offset),
+        };
+        self.position =
+            u64::try_from(target).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        Ok(self.position)
+    }
+}
+
+/// The disks that the operations look at for the phone in mass storage
+/// mode. Cloning shares the opener.
+#[derive(Clone)]
+pub struct Disks(Arc<dyn DiskOpener<Disk = AnyDisk> + Send + Sync>);
+
+impl Disks {
+    /// The disks of `opener`.
+    pub fn new<O>(opener: O) -> Self
+    where
+        O: DiskOpener + Send + Sync + 'static,
+        O::Disk: 'static,
+    {
+        Disks(Arc::new(Erased(opener)))
+    }
+
+    /// No disks at all: a phone in mass storage mode is never found.
+    pub fn none() -> Self {
+        Disks(Arc::new(NoDisks))
+    }
+}
+
+impl DiskOpener for Disks {
+    type Disk = AnyDisk;
+
+    fn candidates(&self) -> io::Result<Vec<Candidate>> {
+        self.0.candidates()
+    }
+
+    fn open(&self, candidate: &Candidate, access: Access) -> io::Result<AnyDisk> {
+        self.0.open(candidate, access)
+    }
+
+    fn mounted_volumes(&self, candidate: &Candidate) -> io::Result<Vec<String>> {
+        self.0.mounted_volumes(candidate)
+    }
+}
+
+/// The settings with the repository and the flashing profiles, and the file
+/// they are kept in, if any.
+#[derive(Debug)]
+pub struct Settings {
+    config: Mutex<Config>,
+    file: Option<PathBuf>,
+}
+
+impl Settings {
+    /// Settings that live in memory only.
+    pub fn in_memory(config: Config) -> Self {
+        Settings {
+            config: Mutex::new(config),
+            file: None,
+        }
+    }
+
+    /// The settings of the file at `path`, which are written back to it on
+    /// every change. A file that is not there gives empty settings.
+    pub fn from_file(path: &Path) -> Result<Self, wpi_repo::Error> {
+        Ok(Settings {
+            config: Mutex::new(Config::load(path)?),
+            file: Some(path.to_owned()),
+        })
+    }
+
+    /// The file the settings are kept in, if any.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Config> {
+        // A panic while the lock was held left the settings as they were
+        // before the change that panicked, which is fine to go on with.
+        self.config
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A copy of the settings as they are now.
+    pub fn config(&self) -> Config {
+        self.lock().clone()
+    }
+
+    /// The settings as a store for the flows of `wpi-unlock`. Give it back
+    /// with [`Settings::keep`] afterwards.
+    pub fn store(&self) -> ConfigStore {
+        ConfigStore::new(self.config(), self.file.as_deref())
+    }
+
+    /// Takes over what a flow changed in a store from [`Settings::store`],
+    /// and returns why the store could not write the file, if it could not.
+    pub fn keep(&self, store: ConfigStore) -> Option<String> {
+        let error = store.last_save_error().map(str::to_owned);
+        *self.lock() = store.config;
+        error
+    }
+
+    /// Changes the settings and writes the file when something changed.
+    pub fn change(
+        &self,
+        change: impl FnOnce(&mut Config) -> Result<Change, wpi_repo::Error>,
+    ) -> Result<Change, String> {
+        let mut config = self.lock();
+        let mut changed = config.clone();
+        let result = change(&mut changed).map_err(|error| error.to_string())?;
+        if result.changed()
+            && let Some(file) = &self.file
+        {
+            changed.save(file).map_err(|error| error.to_string())?;
+        }
+        *config = changed;
+        Ok(result)
+    }
+
+    /// Like [`Settings::change`], for changes that report otherwise.
+    pub fn change_with<T>(
+        &self,
+        change: impl FnOnce(&mut Config) -> Result<T, wpi_repo::Error>,
+        changed: impl FnOnce(&T) -> bool,
+    ) -> Result<T, String> {
+        let mut config = self.lock();
+        let mut copy = config.clone();
+        let result = change(&mut copy).map_err(|error| error.to_string())?;
+        if changed(&result)
+            && let Some(file) = &self.file
+        {
+            copy.save(file).map_err(|error| error.to_string())?;
+        }
+        *config = copy;
+        Ok(result)
+    }
+}
+
+/// Makes the sender of the packets that end mass storage mode.
+type Diagnostic = Arc<dyn Fn() -> Box<DiagnosticSend<'static>> + Send + Sync>;
+
+/// What the operations work with besides the phone. Cloning shares it.
+#[derive(Clone)]
+pub struct Environment {
+    /// The disks to look for the phone in mass storage mode on.
+    pub disks: Disks,
+    /// The settings with the repository.
+    pub settings: Arc<Settings>,
+    diagnostic: Diagnostic,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Default for Environment {
+    /// No disks, empty settings in memory, and no diagnostic channel: what
+    /// the tests of the screens need.
+    fn default() -> Self {
+        Environment {
+            disks: Disks::none(),
+            settings: Arc::new(Settings::in_memory(Config::default())),
+            diagnostic: Arc::new(|| {
+                Box::new(|_: &wpi_core::BusDevice, _: &[u8]| {
+                    Err("this program has no diagnostic channel here".into())
+                })
+            }),
+            cancel: Arc::default(),
+        }
+    }
+}
+
+impl Environment {
+    /// The computer this program runs on: its disks, the settings file of
+    /// the app (see [`wpi_repo::Locations`]), and the diagnostic channel on
+    /// the USB bus. Nothing is opened until an operation needs it.
+    pub fn system(settings: Settings) -> Self {
+        Environment {
+            disks: Disks::new(SystemDisks::new()),
+            settings: Arc::new(settings),
+            diagnostic: Arc::new(|| {
+                let mut channel = MassStorageDiagnostic::new(UsbBus::new());
+                Box::new(move |device: &wpi_core::BusDevice, packet: &[u8]| {
+                    channel.send(device, packet)
+                })
+            }),
+            cancel: Arc::default(),
+        }
+    }
+
+    /// A simulated computer: the diagnostic channel goes over a copy of
+    /// `bus`, the disks are those of `disks`.
+    pub fn simulated<B>(bus: &B, disks: Disks, settings: Settings) -> Self
+    where
+        B: Bus + Clone + Send + Sync + 'static,
+    {
+        let bus = bus.clone();
+        Environment {
+            disks,
+            settings: Arc::new(settings),
+            diagnostic: Arc::new(move || {
+                let mut channel = MassStorageDiagnostic::new(bus.clone());
+                Box::new(move |device: &wpi_core::BusDevice, packet: &[u8]| {
+                    channel.send(device, packet)
+                })
+            }),
+            cancel: Arc::default(),
+        }
+    }
+
+    /// A new sender on the diagnostic channel.
+    pub fn diagnostic(&self) -> Box<DiagnosticSend<'static>> {
+        (self.diagnostic)()
+    }
+
+    /// Asks the operation that runs to stop, if it can.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the operation that runs was asked to stop.
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// Forgets an earlier request to stop, before an operation starts.
+    pub(crate) fn reset_cancel(&self) {
+        self.cancel.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The [`wpi_unlock::Host`] of the operations: what the flows say becomes
+/// steps, details, progress and log lines of the busy screen.
+pub(crate) struct SinkHost {
+    sink: Sink,
+}
+
+impl SinkHost {
+    pub(crate) fn new(sink: &Sink) -> Self {
+        SinkHost {
+            sink: Arc::clone(sink),
+        }
+    }
+}
+
+impl wpi_unlock::Host for SinkHost {
+    fn event(&mut self, event: wpi_unlock::Event<'_>) {
+        use wpi_unlock::Event as Heard;
+        match event {
+            Heard::Status {
+                message, detail, ..
+            } => {
+                if let Some(message) = message {
+                    (self.sink)(Event::Step(message.to_owned()));
+                }
+                if let Some(detail) = detail {
+                    (self.sink)(Event::Detail(detail.to_owned()));
+                }
+            }
+            Heard::Attempt { number, maximum } => {
+                (self.sink)(Event::Detail(format!("Attempt {number} of {maximum}")));
+            }
+            Heard::Progress { done, total } => (self.sink)(Event::Progress { done, total }),
+            Heard::ManualReset(reason) => {
+                (self.sink)(Event::ManualReset(reason.text().to_owned()));
+            }
+            Heard::Log(line) => (self.sink)(Event::Log(Severity::Info, line.to_owned())),
+        }
+    }
+}

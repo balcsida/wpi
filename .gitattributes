@@ -1,0 +1,5 @@
+# The files were written and tested with LF line ends; keep them so on every system.
+* text=auto eol=lf
+# A copy of the file of the C# app as a Windows checkout has it: the reference
+# data records its hash.
+assets/PatchDefinitions.xml text eol=crlf

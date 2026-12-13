@@ -1,0 +1,35 @@
+[package]
+name = "wpi-unlock"
+description = "Writes partitions of a Lumia phone through the flash application and runs the operations of Windows Phone Internals that are built on that"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+getrandom.workspace = true
+lumia-flashapp.workspace = true
+qcom-edl.workspace = true
+thiserror.workspace = true
+wpi-bytes.workspace = true
+wpi-core.workspace = true
+wpi-customflash.workspace = true
+wpi-ffu.workspace = true
+wpi-gpt.workspace = true
+wpi-imagepatch.workspace = true
+wpi-patch.workspace = true
+wpi-qcom-image.workspace = true
+wpi-repo.workspace = true
+wpi-storage.workspace = true
+wpi-transport.workspace = true
+wpi-uefi.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+wpi-test-oracle.workspace = true
+
+[lints]
+workspace = true

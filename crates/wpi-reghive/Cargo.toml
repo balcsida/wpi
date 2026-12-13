@@ -1,0 +1,19 @@
+[package]
+name = "wpi-reghive"
+description = "Reads and edits Windows registry hive files, and the boot configuration data (BCD) stored in them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+wpi-bytes.workspace = true
+
+[dev-dependencies]
+fatfs.workspace = true
+wpi-test-oracle.workspace = true
+
+[lints]
+workspace = true

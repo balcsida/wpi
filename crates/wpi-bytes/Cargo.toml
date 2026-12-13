@@ -1,0 +1,11 @@
+[package]
+name = "wpi-bytes"
+description = "Byte-level helpers shared by the WPinternals crates: endian-aware reads and writes, masked pattern search, checksums, GUIDs and hex"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

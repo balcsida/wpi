@@ -1,0 +1,26 @@
+[package]
+name = "wpi-storage"
+description = "Access to a Lumia in mass storage mode: finds its disk, reads and writes sectors and partitions, and patches files on its NTFS volumes in place"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+wpi-bytes.workspace = true
+wpi-gpt.workspace = true
+wpi-patch.workspace = true
+ntfs.workspace = true
+
+[dev-dependencies]
+wpi-test-oracle.workspace = true
+wpi-ffu.workspace = true
+fatfs.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

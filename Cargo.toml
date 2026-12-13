@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/balcsida/wpinternals-rs"
+
+[workspace.dependencies]
+# Workspace crates
+wpi-bytes = { path = "crates/wpi-bytes" }
+wpi-gpt = { path = "crates/wpi-gpt" }
+wpi-ffu = { path = "crates/wpi-ffu" }
+wpi-uefi = { path = "crates/wpi-uefi" }
+wpi-qcom-image = { path = "crates/wpi-qcom-image" }
+wpi-patch = { path = "crates/wpi-patch" }
+wpi-test-oracle = { path = "crates/wpi-test-oracle" }
+wpi-transport = { path = "crates/wpi-transport" }
+wpi-usb = { path = "crates/wpi-usb" }
+wpi-core = { path = "crates/wpi-core" }
+wpi-unlock = { path = "crates/wpi-unlock" }
+wpi-imagepatch = { path = "crates/wpi-imagepatch" }
+wpi-backup = { path = "crates/wpi-backup" }
+lumia-flashapp = { path = "crates/lumia-flashapp" }
+lumia-ncsd = { path = "crates/lumia-ncsd" }
+ms-simpleio = { path = "crates/ms-simpleio" }
+ms-ufp = { path = "crates/ms-ufp" }
+qcom-edl = { path = "crates/qcom-edl" }
+wpi-reghive = { path = "crates/wpi-reghive" }
+wpi-storage = { path = "crates/wpi-storage" }
+wpi-customflash = { path = "crates/wpi-customflash" }
+wpi-repo = { path = "crates/wpi-repo" }
+
+# Third-party crates
+clap = { version = "4.6", features = ["derive"] }
+fatfs = { version = "0.3", default-features = false, features = ["std", "alloc"] }
+flate2 = "1.1"
+getrandom = "0.4"
+lzma-rust2 = "0.26"
+ntfs = "0.4"
+quick-xml = "0.42"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha1 = "0.11"
+sha2 = "0.11"
+tempfile = "3.27"
+thiserror = "2.0"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[profile.release]
+lto = "thin"

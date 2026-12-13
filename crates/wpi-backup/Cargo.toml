@@ -1,0 +1,24 @@
+[package]
+name = "wpi-backup"
+description = "Backs up the partitions of a Lumia phone in mass storage mode to image files and archives"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tempfile.workspace = true
+thiserror.workspace = true
+wpi-core.workspace = true
+wpi-gpt.workspace = true
+wpi-storage.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+wpi-test-oracle.workspace = true
+wpi-unlock.workspace = true
+
+[lints]
+workspace = true

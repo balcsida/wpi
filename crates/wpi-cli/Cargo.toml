@@ -1,0 +1,37 @@
+[package]
+name = "wpi-cli"
+description = "Command line tool for Lumia phones: the Rust port of WPinternals"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "wpi"
+path = "src/main.rs"
+
+[dependencies]
+wpi-bytes.workspace = true
+wpi-gpt.workspace = true
+wpi-ffu.workspace = true
+wpi-uefi.workspace = true
+wpi-usb.workspace = true
+wpi-core.workspace = true
+wpi-repo.workspace = true
+wpi-unlock.workspace = true
+lumia-flashapp.workspace = true
+wpi-imagepatch.workspace = true
+wpi-patch.workspace = true
+wpi-storage.workspace = true
+wpi-backup.workspace = true
+clap.workspace = true
+getrandom.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+wpi-test-oracle.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

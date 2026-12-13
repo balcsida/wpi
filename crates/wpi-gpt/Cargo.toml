@@ -1,0 +1,20 @@
+[package]
+name = "wpi-gpt"
+description = "GUID partition table reading, editing and rebuilding for Lumia phones"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wpi-bytes.workspace = true
+thiserror.workspace = true
+quick-xml = { workspace = true, features = ["serialize"] }
+serde.workspace = true
+
+[dev-dependencies]
+wpi-test-oracle.workspace = true
+
+[lints]
+workspace = true

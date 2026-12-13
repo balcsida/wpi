@@ -1,0 +1,23 @@
+[package]
+name = "wpi-repo"
+description = "The settings file of WPinternals, its repository of firmware images and emergency files, and the flashing profiles"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+getrandom.workspace = true
+thiserror.workspace = true
+wpi-bytes.workspace = true
+wpi-ffu.workspace = true
+wpi-qcom-image.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+wpi-patch.workspace = true
+wpi-test-oracle.workspace = true
+
+[lints]
+workspace = true

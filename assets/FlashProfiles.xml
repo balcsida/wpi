@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Flashing profiles that come with Windows Phone Internals.
+
+  A flashing profile holds the settings with which the custom flash gets through on a phone. They follow from the firmware of the
+  phone and from the FFU that is used as the template. Without a profile the app has to search for them, and every try restarts
+  the phone.
+
+  Only add entries that the scan found on a real phone. "Export flashing profiles..." on the Download page writes them in this
+  format. A profile that the phone does not accept costs one failed try. After that the app scans as usual.
+
+  A phone can accept more than one setting, and the scan saves the first one it accepts. An entry here should be one that carried
+  a whole bootloader unlock, not only a small flash.
+-->
+<FlashProfiles>
+  <!--
+    Lumia 930. Fill 0x40000, header 0x60000, image header in the gap, async buffers on the phone.
+    This one carried the last and longest flash of a bootloader unlock (about 257 chunks), once.
+    The scan finds fill 0x60000 first on this phone. That was accepted every time, small flashes went fine with it, but of 8 longer
+    flashes 5 stopped after 20 to 44 chunks and the phone had to be reset by hand. Whether the fill is the cause is not proven.
+  -->
+  <FlashProfile>
+    <Type>RM-1045</Type>
+    <PlatformID>Nokia.MSM8974.P6180.2.2</PlatformID>
+    <PhoneFirmware>02540.00019.14522.26000</PhoneFirmware>
+    <FfuFirmware>02540.00019.14522.26000</FfuFirmware>
+    <Profile>AQAABAAAAAYAAw==</Profile>
+  </FlashProfile>
+  <!--
+    Lumia 640 Dual SIM. Fill 0x60000, header 0x80000, image header in the gap, async buffers on the phone.
+    Carried the flashes of a bootloader unlock up to Mass Storage mode, the longest about 129 chunks, and the flashes of a restore.
+    The phone had firmware 02177.00000.15481.38003, the profile FFU was 02166.00000.15103.05001.
+  -->
+  <FlashProfile>
+    <Type>RM-1077</Type>
+    <PlatformID>Nokia.MSM8226.P6204.2.0</PlatformID>
+    <PhoneFirmware>02177.00000.15481.38000</PhoneFirmware>
+    <FfuFirmware>02166.00000.15103.05000</FfuFirmware>
+    <Profile>AQAABgAAAAgAAw==</Profile>
+  </FlashProfile>
+  <!--
+    Lumia 950. Fill 0x20000, header 0x40000, image header in the gap, async buffers on the phone.
+    On this phone only small flashes use the profile: the first stage of the unlock and the switch to Mass Storage mode.
+    The long flashes go through the newer flash method, which needs no profile. The scan needed 11 tries to find it.
+  -->
+  <FlashProfile>
+    <Type>RM-1104</Type>
+    <PlatformID>Microsoft.MSM8992.P6218.1.0</PlatformID>
+    <PhoneFirmware>01078.00053.16236.35000</PhoneFirmware>
+    <FfuFirmware>01078.00053.16236.35000</FfuFirmware>
+    <Profile>AQAAAgAAAAQAAw==</Profile>
+  </FlashProfile>
+</FlashProfiles>

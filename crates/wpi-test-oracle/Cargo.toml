@@ -1,0 +1,17 @@
+[package]
+name = "wpi-test-oracle"
+description = "Test support: reads the reference results that tools/oracle/oracle.ps1 records from the original C# code"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+wpi-transport.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

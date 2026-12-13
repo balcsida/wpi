@@ -1,0 +1,29 @@
+[package]
+name = "wpi-imagepatch"
+description = "Applies the boot loader and root access patches of Windows Phone Internals to partition images and to the storage of a phone in mass storage mode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fatfs.workspace = true
+getrandom.workspace = true
+thiserror.workspace = true
+wpi-bytes.workspace = true
+wpi-ffu.workspace = true
+wpi-gpt.workspace = true
+wpi-patch.workspace = true
+wpi-reghive.workspace = true
+wpi-storage.workspace = true
+wpi-uefi.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+wpi-test-oracle.workspace = true
+
+[lints]
+workspace = true
