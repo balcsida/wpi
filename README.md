@@ -6,14 +6,14 @@ The goal is to have it running on Windows, Linux and macOS, with its parts usabl
 
 ## This is very-very alpha at the moment
 
-Nothing in here has been run against a real phone yet. Everything was tested on simulated phones and on firmware image files only.
+Nothing that writes to a phone has been run on real hardware yet. The only thing tried on a real phone so far is reading its info, and even that is not confirmed to work. Everything else was tested on simulated phones and on firmware image files only.
 
 The tool writes to the bootloader and to the partitions of a phone, so a bug can brick it. Please don't use it on a phone you care about. For real work use the original Windows Phone Internals for now.
 
 What I know is missing or untested:
 
-- No test on real hardware, in any mode, on any operating system.
-- macOS was only compiled, never run. Linux was tested in WSL, where there is no USB bus.
+- No test on real hardware, apart from reading the info of a Lumia 640 in normal mode on macOS. The first try failed, because the tool talked to the wrong USB interface of the phone.
+- On Linux and macOS the tests pass, but they don't use USB. Real USB access was only tried on macOS so far, and not at all on Linux and Windows.
 - Unlock and relock of the older phones (Bootloader Spec A) never ran from start to end, I had no firmware image for them.
 - The unlock, relock, root access and mode switching flows are ported from the source and tested on simulated phones. Only the parts under them (payloads, image patching, flashing, backup) were compared with what the original program produces.
 - Downloading firmware and flashing MMOS are not ported. The Patcher is not ported either.
@@ -89,6 +89,16 @@ wpi show-ffu <image.ffu>
 - macOS: the same approach as on Linux, but as I wrote above, it never ran there.
 
 Everything that reads or writes the disk of a phone in mass storage mode needs administrator rights on Windows and root (or access to the disk device) on Linux and macOS.
+
+## When it can't read your phone
+
+`wpi devices --verbose` lists the USB interfaces of the phone and marks the one the tool would use. It opens the phone to read its descriptors and sends nothing else. Please attach its output if you open an issue. In `wpi-gui` the Copy button of the log panel copies the whole log.
+
+A running phone has several USB interfaces and only one of them answers. The tool asks the phone which one it is, and takes the last vendor-specific one if the phone doesn't tell. If that is the wrong one for your phone, you can set the number by hand with the `WPI_CARE_INTERFACE` environment variable:
+
+```
+WPI_CARE_INTERFACE=2 wpi phone-info
+```
 
 ## Tests
 
