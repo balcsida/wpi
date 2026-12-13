@@ -2108,7 +2108,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lumia-flashapp"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "thiserror 2.0.21",
  "wpi-bytes",
@@ -2120,7 +2120,7 @@ dependencies = [
 
 [[package]]
 name = "lumia-ncsd"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "thiserror 2.0.21",
  "wpi-bytes",
@@ -2211,7 +2211,7 @@ dependencies = [
 
 [[package]]
 name = "ms-simpleio"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "thiserror 2.0.21",
  "wpi-bytes",
@@ -2221,7 +2221,7 @@ dependencies = [
 
 [[package]]
 name = "ms-ufp"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "thiserror 2.0.21",
  "wpi-bytes",
@@ -3095,7 +3095,7 @@ checksum = "5688da11ccf90d77535f99e6ea6db13c1c8930cfd0f48a28e00127750724006d"
 
 [[package]]
 name = "qcom-edl"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "thiserror 2.0.21",
  "wpi-bytes",
@@ -4856,7 +4856,7 @@ dependencies = [
 
 [[package]]
 name = "wpi-backup"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -4871,11 +4871,11 @@ dependencies = [
 
 [[package]]
 name = "wpi-bytes"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "wpi-cli"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "clap",
  "getrandom",
@@ -4899,7 +4899,7 @@ dependencies = [
 
 [[package]]
 name = "wpi-core"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "lumia-flashapp",
  "lumia-ncsd",
@@ -4917,7 +4917,7 @@ dependencies = [
 
 [[package]]
 name = "wpi-customflash"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "sha1",
  "sha2",
@@ -4931,7 +4931,7 @@ dependencies = [
 
 [[package]]
 name = "wpi-ffu"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "fatfs",
  "flate2",
@@ -4945,7 +4945,7 @@ dependencies = [
 
 [[package]]
 name = "wpi-gpt"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "quick-xml 0.42.0",
  "serde",
@@ -4956,7 +4956,7 @@ dependencies = [
 
 [[package]]
 name = "wpi-gui"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "eframe",
  "egui",
@@ -4989,7 +4989,7 @@ dependencies = [
 
 [[package]]
 name = "wpi-imagepatch"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "fatfs",
  "getrandom",
@@ -5009,7 +5009,7 @@ dependencies = [
 
 [[package]]
 name = "wpi-patch"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "fatfs",
  "quick-xml 0.42.0",
@@ -5022,7 +5022,7 @@ dependencies = [
 
 [[package]]
 name = "wpi-qcom-image"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "sha2",
  "thiserror 2.0.21",
@@ -5032,7 +5032,7 @@ dependencies = [
 
 [[package]]
 name = "wpi-reghive"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "fatfs",
  "thiserror 2.0.21",
@@ -5042,7 +5042,7 @@ dependencies = [
 
 [[package]]
 name = "wpi-repo"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "getrandom",
  "tempfile",
@@ -5056,7 +5056,7 @@ dependencies = [
 
 [[package]]
 name = "wpi-storage"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "fatfs",
  "ntfs",
@@ -5073,7 +5073,7 @@ dependencies = [
 
 [[package]]
 name = "wpi-test-oracle"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde_json",
  "sha2",
@@ -5082,14 +5082,14 @@ dependencies = [
 
 [[package]]
 name = "wpi-transport"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "wpi-uefi"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "lzma-rust2",
  "thiserror 2.0.21",
@@ -5099,7 +5099,7 @@ dependencies = [
 
 [[package]]
 name = "wpi-unlock"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "getrandom",
  "lumia-flashapp",
@@ -5125,7 +5125,7 @@ dependencies = [
 
 [[package]]
 name = "wpi-usb"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "nusb",
  "serialport",

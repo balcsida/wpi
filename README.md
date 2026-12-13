@@ -1,4 +1,4 @@
-# wpinternals-rs
+# wpi
 
 A Rust port of [Windows Phone Internals](https://github.com/ReneLergner/WPinternals), the tool that unlocks the bootloader of Nokia and Microsoft Lumia phones, flashes them and enables root access on them.
 
@@ -52,6 +52,16 @@ What I know is missing or untested:
 | `wpi-test-oracle` | Test support for the reference data, see below |
 | `wpi-cli` | The `wpi` command line tool |
 | `wpi-gui` | The graphical interface |
+
+## Download
+
+There are prebuilt archives for Windows, Linux and macOS on the [releases page](https://github.com/balcsida/wpi/releases). They are prereleases, so the warning above applies to them.
+
+The macOS binaries are not signed with a developer certificate, so macOS blocks them after a download from the browser. To allow them, run this on the extracted folder:
+
+```
+xattr -dr com.apple.quarantine <folder>
+```
 
 ## Building
 
