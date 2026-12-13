@@ -22,6 +22,7 @@ trait AnyBus<'a> {
     fn open(&mut self, device: &BusDevice) -> Result<DynLink<'a>, BusError>;
     fn pause(&mut self, duration: Duration);
     fn elapsed(&mut self) -> Duration;
+    fn last_link_description(&self) -> Option<String>;
 }
 
 impl<'a, B> AnyBus<'a> for B
@@ -43,6 +44,10 @@ where
 
     fn elapsed(&mut self) -> Duration {
         Bus::elapsed(self)
+    }
+
+    fn last_link_description(&self) -> Option<String> {
+        Bus::last_link_description(self)
     }
 }
 
@@ -79,6 +84,10 @@ impl<'a> Bus for DynBus<'a> {
 
     fn elapsed(&mut self) -> Duration {
         self.bus.elapsed()
+    }
+
+    fn last_link_description(&self) -> Option<String> {
+        self.bus.last_link_description()
     }
 }
 

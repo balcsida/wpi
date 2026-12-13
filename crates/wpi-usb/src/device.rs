@@ -1,13 +1,79 @@
 //! The USB devices that are plugged in, and opening the one that is a phone.
 
+use nusb::descriptors::TransferType;
+use nusb::transfer::Direction;
 use nusb::{Device, DeviceInfo, ErrorKind, Interface, MaybeFuture};
 
 use crate::bulk::{BulkConnection, choose_pipes};
+use crate::care::{InterfaceFacts, care_candidates};
 use crate::mode::{
     InterfaceChoice, ModeProfile, PhoneMode, PipeChoice, QualcommStage, interface_purpose, profile,
     qualcomm_stage,
 };
+use crate::msos::{self, OsDescriptors};
 use crate::{Connection, Error};
+
+/// Why the interface of a mode with a fixed interface is used.
+const FIXED_REASON: &str = "the interface of this mode";
+/// Why the first interface of a single-function device is used.
+const WHOLE_REASON: &str = "the first interface of the device";
+/// Why an interface is tried as the diagnostic channel.
+const DIAGNOSTIC_REASON: &str = "a vendor-specific interface, as the diagnostic channel";
+
+/// Environment variable that names the interface to use for the care
+/// connectivity protocol of a running phone, instead of the one this crate
+/// would choose. It is there to find out which interface a phone answers on
+/// while the choice is not proven on many phones.
+pub const CARE_INTERFACE_VARIABLE: &str = "WPI_CARE_INTERFACE";
+/// Why the interface of [`CARE_INTERFACE_VARIABLE`] is used.
+const FORCED_REASON: &str = "set with WPI_CARE_INTERFACE";
+
+/// The interface number in [`CARE_INTERFACE_VARIABLE`], if it holds one.
+fn forced_care_interface() -> Option<u8> {
+    parse_forced_interface(std::env::var(CARE_INTERFACE_VARIABLE).ok().as_deref())
+}
+
+fn parse_forced_interface(value: Option<&str>) -> Option<u8> {
+    value?.trim().parse().ok()
+}
+
+/// One endpoint of an interface, for a diagnostic listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointSummary {
+    /// Endpoint address; bit 7 set for an endpoint towards the host.
+    pub address: u8,
+    /// Whether data flows towards the host.
+    pub input: bool,
+    /// `control`, `isochronous`, `bulk` or `interrupt`.
+    pub transfer_type: &'static str,
+    /// Largest packet of the endpoint, in bytes.
+    pub max_packet_size: usize,
+}
+
+/// One interface of the active configuration, for a diagnostic listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceDetails {
+    /// Number, class codes and the name the system reports.
+    pub summary: InterfaceSummary,
+    /// The endpoints of its first alternate setting.
+    pub endpoints: Vec<EndpointSummary>,
+    /// Its compatible ID from the Microsoft OS descriptors, if it could be read.
+    pub compat_id: Option<String>,
+    /// Its device interface GUIDs from the Microsoft OS descriptors, if they
+    /// could be read.
+    pub guids: Vec<String>,
+}
+
+/// What a device consists of and which interface this crate would use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceDetails {
+    /// The interfaces of the active configuration.
+    pub interfaces: Vec<InterfaceDetails>,
+    /// The interface that would be tried first for the mode of the device,
+    /// and why. `None` for a device that is not a phone in a mode this tool
+    /// knows, or one with no fitting interface.
+    pub chosen: Option<(u8, String)>,
+}
 
 /// One interface of a USB device, as the system lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,10 +265,80 @@ impl PhoneDevice {
         }
 
         let device = self.info.open().wait().map_err(open_failure)?;
-        let interface = self.claim(&device, interface, pipes)?;
+        let (interface, reason) = self.claim(&device, interface, pipes)?;
         let connection = BulkConnection::open(interface, pipes)?;
-        let description = connection.describe();
+        let description = connection.describe(self.vendor_id(), self.product_id(), reason);
         Ok(Connection::new(Box::new(connection), description))
+    }
+
+    /// Reads what the device consists of: the interfaces of its active
+    /// configuration with their endpoints, the Microsoft OS descriptors
+    /// where the system lets them be read (not on Windows), and which
+    /// interface would be used for the mode of the device.
+    ///
+    /// The device is opened to read its descriptors. No interface is claimed
+    /// and nothing goes over a bulk pipe.
+    pub fn details(&self) -> Result<DeviceDetails, Error> {
+        let device = self.info.open().wait().map_err(open_failure)?;
+        let numbers: Vec<u8> = device
+            .active_configuration()
+            .map(|configuration| {
+                configuration
+                    .interfaces()
+                    .map(|interface| interface.interface_number())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let descriptors = msos::read(&device, &numbers);
+        let names = self.interfaces();
+
+        let mut interfaces = Vec::new();
+        if let Ok(configuration) = device.active_configuration() {
+            for group in configuration.interfaces() {
+                let number = group.interface_number();
+                let setting = group.first_alt_setting();
+                interfaces.push(InterfaceDetails {
+                    summary: InterfaceSummary {
+                        number,
+                        class: setting.class(),
+                        subclass: setting.subclass(),
+                        protocol: setting.protocol(),
+                        name: names
+                            .iter()
+                            .find(|known| known.number == number)
+                            .and_then(|known| known.name.clone()),
+                    },
+                    endpoints: setting
+                        .endpoints()
+                        .map(|endpoint| EndpointSummary {
+                            address: endpoint.address(),
+                            input: endpoint.direction() == Direction::In,
+                            transfer_type: match endpoint.transfer_type() {
+                                TransferType::Control => "control",
+                                TransferType::Isochronous => "isochronous",
+                                TransferType::Bulk => "bulk",
+                                TransferType::Interrupt => "interrupt",
+                            },
+                            max_packet_size: endpoint.max_packet_size(),
+                        })
+                        .collect(),
+                    compat_id: descriptors.compat_id(number).map(str::to_owned),
+                    guids: descriptors.guids(number).to_vec(),
+                });
+            }
+        }
+
+        let chosen = self.profile.and_then(|profile| {
+            let plan = if profile.mode == PhoneMode::MassStorage {
+                diagnostic_plan(&device)
+            } else {
+                plan(&device, profile.interface, &descriptors)
+            };
+            plan.into_iter()
+                .next()
+                .map(|(number, reason)| (number, reason.to_owned()))
+        });
+        Ok(DeviceDetails { interfaces, chosen })
     }
 
     /// Opens the diagnostic channel of a phone in mass storage mode (the
@@ -237,21 +373,8 @@ impl PhoneDevice {
         }
 
         let device = self.info.open().wait().map_err(open_failure)?;
-        let candidates = device
-            .active_configuration()
-            .map(|configuration| {
-                crate::diagnostic::diagnostic_interfaces(configuration.interfaces().map(
-                    |interface| {
-                        (
-                            interface.interface_number(),
-                            interface.first_alt_setting().class(),
-                        )
-                    },
-                ))
-            })
-            .unwrap_or_default();
-        let interface = self
-            .claim_first(&device, candidates, PipeChoice::First)
+        let (interface, reason) = self
+            .claim_first(&device, diagnostic_plan(&device), PipeChoice::First)
             .map_err(|error| match error {
                 Error::NoInterface(_) => Error::NoDiagnosticChannel,
                 other => other,
@@ -263,7 +386,7 @@ impl PhoneDevice {
             Some(crate::diagnostic::DIAGNOSTIC_WRITE_LIMIT),
         )
         .map_err(|_| Error::NoDiagnosticChannel)?;
-        let description = connection.describe();
+        let description = connection.describe(self.vendor_id(), self.product_id(), reason);
         Ok(Connection::new(Box::new(connection), description))
     }
 
@@ -290,42 +413,35 @@ impl PhoneDevice {
         Ok(Some(Connection::new(Box::new(connection), description)))
     }
 
+    /// Claims the interface of `choice`, and says why it is that one.
     fn claim(
         &self,
         device: &Device,
         choice: InterfaceChoice,
         pipes: PipeChoice,
-    ) -> Result<Interface, Error> {
+    ) -> Result<(Interface, &'static str), Error> {
         match choice {
-            InterfaceChoice::Whole => {
-                let number = device
-                    .active_configuration()
-                    .ok()
-                    .and_then(|configuration| {
-                        configuration
-                            .interfaces()
-                            .map(|interface| interface.interface_number())
-                            .min()
-                    })
-                    .unwrap_or(0);
-                self.claim_number(device, number)
+            InterfaceChoice::Whole | InterfaceChoice::Number(_) => {
+                let (number, reason) = plan(device, choice, &OsDescriptors::default())
+                    .into_iter()
+                    .next()
+                    .unwrap_or((0, WHOLE_REASON));
+                Ok((self.claim_number(device, number)?, reason))
             }
-            InterfaceChoice::Number(number) => self.claim_number(device, number),
-            InterfaceChoice::Care { preferred } => {
-                let mut candidates: Vec<u8> = preferred.to_vec();
-                if let Ok(configuration) = device.active_configuration() {
-                    for interface in configuration.interfaces() {
-                        let number = interface.interface_number();
-                        if interface.first_alt_setting().class() == 0xFF
-                            && !candidates.contains(&number)
-                        {
-                            candidates.push(number);
-                        }
+            InterfaceChoice::Care => {
+                // Several interfaces of a running phone can be claimed on
+                // every system (on Windows the phone asks for WinUSB on each
+                // of its vendor-specific interfaces), and only one of them
+                // answers. The OS descriptors tell which, where they can be
+                // read; they are only asked for when there is a choice.
+                let mut candidates = plan(device, choice, &OsDescriptors::default());
+                if candidates.len() > 1 {
+                    let numbers: Vec<u8> = candidates.iter().map(|(number, _)| *number).collect();
+                    let descriptors = msos::read(device, &numbers);
+                    if descriptors != OsDescriptors::default() {
+                        candidates = plan(device, choice, &descriptors);
                     }
                 }
-                // On Windows only the care connectivity interface is bound to
-                // WinUSB, so the others cannot be claimed. Elsewhere the
-                // first one with a bulk pipe in each direction is taken.
                 self.claim_first(device, candidates, pipes)
                     .map_err(|error| match error {
                         Error::NoInterface(_) => {
@@ -343,14 +459,14 @@ impl PhoneDevice {
     fn claim_first(
         &self,
         device: &Device,
-        candidates: Vec<u8>,
+        candidates: Vec<(u8, &'static str)>,
         pipes: PipeChoice,
-    ) -> Result<Interface, Error> {
+    ) -> Result<(Interface, &'static str), Error> {
         let mut last_error = Error::NoInterface("the protocol");
-        for number in candidates {
+        for (number, reason) in candidates {
             match self.claim_number(device, number) {
                 Ok(interface) if choose_pipes(&interface, pipes).is_some() => {
-                    return Ok(interface);
+                    return Ok((interface, reason));
                 }
                 Ok(_) => {}
                 Err(error) => last_error = error,
@@ -405,9 +521,93 @@ impl PhoneDevice {
     }
 }
 
+/// What is known about the interfaces of the active configuration, with the
+/// OS descriptors that could be read.
+fn interface_facts(device: &Device, descriptors: &OsDescriptors) -> Vec<InterfaceFacts> {
+    let Ok(configuration) = device.active_configuration() else {
+        return Vec::new();
+    };
+    configuration
+        .interfaces()
+        .map(|group| {
+            let number = group.interface_number();
+            let setting = group.first_alt_setting();
+            let bulk = |direction| {
+                setting.endpoints().any(|endpoint| {
+                    endpoint.transfer_type() == TransferType::Bulk
+                        && endpoint.direction() == direction
+                })
+            };
+            InterfaceFacts {
+                number,
+                class: setting.class(),
+                bulk_in: bulk(Direction::In),
+                bulk_out: bulk(Direction::Out),
+                compat_id: descriptors.compat_id(number).map(str::to_owned),
+                guids: descriptors.guids(number).to_vec(),
+            }
+        })
+        .collect()
+}
+
+/// The interfaces to try for `choice`, in order, each with the reason.
+fn plan(
+    device: &Device,
+    choice: InterfaceChoice,
+    descriptors: &OsDescriptors,
+) -> Vec<(u8, &'static str)> {
+    match choice {
+        InterfaceChoice::Whole => {
+            let first = interface_facts(device, descriptors)
+                .iter()
+                .map(|interface| interface.number)
+                .min()
+                .unwrap_or(0);
+            vec![(first, WHOLE_REASON)]
+        }
+        InterfaceChoice::Number(number) => vec![(number, FIXED_REASON)],
+        InterfaceChoice::Care => match forced_care_interface() {
+            Some(number) => vec![(number, FORCED_REASON)],
+            None => care_candidates(&interface_facts(device, descriptors))
+                .into_iter()
+                .map(|(number, reason)| (number, reason.text()))
+                .collect(),
+        },
+    }
+}
+
+/// The interfaces to try as the diagnostic channel of a phone in mass
+/// storage mode.
+fn diagnostic_plan(device: &Device) -> Vec<(u8, &'static str)> {
+    crate::diagnostic::diagnostic_interfaces(
+        interface_facts(device, &OsDescriptors::default())
+            .iter()
+            .map(|interface| (interface.number, interface.class)),
+    )
+    .into_iter()
+    .map(|number| (number, DIAGNOSTIC_REASON))
+    .collect()
+}
+
 fn open_failure(error: nusb::Error) -> Error {
     match error.kind() {
         ErrorKind::PermissionDenied => Error::PermissionDenied,
         _ => Error::Open(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_forced_interface;
+
+    #[test]
+    fn the_forced_interface_is_a_plain_number() {
+        assert_eq!(parse_forced_interface(None), None);
+        assert_eq!(parse_forced_interface(Some("")), None);
+        assert_eq!(parse_forced_interface(Some("3")), Some(3));
+        assert_eq!(parse_forced_interface(Some(" 2\n")), Some(2));
+        assert_eq!(parse_forced_interface(Some("three")), None);
+        assert_eq!(parse_forced_interface(Some("-1")), None);
+        assert_eq!(parse_forced_interface(Some("256")), None);
     }
 }

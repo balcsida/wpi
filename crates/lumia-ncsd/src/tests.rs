@@ -222,6 +222,39 @@ fn an_answer_that_is_not_json_is_an_error() {
 }
 
 #[test]
+fn an_answer_that_is_not_json_is_shown_in_the_error() {
+    let mut phone = scripted(["0\r\n{\"id\":0}\x01"]);
+    let error = phone.product_code().unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the answer of the phone is not JSON: something follows the value at character 3; \
+         the answer is 12 bytes: \"0\\r\\n{\\\"id\\\":0}\\x01\" \
+         (30 0d 0a 7b 22 69 64 22 3a 30 7d 01)"
+    );
+
+    let long = format!("0{}", "x".repeat(60));
+    let mut phone = scripted([long.as_str()]);
+    let Error::BadJson(not_json) = phone.product_code().unwrap_err() else {
+        panic!("not a JSON error");
+    };
+    assert_eq!(not_json.length, 61);
+    assert_eq!(not_json.start.len(), 48);
+    let text = not_json.to_string();
+    assert!(
+        text.contains("the answer is 61 bytes and starts with \"0xxx"),
+        "{text}"
+    );
+    assert!(text.ends_with("78 78 ...)"), "{text}");
+
+    let mut phone = scripted([""]);
+    let error = phone.product_code().unwrap_err();
+    assert!(
+        error.to_string().ends_with("; the answer is empty"),
+        "{error}"
+    );
+}
+
+#[test]
 fn no_answer_is_a_bad_connection() {
     let mut phone = scripted([]);
     let error = phone.product_code().unwrap_err();

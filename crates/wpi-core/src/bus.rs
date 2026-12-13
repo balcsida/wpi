@@ -102,10 +102,21 @@ pub trait Bus {
 
     /// The time since the bus was made. Only differences mean something.
     fn elapsed(&mut self) -> Duration;
+
+    /// How the connection that was opened last reaches the phone, for the
+    /// log: on USB the interface, why that one, and its pipes. `None` when
+    /// the bus has nothing to tell.
+    fn last_link_description(&self) -> Option<String> {
+        None
+    }
 }
 
 impl<B: Bus + ?Sized> Bus for &mut B {
     type Link = B::Link;
+
+    fn last_link_description(&self) -> Option<String> {
+        (**self).last_link_description()
+    }
 
     fn devices(&mut self) -> Result<Vec<BusDevice>, BusError> {
         (**self).devices()
@@ -172,6 +183,7 @@ where
 pub struct UsbBus {
     start: Instant,
     seen: Vec<(BusDevice, PhoneDevice)>,
+    last_link: Option<String>,
 }
 
 impl UsbBus {
@@ -180,6 +192,7 @@ impl UsbBus {
         UsbBus {
             start: Instant::now(),
             seen: Vec::new(),
+            last_link: None,
         }
     }
 
@@ -238,10 +251,17 @@ impl Bus for UsbBus {
         // A phone in mass storage mode speaks no protocol of its own; what
         // there is to open is its diagnostic channel, which takes the
         // packets that make it restart (see `switch::MassStorageDiagnostic`).
-        if device.mode == PhoneMode::MassStorage {
-            return Ok(phone.open_diagnostic()?);
-        }
-        Ok(phone.open()?)
+        let link = if device.mode == PhoneMode::MassStorage {
+            phone.open_diagnostic()?
+        } else {
+            phone.open()?
+        };
+        self.last_link = Some(link.description().to_owned());
+        Ok(link)
+    }
+
+    fn last_link_description(&self) -> Option<String> {
+        self.last_link.clone()
     }
 
     fn pause(&mut self, duration: Duration) {

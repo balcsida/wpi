@@ -185,6 +185,11 @@ impl<B: Bus> Engine<B> {
                 }
                 self.announced = Some((device.clone(), mode));
                 self.emit(Event::Connected { device, mode });
+                // Which interface and pipes are used is what a report of a
+                // phone that does not answer needs most.
+                if let Some(link) = self.lumia.session_mut().bus_mut().last_link_description() {
+                    self.emit(Event::Log(Severity::Info, format!("Connection: {link}")));
+                }
                 self.read_info();
             }
         }

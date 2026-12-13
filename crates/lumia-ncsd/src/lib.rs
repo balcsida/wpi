@@ -82,6 +82,66 @@ impl RpcError {
     }
 }
 
+/// Most bytes of an answer that [`NotJson`] shows.
+const EXCERPT_SIZE: usize = 48;
+
+/// An answer that is not JSON: why, and what the phone sent.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{error}; {}", describe_answer(.start, *.length))]
+pub struct NotJson {
+    /// What the parser found.
+    #[source]
+    pub error: JsonError,
+    /// Size of the answer in bytes.
+    pub length: usize,
+    /// The first bytes of the answer, at most 48.
+    pub start: Vec<u8>,
+}
+
+impl NotJson {
+    fn new(error: JsonError, answer: &[u8]) -> Self {
+        Self {
+            error,
+            length: answer.len(),
+            start: answer[..answer.len().min(EXCERPT_SIZE)].to_vec(),
+        }
+    }
+}
+
+/// Says what an answer was, for a message: its size, its first bytes as
+/// text with everything but printable ASCII escaped, and the same bytes in
+/// hexadecimal. `start` is the beginning of an answer of `length` bytes.
+fn describe_answer(start: &[u8], length: usize) -> String {
+    if length == 0 {
+        return "the answer is empty".to_owned();
+    }
+    let mut text = String::new();
+    for &byte in start {
+        match byte {
+            b'"' => text.push_str("\\\""),
+            b'\\' => text.push_str("\\\\"),
+            b'\r' => text.push_str("\\r"),
+            b'\n' => text.push_str("\\n"),
+            b'\t' => text.push_str("\\t"),
+            0x20..=0x7E => text.push(char::from(byte)),
+            _ => text.push_str(&format!("\\x{byte:02x}")),
+        }
+    }
+    let hex: Vec<String> = start.iter().map(|byte| format!("{byte:02x}")).collect();
+    let bytes = if length == 1 { "byte" } else { "bytes" };
+    if start.len() < length {
+        format!(
+            "the answer is {length} {bytes} and starts with \"{text}...\" ({} ...)",
+            hex.join(" ")
+        )
+    } else {
+        format!(
+            "the answer is {length} {bytes}: \"{text}\" ({})",
+            hex.join(" ")
+        )
+    }
+}
+
 /// What went wrong.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -90,7 +150,7 @@ pub enum Error {
     BadConnection(#[source] TransportError),
     /// The answer of the phone is not JSON.
     #[error("the answer of the phone is not JSON: {0}")]
-    BadJson(#[source] JsonError),
+    BadJson(#[source] NotJson),
     /// The phone answered with an error. It does that for a request it does
     /// not know and for a value it does not have.
     #[error("the phone answered with an error: {0}")]
@@ -322,7 +382,7 @@ impl<T: Transport> NokiaCareSuite<T> {
             .map_err(Error::BadConnection)?;
         // The original reads the answer as ASCII, which turns every other byte into '?'.
         let text = read_ascii(&answer, 0, answer.len()).unwrap_or_default();
-        Value::parse(&text).map_err(Error::BadJson)
+        Value::parse(&text).map_err(|error| Error::BadJson(NotJson::new(error, &answer)))
     }
 
     /// Makes a request whose result holds nothing of interest.

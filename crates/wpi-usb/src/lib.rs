@@ -27,16 +27,21 @@
 //! * **macOS.** The device is used directly through IOKit.
 
 mod bulk;
+pub mod care;
 mod device;
 pub mod diagnostic;
 pub mod mode;
+pub mod msos;
 #[cfg(windows)]
 mod serial;
 mod wait;
 
 use std::time::Duration;
 
-pub use device::{InterfaceSummary, PhoneDevice, list_devices, list_phones};
+pub use device::{
+    CARE_INTERFACE_VARIABLE, DeviceDetails, EndpointSummary, InterfaceDetails, InterfaceSummary,
+    PhoneDevice, list_devices, list_phones,
+};
 pub use mode::{InterfaceChoice, ModeProfile, PhoneMode, PipeChoice, QualcommStage};
 pub use wait::{wait_for, wait_for_removal};
 use wpi_transport::{Result as TransferResult, Transport};
@@ -119,8 +124,8 @@ impl Connection {
         Self { inner, description }
     }
 
-    /// How the device is reached, for messages: the interface and pipes, or
-    /// the serial port.
+    /// How the device is reached, for messages: the device, the interface,
+    /// why that interface, and its pipes; or the serial port.
     pub fn description(&self) -> &str {
         &self.description
     }

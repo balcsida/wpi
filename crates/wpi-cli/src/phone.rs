@@ -13,8 +13,17 @@ use wpi_usb::{PhoneDevice, PhoneMode, QualcommStage};
 use crate::CliResult;
 use crate::flashparts::Printer;
 
-/// Prints the phones that are plugged in. With `all`, every USB device.
-pub(crate) fn devices(all: bool) -> CliResult {
+/// Prints the phones that are plugged in. With `all`, every USB device. With
+/// `verbose`, the interfaces of each listed device as well.
+pub(crate) fn devices(all: bool, verbose: bool) -> CliResult {
+    let show = |device: &PhoneDevice| {
+        println!("  {}", line(device));
+        if verbose {
+            for detail in details(device) {
+                println!("    {detail}");
+            }
+        }
+    };
     let devices = wpi_usb::list_devices()?;
     let (phones, others): (Vec<_>, Vec<_>) =
         devices.iter().partition(|device| device.mode().is_some());
@@ -28,24 +37,82 @@ pub(crate) fn devices(all: bool) -> CliResult {
     } else {
         println!("Phones:");
         for device in &phones {
-            println!("  {}", line(device));
+            show(device);
         }
     }
 
     if !lookalikes.is_empty() {
         println!("Devices that look like a phone in another mode:");
         for device in &lookalikes {
-            println!("  {}", line(device));
+            show(device);
         }
     }
 
     if all {
         println!("Other USB devices:");
         for device in others.iter().filter(|device| !device.looks_like_a_phone()) {
-            println!("  {}", line(device));
+            show(device);
         }
     }
     Ok(())
+}
+
+/// The interfaces of a device, one line each with its endpoints below, and
+/// a marker on the one that would be used for the mode of the device.
+fn details(device: &PhoneDevice) -> Vec<String> {
+    let details = match device.details() {
+        Ok(details) => details,
+        Err(error) => return vec![format!("cannot read the descriptors: {error}")],
+    };
+    if details.interfaces.is_empty() {
+        return vec!["no interfaces reported".to_owned()];
+    }
+    let mut lines = Vec::new();
+    for interface in &details.interfaces {
+        let summary = &interface.summary;
+        let mut text = format!(
+            "interface {}: class {:02X}/{:02X}/{:02X}",
+            summary.number, summary.class, summary.subclass, summary.protocol
+        );
+        if let Some(purpose) = summary.purpose() {
+            text.push_str(&format!(" ({purpose})"));
+        }
+        if let Some(name) = summary.name.as_deref().filter(|name| !name.is_empty()) {
+            text.push_str(&format!(", \"{name}\""));
+        }
+        if let Some(compat_id) = &interface.compat_id {
+            text.push_str(&format!(", compatible ID {compat_id}"));
+        }
+        if !interface.guids.is_empty() {
+            text.push_str(&format!(", GUID {}", interface.guids.join(" ")));
+        }
+        if let Some((_, reason)) = details
+            .chosen
+            .as_ref()
+            .filter(|(number, _)| *number == summary.number)
+        {
+            text.push_str(&format!("  <- used: {reason}"));
+        }
+        lines.push(text);
+        for endpoint in &interface.endpoints {
+            lines.push(format!(
+                "  endpoint {:#04X} {} {}, packets of {} bytes",
+                endpoint.address,
+                if endpoint.input { "in" } else { "out" },
+                endpoint.transfer_type,
+                endpoint.max_packet_size
+            ));
+        }
+    }
+    if let Some((number, _)) = &details.chosen
+        && !details
+            .interfaces
+            .iter()
+            .any(|interface| interface.summary.number == *number)
+    {
+        lines.push(format!("would use interface {number}, which is not listed"));
+    }
+    lines
 }
 
 fn line(device: &PhoneDevice) -> String {

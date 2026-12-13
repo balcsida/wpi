@@ -56,13 +56,10 @@ pub enum InterfaceChoice {
     /// A fixed interface of a composite device.
     Number(u8),
     /// The "care connectivity" interface of a running phone. Its number
-    /// differs between models: the numbers that are known for the model are
-    /// tried first, then every vendor-specific interface that has a bulk pipe
-    /// in each direction.
-    Care {
-        /// Interface numbers to try first.
-        preferred: &'static [u8],
-    },
+    /// differs between models; it is found by the interface GUID the phone
+    /// reports, or else it is the last vendor-specific interface. See
+    /// [`crate::care`].
+    Care,
 }
 
 /// Which pipes of the interface are used when it has more than one per
@@ -111,11 +108,8 @@ pub fn profile(vendor_id: u16, product_id: u16) -> Option<ModeProfile> {
             0x062A => Some(ModeProfile::new(SimpleIo, Whole, Last)),
             // 0x0713 is Bootloader Spec B, 0x0A01 the Lumia 650 and 950.
             0x0660 | 0x0713 | 0x0A01 => Some(ModeProfile::new(Label, Number(4), First)),
-            0x0661 => Some(ModeProfile::new(Normal, Care { preferred: &[2] }, First)),
-            // The Lumia 930.
-            0x06FC => Some(ModeProfile::new(Normal, Care { preferred: &[] }, First)),
-            // The Lumia 950 and 950 XL.
-            0x0A00 => Some(ModeProfile::new(Normal, Care { preferred: &[3] }, First)),
+            // 0x06FC is the Lumia 930, 0x0A00 the Lumia 950 and 950 XL.
+            0x0661 | 0x06FC | 0x0A00 => Some(ModeProfile::new(Normal, Care, First)),
             // 0x0714 is the Lumia 930, 0x0A02 the Lumia 950, 0x05EE early RX-100 hardware.
             0x066E | 0x0714 | 0x0A02 | 0x05EE => Some(ModeProfile::new(Uefi, Whole, First)),
             0x9006 if vendor_id == VENDOR_MICROSOFT => {
@@ -221,14 +215,12 @@ mod tests {
             profile(0x0421, 0x0660).unwrap().interface,
             InterfaceChoice::Number(4)
         );
-        assert_eq!(
-            profile(0x0421, 0x0661).unwrap().interface,
-            InterfaceChoice::Care { preferred: &[2] }
-        );
-        assert_eq!(
-            profile(0x045E, 0x0A00).unwrap().interface,
-            InterfaceChoice::Care { preferred: &[3] }
-        );
+        for (vendor, product) in [(0x0421, 0x0661), (0x0421, 0x06FC), (0x045E, 0x0A00)] {
+            assert_eq!(
+                profile(vendor, product).unwrap().interface,
+                InterfaceChoice::Care
+            );
+        }
         assert_eq!(profile(0x0421, 0x066E).unwrap().pipes, PipeChoice::First);
         assert_eq!(profile(0x045E, 0x0658).unwrap().pipes, PipeChoice::Last);
         assert_eq!(profile(0x045E, 0x062A).unwrap().pipes, PipeChoice::Last);

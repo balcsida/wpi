@@ -429,6 +429,13 @@ fn log(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
         if ui.small_button("Clear").clicked() {
             actions.push(Action::Command(Command::ClearLog));
         }
+        if ui
+            .small_button("Copy")
+            .on_hover_text("Copy the whole log to the clipboard")
+            .clicked()
+        {
+            ui.ctx().copy_text(log_text(&state.log));
+        }
     });
     egui::ScrollArea::vertical()
         .id_salt("log lines")
@@ -447,11 +454,48 @@ fn log(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
         });
 }
 
+/// The log as plain text, as the pane shows it: the time and the text of
+/// each line.
+fn log_text(lines: &[crate::model::LogLine]) -> String {
+    lines
+        .iter()
+        .map(|line| format!("{}  {}\n", line.time(), line.text))
+        .collect()
+}
+
 /// Puts the keyboard focus on a button when nothing else has it, so that a
 /// keyboard user lands on the answer of a question and can still move on
 /// with Tab.
 fn focus_if_nothing_is(ui: &Ui, response: &egui::Response) {
     if ui.memory(|memory| memory.focused().is_none()) {
         response.request_focus();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::model::LogLine;
+
+    #[test]
+    fn the_copied_log_has_the_time_and_text_of_every_line() {
+        let lines = [
+            LogLine {
+                at: Duration::from_secs(5),
+                severity: Severity::Info,
+                text: "Connected device: Lumia".to_owned(),
+            },
+            LogLine {
+                at: Duration::from_secs(75),
+                severity: Severity::Error,
+                text: "the answer of the phone is not JSON".to_owned(),
+            },
+        ];
+        assert_eq!(
+            log_text(&lines),
+            "00:05  Connected device: Lumia\n01:15  the answer of the phone is not JSON\n"
+        );
     }
 }

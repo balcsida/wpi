@@ -86,6 +86,11 @@ enum Command {
         /// List every USB device, not only phones
         #[arg(long)]
         all: bool,
+        /// Also list the interfaces and endpoints of each device and which interface would be
+        /// used, and why. This opens each listed device to read its descriptors (on Linux and
+        /// macOS also its Microsoft OS descriptors); nothing else is sent to it
+        #[arg(long, short)]
+        verbose: bool,
     },
 
     /// Show what the phone tells about itself: versions, platform, firmware and security state
@@ -174,7 +179,7 @@ fn main() -> ExitCode {
             new,
             output,
         } => gpt::merge(&current, &new, output.as_deref()),
-        Command::Devices { all } => phone::devices(all),
+        Command::Devices { all, verbose } => phone::devices(all, verbose),
         Command::PhoneInfo { phone } => phone::phone_info(&phone),
         Command::ReadGpt { phone } => phone::read_gpt(&phone),
         Command::BackupGpt { xml, phone } => phone::backup_gpt(&phone, &xml),

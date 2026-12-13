@@ -71,12 +71,17 @@ impl BulkConnection {
         })
     }
 
-    pub(crate) fn describe(&self) -> String {
-        format!(
-            "interface {}, pipe {:#04X} in and {:#04X} out",
+    /// Says which device, interface and pipes are used, and why that
+    /// interface, such as `USB 0421:0661, interface 3 (identified by its
+    /// interface GUID), endpoints 0x03 out / 0x84 in`.
+    pub(crate) fn describe(&self, vendor_id: u16, product_id: u16, reason: &str) -> String {
+        describe_pipes(
+            vendor_id,
+            product_id,
             self.interface.interface_number(),
+            reason,
+            self.output.endpoint_address(),
             self.input.endpoint_address(),
-            self.output.endpoint_address()
         )
     }
 
@@ -86,6 +91,19 @@ impl BulkConnection {
         self.pending.drain(..length);
         length
     }
+}
+
+fn describe_pipes(
+    vendor_id: u16,
+    product_id: u16,
+    interface: u8,
+    reason: &str,
+    output: u8,
+    input: u8,
+) -> String {
+    format!(
+        "USB {vendor_id:04X}:{product_id:04X}, interface {interface} ({reason}), endpoints {output:#04X} out / {input:#04X} in"
+    )
 }
 
 fn failure(error: TransferError) -> TransportError {
@@ -227,6 +245,21 @@ impl Transport for BulkConnection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_description_names_interface_reason_and_pipes() {
+        assert_eq!(
+            describe_pipes(
+                0x0421,
+                0x0661,
+                3,
+                "identified by its interface GUID",
+                0x03,
+                0x84
+            ),
+            "USB 0421:0661, interface 3 (identified by its interface GUID), endpoints 0x03 out / 0x84 in"
+        );
+    }
 
     #[test]
     fn zero_means_no_limit() {
