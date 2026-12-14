@@ -19,6 +19,9 @@ env:
   # The runners have no graphics card: the screen tests of wpi-gui still lay
   # out and draw every screen, they only skip writing the pictures.
   WPI_GUI_NO_SCREENSHOTS: 1
+  # The window tests of wpi-win32 draw every screen as well, without
+  # writing the pictures.
+  WPI_WIN32_NO_SCREENSHOTS: 1
 
 jobs:
   lint:

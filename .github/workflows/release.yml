@@ -1,9 +1,9 @@
 name: Release
 
-# Builds wpi and wpi-gui for Windows, Linux and macOS (and wpi-gtk for Linux,
-# WPInternals.app for macOS) when a release (or a prerelease) is published,
-# and attaches the archives to it. Started by hand it only builds, and keeps
-# the archives as artifacts of the run.
+# Builds wpi and wpi-gui for Windows, Linux and macOS (and wpi-win32 for
+# Windows, wpi-gtk for Linux, WPInternals.app for macOS) when a release (or a
+# prerelease) is published, and attaches the archives to it. Started by hand
+# it only builds, and keeps the archives as artifacts of the run.
 on:
   release:
     types: [published]
@@ -80,7 +80,7 @@ jobs:
               # wpi-app has wpi-backend, the program that the macOS app starts.
               cargo build --release --locked -p wpi-cli -p wpi-gui -p wpi-app --target "$target"
             else
-              cargo build --release --locked -p wpi-cli -p wpi-gui --target "$target"
+              cargo build --release --locked -p wpi-cli -p wpi-gui -p wpi-win32 --target "$target"
             fi
           done
 
@@ -91,7 +91,7 @@ jobs:
           mkdir -p "dist/$name"
           case "$RUNNER_OS" in
             Windows)
-              cp "target/$TARGETS/release/wpi.exe" "target/$TARGETS/release/wpi-gui.exe" "dist/$name/"
+              cp "target/$TARGETS/release/wpi.exe" "target/$TARGETS/release/wpi-gui.exe" "target/$TARGETS/release/wpi-win32.exe" "dist/$name/"
               ;;
             Linux)
               cp "target/$TARGETS/release/wpi" "target/$TARGETS/release/wpi-gui" "target/$TARGETS/release/wpi-gtk" "dist/$name/"

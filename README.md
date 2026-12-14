@@ -27,6 +27,7 @@ What I know is missing or untested:
 - `wpi`, a command line tool with the commands of the original: `flash-ffu`, `unlock-bootloader`, `relock-phone`, `enable-root-access`, `backup`, `switch-mode` and so on. `wpi --help` lists all of them. The original names work as aliases, e.g. `flashffu`.
 - `wpi-gui`, a graphical interface built with [egui](https://github.com/emilk/egui).
 - `wpi-gtk`, a Linux interface built with GTK 4 and libadwaita. It draws the same screens as `wpi-gui` with the controls of GNOME.
+- `wpi-win32`, a Windows interface built with the controls of Windows itself. It draws the same screens as `wpi-gui` in a small program that needs nothing installed.
 - `macos/`, a macOS interface built with SwiftUI. It starts `wpi-backend`, which does the work, and draws what that describes.
 - The libraries below, one crate each.
 
@@ -58,6 +59,7 @@ What I know is missing or untested:
 | `wpi-cli` | The `wpi` command line tool |
 | `wpi-gui` | The graphical interface |
 | `wpi-gtk` | The Linux interface, with GTK 4 and libadwaita |
+| `wpi-win32` | The Windows interface, with the common controls of Windows |
 
 ## Download
 
@@ -108,6 +110,14 @@ cargo run -p wpi-gtk -- --demo
 ```
 
 Without `--demo` it talks to the phone that is plugged in. `packaging/linux/` has the desktop file and the AppStream file for it. On Windows and macOS `wpi-gtk` builds as a stub that says it is for Linux.
+
+Windows app: `wpi-win32` is the same interface made of the controls of Windows (buttons, edit fields, a tree of pages), so it is small, follows the light or dark setting and the scaling of the screen, and needs nothing installed besides Windows 10 or 11:
+
+```
+cargo run -p wpi-win32 -- --demo
+```
+
+Without `--demo` it talks to the phone that is plugged in. Some tasks open the phone as a disk, which Windows allows only to an administrator: "Restart as administrator" at the bottom of the list of pages starts the program again with those rights, with the same arguments, while no operation runs. On Linux and macOS `wpi-win32` builds as a stub that says it is for Windows.
 
 macOS app: `macos/` has an interface built with SwiftUI, for macOS 14 or newer. It was written without a Mac, so it may not build yet. It doesn't talk to the phone itself, it starts `wpi-backend` for that, which it looks for where `WPI_BACKEND` points, next to itself, or in `Contents/Helpers` of the app. The library under it builds on Linux too, and its tests run there. You need Swift 6:
 
