@@ -25,7 +25,7 @@ for program in "$backend" "$cli"; do
     fi
 done
 
-# The version of the workspace, such as 0.1.0-alpha.3. macOS wants only
+# The version of the workspace, such as 0.1.0-alpha.4. macOS wants only
 # numbers in the bundle versions, so those get 0.1.0.
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$here/../Cargo.toml" | head -n 1)
 if [ -z "$version" ]; then
