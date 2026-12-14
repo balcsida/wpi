@@ -47,6 +47,10 @@ pub struct PhoneFacts {
     /// Spec B: the partition table has `IS_UNLOCKED` or `BACKUP_EFIESP`, so
     /// the unlock runs as a re-unlock (`ReUnlockDevice`).
     pub already_unlocked: bool,
+    /// Spec B: the partition table has `BACKUP_EFIESP`, which only an unlock
+    /// that stopped between its two flashes of EFIESP leaves behind. The
+    /// next unlock finishes that one, whatever `already_unlocked` says.
+    pub unlock_stopped: bool,
 }
 
 /// Looks at a phone in flash mode or emergency mode the way the view model
@@ -91,11 +95,12 @@ pub fn inspect<B: Bus>(
                 Generation::SpecB
             };
             let platform_id = info.platform_id.clone();
-            let already_unlocked = if generation == Generation::SpecB {
+            let (already_unlocked, unlock_stopped) = if generation == Generation::SpecB {
                 let gpt: Gpt = run.flasher(false, |flasher, t| flasher.read_gpt(t))?;
-                gpt.partition("IS_UNLOCKED").is_some() || gpt.partition("BACKUP_EFIESP").is_some()
+                let stopped = gpt.partition("BACKUP_EFIESP").is_some();
+                (gpt.partition("IS_UNLOCKED").is_some() || stopped, stopped)
             } else {
-                false
+                (false, false)
             };
             PhoneFacts {
                 mode: Mode::Flash,
@@ -104,6 +109,7 @@ pub fn inspect<B: Bus>(
                 root_key_hash,
                 boot_loader_unlocked: unlocked,
                 already_unlocked,
+                unlock_stopped,
             }
         }
         Some(mode @ (Mode::QualcommDownload | Mode::QualcommFlash)) => {
@@ -121,6 +127,7 @@ pub fn inspect<B: Bus>(
                 root_key_hash,
                 boot_loader_unlocked: false,
                 already_unlocked: false,
+                unlock_stopped: false,
             }
         }
         found => {

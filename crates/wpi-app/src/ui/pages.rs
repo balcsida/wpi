@@ -307,12 +307,8 @@ fn working_step(step: &WorkingStep) -> Card {
         progress("progress", step.fraction, Some(step.step_line.clone())),
         text("phase", step.phase),
     ];
-    if let Some(said) = &step.said {
-        items.push(hint("said", said.as_str()));
-    }
-    if let Some(detail) = &step.detail {
-        items.push(hint("detail", detail.as_str()));
-    }
+    // What the user has to do comes first: below the lines of the work it
+    // was overlooked.
     if let Some(now) = &step.do_now {
         items.push(styled(
             "do-now",
@@ -321,12 +317,17 @@ fn working_step(step: &WorkingStep) -> Card {
             Tone::Warning,
         ));
     }
-    items.push(bullets("rules", &step.rules));
-    let mut row = vec![model_button("log", &step.log)];
-    if let Some(cancel) = &step.cancel {
-        row.push(model_button("cancel", cancel));
+    if let Some(said) = &step.said {
+        items.push(hint("said", said.as_str()));
     }
-    items.push(buttons("buttons", row));
+    if let Some(detail) = &step.detail {
+        items.push(hint("detail", detail.as_str()));
+    }
+    items.push(bullets("rules", &step.rules));
+    // The log has one switch, at the top of the window: no second one here.
+    if let Some(cancel) = &step.cancel {
+        items.push(buttons("buttons", vec![model_button("cancel", cancel)]));
+    }
     card("working", None, items)
 }
 
@@ -1178,7 +1179,13 @@ fn general_info(state: &AppState) -> Card {
                         ),
                         row(
                             "Unlocked before",
-                            if facts.already_unlocked { "Yes" } else { "No" },
+                            if facts.unlock_stopped {
+                                "Started, not finished"
+                            } else if facts.already_unlocked {
+                                "Yes"
+                            } else {
+                                "No"
+                            },
                             false,
                         ),
                     ],

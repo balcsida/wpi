@@ -26,9 +26,12 @@ public struct Frame: Sendable, Equatable, Codable {
     public var overlay: Overlay?
     /// The log.
     public var log: Log
+    /// What the user has to do now, away from the app, while an operation
+    /// waits for it: to restart the phone by hand.
+    public var attention: Attention?
 
     private enum CodingKeys: String, CodingKey {
-        case title, badges, mode, navigation, status, page, overlay, log
+        case title, badges, mode, navigation, status, page, overlay, log, attention
         case phoneLine = "phone_line"
     }
 
@@ -43,7 +46,20 @@ public struct Frame: Sendable, Equatable, Codable {
         try container.encode(page, forKey: .page)
         try container.encode(overlay, forKey: .overlay)
         try container.encode(log, forKey: .log)
+        try container.encode(attention, forKey: .attention)
     }
+}
+
+/// Something the user has to do now, away from the app. The page says it as
+/// well; the app also tells the user outside its window, once for each
+/// number.
+public struct Attention: Sendable, Equatable, Codable {
+    /// A new number for each time the user is asked.
+    public var serial: UInt64
+    /// What to do, in a few words: the heading of the notification.
+    public var title: String
+    /// How, and why.
+    public var text: String
 }
 
 /// The phone that is worked with, in one line.

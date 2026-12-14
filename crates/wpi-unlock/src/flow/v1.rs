@@ -173,15 +173,13 @@ pub fn relock_firmware_v1<B: Bus, O: DiskOpener>(
     // which it does not; it is told to restart instead.
     let change = run.t.flash()?.reset_phone()?;
     run.t.follow(change)?;
-    if run.boot(false)? {
-        run.log("Bootloader restored!");
-        Ok(run.finish("Bootloader restored successfully!", None))
-    } else {
-        Err(Error::failed(
-            "Failed to relock phone",
-            Some("Your phone is half relocked. You may need to reflash a stock ROM"),
-        ))
-    }
+    run.finish_booted(
+        false,
+        Some("Bootloader restored!"),
+        "Bootloader restored successfully!",
+        "Failed to relock phone",
+        "Your phone is half relocked. You may need to reflash a stock ROM",
+    )
 }
 
 /// `LumiaV1UnlockFirmware`: writes SBL2, SBL3 and UEFI patched, with the
@@ -325,15 +323,13 @@ pub fn unlock_firmware_v1<B: Bus, O: DiskOpener>(
     };
     // The original boots the phone also after a failure here; this stops.
     unlock(&mut run, opener, &second)?;
-    if run.boot(false)? {
-        run.log("Bootloader unlocked!");
-        Ok(run.finish("Bootloader unlocked successfully!", None))
-    } else {
-        Err(Error::failed(
-            "Failed to unlock phone",
-            Some("Your phone is half unlocked. You may need to reflash a stock ROM"),
-        ))
-    }
+    run.finish_booted(
+        false,
+        Some("Bootloader unlocked!"),
+        "Bootloader unlocked successfully!",
+        "Failed to unlock phone",
+        "Your phone is half unlocked. You may need to reflash a stock ROM",
+    )
 }
 
 /// `RecoverBadGPT` (`restoregptusingedl`): writes `gpt` (the partition table

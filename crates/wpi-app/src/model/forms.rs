@@ -842,7 +842,12 @@ impl AppState {
             lines
                 .push("MainOS is patched in Mass Storage mode (SecureBootHack-MainOS).".to_owned());
             lines.push("The partition table gets IS_UNLOCKED.".to_owned());
-            if facts.already_unlocked {
+            if facts.unlock_stopped {
+                lines.push(
+                    "An earlier unlock of this phone stopped half way: this run finishes it."
+                        .to_owned(),
+                );
+            } else if facts.already_unlocked {
                 lines.push("The phone was unlocked before: the unlock is done again.".to_owned());
             }
             lines.push("You may be asked to restart the phone by hand.".to_owned());

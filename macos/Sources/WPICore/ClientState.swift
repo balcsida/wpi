@@ -49,6 +49,11 @@ public enum Chore: Sendable, Equatable {
     case showAbout(Credits)
     /// Tell a developer something, in the system log.
     case report(String)
+    /// Tell the user outside the window what the app waits for: to restart
+    /// the phone by hand.
+    case askAttention(title: String, text: String)
+    /// What the app waited for was done, or is no longer needed.
+    case endAttention
 }
 
 /// Everything the front end knows: the newest frame and what the user did
@@ -88,6 +93,10 @@ public struct ClientState: Sendable {
 
     private var aboutSeq: UInt64?
     private var closeSeq: UInt64?
+    /// The number of the request the user was told about, and whether it
+    /// still holds.
+    private var toldSerial: UInt64 = 0
+    private var asking = false
 
     public init() {}
 
@@ -134,8 +143,26 @@ public struct ClientState: Sendable {
             return [report(message)]
         case .ended(let end):
             self.end = end
+            return tell(nil)
+        }
+    }
+
+    /// What to do about the request of a frame: each request is told once,
+    /// and taken away once.
+    private mutating func tell(_ attention: Attention?) -> [Chore] {
+        if let attention {
+            guard attention.serial != toldSerial else {
+                return []
+            }
+            toldSerial = attention.serial
+            asking = true
+            return [.askAttention(title: attention.title, text: attention.text)]
+        }
+        guard asking else {
             return []
         }
+        asking = false
+        return [.endAttention]
     }
 
     private mutating func take(frame: Frame, seq: UInt64) -> [Chore] {
@@ -148,11 +175,12 @@ public struct ClientState: Sendable {
         if let read = Credits.read(from: frame.page) {
             credits = read
         }
-        guard let waiting = aboutSeq, seq >= waiting else {
-            return []
+        var chores = tell(frame.attention)
+        if let waiting = aboutSeq, seq >= waiting {
+            aboutSeq = nil
+            chores.append(.showAbout(credits ?? minimalCredits))
         }
-        aboutSeq = nil
-        return [.showAbout(credits ?? minimalCredits)]
+        return chores
     }
 
     private mutating func report(_ problem: String) -> Chore {

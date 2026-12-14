@@ -361,6 +361,10 @@ pub struct AppState {
     pub info: Option<InfoPage>,
     /// What the program is doing.
     pub activity: Activity,
+    /// How often the user was asked to do something with the phone by hand
+    /// (to restart it) since the program started. A front end notifies the
+    /// user once for each number.
+    pub requests_to_user: u64,
     /// The log pane.
     pub log: Vec<LogLine>,
     /// Why the bus cannot be read, while it cannot.
@@ -454,6 +458,7 @@ impl AppState {
             connection: Connection::NoPhone,
             info: None,
             activity: Activity::Idle,
+            requests_to_user: 0,
             log: Vec::new(),
             bus_error: None,
             flash: FlashForm::default(),
@@ -759,6 +764,11 @@ impl AppState {
             Event::ManualReset(text) => {
                 self.write_log(Severity::Warning, text.clone());
                 if let Activity::Busy(busy) = &mut self.activity {
+                    // A request that is repeated while it is shown (the disk
+                    // that is looked for again) is not a new one.
+                    if busy.manual_reset.as_ref() != Some(&text) {
+                        self.requests_to_user += 1;
+                    }
                     busy.manual_reset = Some(text);
                 }
             }

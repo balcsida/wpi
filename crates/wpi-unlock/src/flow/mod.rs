@@ -51,6 +51,18 @@ use crate::hooks::SwitchHooks;
 use crate::host::{Activity, Event, Limits};
 use crate::tracker::Tracker;
 
+/// A phone in mass storage mode that leaves the bus and is back in mass
+/// storage mode within this time has reconnected, not restarted: after a
+/// restart the boot manager alone takes about four seconds to show up, and
+/// mass storage mode comes after it (twelve seconds on a Lumia 640). Seen on
+/// that phone: its disk dropped off the bus for a second, half a minute
+/// after it came up.
+const MASS_STORAGE_RECONNECT: Duration = Duration::from_secs(5);
+
+/// The line below the result of a flow whose work was done, when the phone
+/// could not be followed while it started Windows.
+pub const NOT_WATCHED: &str = "The phone could not be watched while it started Windows. Look at the phone to see that Windows starts.";
+
 /// How a flow ended well.
 pub struct Done<L> {
     /// What the original shows at the end (`ExitSuccess`), such as
@@ -91,6 +103,40 @@ impl<'r, 'h, 's, B: Bus> Run<'r, 'h, 's, B> {
             detail,
             phone: self.t.into_phone(),
         }
+    }
+
+    /// The end of an unlock or a relock: the phone is booted to Windows
+    /// ([`Run::boot`]), and `done` is the result. `said` goes to the log
+    /// first, where the original writes a line there.
+    ///
+    /// The work on the phone is done when this starts. A phone that does not
+    /// come up in Windows is the failure of the original (`failed`, with
+    /// `half` below it). A phone that cannot be followed there is not: the
+    /// flow ends well and says so ([`NOT_WATCHED`]). Seen on Windows with a
+    /// Lumia 640: it arrived in normal mode before its drivers were loaded,
+    /// could not be opened, and its finished unlock was reported as failed.
+    pub(crate) fn finish_booted(
+        mut self,
+        wait_first: bool,
+        said: Option<&str>,
+        done: &'static str,
+        failed: &str,
+        half: &str,
+    ) -> Result<Done<B::Link>> {
+        let detail = match self.boot(wait_first) {
+            Ok(true) => None,
+            Ok(false) => return Err(Error::failed(failed, Some(half))),
+            Err(error) => {
+                self.log(&format!(
+                    "The work on the phone is done, but the phone could not be followed while it started Windows: {error}"
+                ));
+                Some(NOT_WATCHED)
+            }
+        };
+        if let Some(said) = said {
+            self.log(said);
+        }
+        Ok(self.finish(done, detail))
     }
 
     pub(crate) fn status(&mut self, activity: Activity, message: &str, detail: Option<&str>) {
@@ -276,7 +322,8 @@ impl<'r, 'h, 's, B: Bus> Run<'r, 'h, 's, B> {
     }
 
     /// The manual restart of a phone in mass storage mode, with the texts of
-    /// the original.
+    /// the original. A phone that only reconnects in mass storage mode
+    /// meanwhile is waited for further (see [`MASS_STORAGE_RECONNECT`]).
     pub(crate) fn manual_reset_in_mass_storage(&mut self, sequence: &str) -> Result<()> {
         for line in [
             "The phone is currently in Mass Storage Mode".to_owned(),
@@ -291,20 +338,36 @@ impl<'r, 'h, 's, B: Bus> Run<'r, 'h, 's, B> {
         let detail = format!(
             "The phone is currently in Mass Storage Mode. To continue the {sequence}-sequence, the phone needs to be rebooted. Keep the phone connected to the PC. The {sequence}-sequence will resume automatically."
         );
-        self.status(
-            Activity::WaitingForManualReset,
-            "You need to manually reset your phone now!",
-            Some(&detail),
-        );
         let limit = self.limits().manual_reset;
-        if !self.t.wait_for_removal(limit)? {
-            return Err(Error::Timeout {
-                what: Wait::ManualResetLeave,
-                waited: limit,
-            });
+        loop {
+            self.status(
+                Activity::WaitingForManualReset,
+                "You need to manually reset your phone now!",
+                Some(&detail),
+            );
+            if !self.t.wait_for_removal(limit)? {
+                return Err(Error::Timeout {
+                    what: Wait::ManualResetLeave,
+                    waited: limit,
+                });
+            }
+            let left = self.t.elapsed();
+            self.status(Activity::Initializing, "Rebooting phone...", None);
+            self.t.expect_arrival(limit, Wait::ManualResetReturn)?;
+            let away = self.t.elapsed().saturating_sub(left);
+            // A phone in mass storage mode can drop off the bus and be back
+            // as the same disk a moment later, without a restart. The
+            // original takes that for the restart and ends with "Phone is
+            // in wrong mode"; here the wait for the restart goes on. A phone
+            // that was away for as long as a restart takes and is in mass
+            // storage mode again is left to the caller, as in the original.
+            if self.t.mode() != Some(Mode::MassStorage) || away >= MASS_STORAGE_RECONNECT {
+                return Ok(());
+            }
+            self.log(
+                "The phone reconnected in Mass Storage Mode. That was not a restart: still waiting for the manual reset of the phone...",
+            );
         }
-        self.status(Activity::Initializing, "Rebooting phone...", None);
-        self.t.expect_arrival(limit, Wait::ManualResetReturn)
     }
 
     /// `ContinueBoot` on a phone in the boot manager. A boot manager that is

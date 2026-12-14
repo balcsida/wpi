@@ -531,6 +531,16 @@ impl Environment {
     }
 }
 
+/// What the page shows when the user has to restart the phone: what to do
+/// first, then why. The texts of the original say that the phone needs to
+/// be rebooted, and not how.
+pub(crate) fn restart_request(reason: &str) -> String {
+    format!(
+        "Restart the phone now. {} {reason}",
+        wpi_unlock::MANUAL_RESET_HOW
+    )
+}
+
 /// The [`wpi_unlock::Host`] of the operations: what the flows say becomes
 /// steps, details, progress and log lines of the busy screen.
 pub(crate) struct SinkHost {
@@ -550,13 +560,21 @@ impl wpi_unlock::Host for SinkHost {
         use wpi_unlock::Event as Heard;
         match event {
             Heard::Status {
-                message, detail, ..
+                activity,
+                message,
+                detail,
             } => {
                 if let Some(message) = message {
                     (self.sink)(Event::Step(message.to_owned()));
                 }
-                if let Some(detail) = detail {
-                    (self.sink)(Event::Detail(detail.to_owned()));
+                match detail {
+                    // The flows that ask for the restart with a status: it
+                    // stands out like the request of the custom flash.
+                    Some(detail) if activity == wpi_unlock::Activity::WaitingForManualReset => {
+                        (self.sink)(Event::ManualReset(restart_request(detail)));
+                    }
+                    Some(detail) => (self.sink)(Event::Detail(detail.to_owned())),
+                    None => {}
                 }
             }
             Heard::Attempt { number, maximum } => {
@@ -564,9 +582,79 @@ impl wpi_unlock::Host for SinkHost {
             }
             Heard::Progress { done, total } => (self.sink)(Event::Progress { done, total }),
             Heard::ManualReset(reason) => {
-                (self.sink)(Event::ManualReset(reason.text().to_owned()));
+                (self.sink)(Event::ManualReset(restart_request(reason.text())));
             }
             Heard::Log(line) => (self.sink)(Event::Log(Severity::Info, line.to_owned())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use wpi_unlock::{Activity, Event as Heard, Host, ManualReset};
+
+    use super::{Event, Sink, SinkHost};
+
+    fn heard(events: &[Heard<'_>]) -> Vec<Event> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink: Sink = {
+            let seen = Arc::clone(&seen);
+            Arc::new(move |event| seen.lock().unwrap().push(event))
+        };
+        let mut host = SinkHost::new(&sink);
+        for event in events {
+            host.event(event.clone());
+        }
+        let seen = seen.lock().unwrap();
+        seen.clone()
+    }
+
+    /// The original says that the phone needs to be rebooted, and how only
+    /// in the log of its console. On a real Lumia 640 the user did not know
+    /// what to do: every request says it, as the first thing.
+    #[test]
+    fn a_restart_request_says_how_to_restart_the_phone() {
+        let how = "Hold the power button of the phone for about 10 seconds";
+
+        // The request of the custom flash.
+        let reason = ManualReset::NotResponding { timed_out: true };
+        let events = heard(&[Heard::ManualReset(reason)]);
+        let [Event::ManualReset(text)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert!(text.starts_with("Restart the phone now. "), "{text}");
+        assert!(text.contains(how), "{text}");
+        assert!(text.ends_with(reason.text()), "{text}");
+
+        // The request out of mass storage mode comes as a status: it stands
+        // out like the other one, instead of being a small line.
+        let detail = "The phone is currently in Mass Storage Mode.";
+        let events = heard(&[Heard::Status {
+            activity: Activity::WaitingForManualReset,
+            message: Some("You need to manually reset your phone now!"),
+            detail: Some(detail),
+        }]);
+        let [Event::Step(step), Event::ManualReset(text)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(step, "You need to manually reset your phone now!");
+        assert!(text.contains(how), "{text}");
+        assert!(text.ends_with(detail), "{text}");
+
+        // Any other status stays a step with its detail.
+        let events = heard(&[Heard::Status {
+            activity: Activity::Initializing,
+            message: Some("Rebooting phone..."),
+            detail: Some("Wait"),
+        }]);
+        assert_eq!(
+            events,
+            [
+                Event::Step("Rebooting phone...".to_owned()),
+                Event::Detail("Wait".to_owned())
+            ]
+        );
     }
 }

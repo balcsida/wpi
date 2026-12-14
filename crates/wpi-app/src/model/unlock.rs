@@ -35,6 +35,8 @@ pub struct UnlockFacts {
     pub boot_loader_unlocked: bool,
     /// The unlock was done before, and runs as a re-unlock.
     pub already_unlocked: bool,
+    /// An earlier unlock stopped half way; the next one finishes it.
+    pub unlock_stopped: bool,
     /// The profile FFU of the repository for this phone.
     pub profile_ffu: Option<PathBuf>,
     /// Whether the unlock supports the OS of that profile FFU; when not, it
@@ -239,6 +241,7 @@ impl<B: Bus> Operation<B> for ReadFacts {
             root_key_hash: found.root_key_hash.as_deref().map(hex),
             boot_loader_unlocked: found.boot_loader_unlocked,
             already_unlocked: found.already_unlocked,
+            unlock_stopped: found.unlock_stopped,
             profile_ffu: None,
             profile_supported: None,
             donor_ffu: None,

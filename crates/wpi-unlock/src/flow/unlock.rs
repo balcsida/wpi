@@ -9,7 +9,9 @@ use wpi_ffu::{Ffu as FfuImage, FileSource};
 
 type Ffu = FfuImage<FileSource>;
 use wpi_gpt::{Gpt, Partition};
-use wpi_imagepatch::{Donor, EfiespProfile, OriginalEfiesp, PayloadPart, VolumeAccess};
+use wpi_imagepatch::{
+    Donor, EfiespProfile, EfiespSplit, OriginalEfiesp, PayloadPart, VolumeAccess,
+};
 use wpi_patch::PatchEngine;
 use wpi_storage::DiskOpener;
 
@@ -87,14 +89,13 @@ pub fn unlock_uefi_and_boot<B: Bus, O: DiskOpener>(
 ) -> Result<Done<B::Link>> {
     let mut run = Run::new(hooks, session, phone);
     unlock(&mut run, opener, args)?;
-    if run.boot(true)? {
-        Ok(run.finish("Bootloader unlocked successfully!", None))
-    } else {
-        Err(Error::failed(
-            "Failed to unlock phone",
-            Some("Your phone is half unlocked. You may need to reflash a stock ROM"),
-        ))
-    }
+    run.finish_booted(
+        true,
+        None,
+        "Bootloader unlocked successfully!",
+        "Failed to unlock phone",
+        "Your phone is half unlocked. You may need to reflash a stock ROM",
+    )
 }
 
 /// Whether the EFIESP patch of the unlock supports the OS of an image.
@@ -165,6 +166,10 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
     // `ShouldApplyOldEFIESPMethod` with the defaults of the original: the
     // older way for Spec B, the newer one for Spec A.
     let old_method = spec_b;
+    // An unlock of the older way that stopped between its two flashes left
+    // EFIESP in two halves. A table where they are not two halves ends the
+    // unlock here, before anything is written.
+    let stopped_half_way = old_method && EfiespSplit::of(&gpt)?.is_some();
     let sbl3_engineering = gpt.partition("IS_UNLOCKED_SBL3").is_some();
     let mut problems = Vec::new();
     // What steps 3 and 4 need is checked before step 1 changes the boot
@@ -191,6 +196,12 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
     }
     if !problems.is_empty() {
         return Err(Error::Preflight(problems));
+    }
+
+    if stopped_half_way {
+        run.log(
+            "An earlier unlock of this phone stopped half way: EFIESP is in two halves (BACKUP_EFIESP and EFIESP). This run finishes it.",
+        );
     }
 
     // Step 1: secure boot off, through an NV partition of its own.
@@ -230,7 +241,11 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
     to_flash_after_restart(run)?;
 
     // Step 2: the unlocked EFIESP.
-    let original = OriginalEfiesp::from_gpt(&gpt)?;
+    let (original, re_unlock) = if old_method {
+        efiesp_plan(&gpt, args.re_unlock)?
+    } else {
+        (OriginalEfiesp::from_gpt(&gpt)?, args.re_unlock)
+    };
     let mut owned = if old_method {
         Vec::new()
     } else {
@@ -239,7 +254,7 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
     let mut gpt_changed = false;
     if old_method {
         let efiesp;
-        (efiesp, gpt_changed) = split_for_old_method(&mut gpt, original, args.re_unlock)?;
+        (efiesp, gpt_changed) = split_for_old_method(&mut gpt, original, re_unlock)?;
         let size = efiesp.size_in_sectors().wrapping_mul(0x200);
         if unlocked_efiesp.len() as u64 > size {
             unlocked_efiesp.truncate(size as usize);
@@ -311,7 +326,7 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
             &profile,
             unlocked_efiesp.len(),
             original,
-            args.re_unlock,
+            re_unlock,
             spec_b,
             &mut fresh_guid,
         )?;
@@ -400,6 +415,21 @@ fn wrong_efiesp_size(len: usize, size: u64) -> Error {
     )
 }
 
+/// The partition EFIESP as it was before the unlock, and whether the unlock
+/// goes the way of a phone that was unlocked before.
+///
+/// On a phone whose unlock stopped between its two flashes both come from
+/// the two halves that it left ([`EfiespSplit`]). The original takes the
+/// half called EFIESP for the whole partition there, and `re_unlock` from
+/// the mere presence of `BACKUP_EFIESP`, and then writes the backup over the
+/// partition that follows EFIESP.
+fn efiesp_plan(gpt: &Gpt, re_unlock: bool) -> Result<(OriginalEfiesp, bool)> {
+    Ok(match EfiespSplit::of(gpt)? {
+        Some(split) => (split.original, split.re_unlock()),
+        None => (OriginalEfiesp::from_gpt(gpt)?, re_unlock),
+    })
+}
+
 /// Step 2 of the older way on a copy of the partition table, before step 1:
 /// whether EFIESP can be split and the unlocked EFIESP of `len` bytes fits
 /// the new partition. A larger one is cut to it, a smaller one is the
@@ -408,9 +438,8 @@ fn efiesp_fit_problem(gpt: &Gpt, len: usize, re_unlock: bool) -> Result<Option<s
     let remedy = "Use another FFU file of this phone as the profile FFU.";
     let mut copy = gpt.clone();
     nv_backup_layout(&mut copy, &mut fresh_guid)?;
-    let efiesp = OriginalEfiesp::from_gpt(&copy)
-        .map_err(Error::from)
-        .and_then(|original| split_for_old_method(&mut copy, original, re_unlock));
+    let efiesp = efiesp_plan(&copy, re_unlock)
+        .and_then(|(original, re_unlock)| split_for_old_method(&mut copy, original, re_unlock));
     Ok(match efiesp {
         Err(error) => Some(super::Finding::new(format!("{error}."), remedy)),
         Ok((efiesp, _)) => {
@@ -657,6 +686,95 @@ mod tests {
         assert!(efiesp_fit_problem(&gpt, half, false).unwrap().is_some());
         // Without the NV partition step 1 itself fails, before it writes.
         assert!(efiesp_fit_problem(&table((0x800, 0x17FF)), half, false).is_err());
+    }
+
+    /// The table of a Lumia 640 whose first unlock stopped after the first
+    /// flash of EFIESP, with the sectors that the phone had.
+    fn stopped_first_unlock() -> Gpt {
+        let mut gpt = table((0x35000, 0x3CFFF));
+        gpt.partitions
+            .push(Partition::with_sectors("BACKUP_EFIESP", 0x2D000, 0x34FFF));
+        gpt.partitions
+            .push(Partition::with_sectors("MainOS", 0x40000, 0x0051_D1DF));
+        gpt.rebuild().unwrap();
+        gpt
+    }
+
+    #[test]
+    fn a_first_unlock_that_stopped_half_way_goes_on_as_a_first_unlock() {
+        let mut gpt = stopped_first_unlock();
+        // What the original goes by on a second run: the half called EFIESP
+        // as the whole partition, and a phone that was unlocked before.
+        let half = OriginalEfiesp::from_gpt(&gpt).unwrap();
+        assert_eq!((half.size_in_sectors, half.last_sector), (0x8000, 0x3CFFF));
+
+        // Whatever the caller says about the phone, the halves decide.
+        for said in [true, false] {
+            let (original, re_unlock) = efiesp_plan(&gpt, said).unwrap();
+            assert_eq!(
+                (original.size_in_sectors, original.last_sector),
+                (0x10000, 0x3CFFF)
+            );
+            assert!(!re_unlock);
+        }
+
+        // Step 2 leaves the table alone and writes the second half again.
+        let (original, re_unlock) = efiesp_plan(&gpt, true).unwrap();
+        let before = gpt.buffer().to_vec();
+        let (efiesp, changed) = split_for_old_method(&mut gpt, original, re_unlock).unwrap();
+        assert!(!changed);
+        assert_eq!(gpt.buffer(), before);
+        assert_eq!(
+            (efiesp.first_sector(), efiesp.last_sector()),
+            (0x35000, 0x3CFFF)
+        );
+    }
+
+    #[test]
+    fn an_unlock_of_an_unlocked_phone_that_stopped_goes_on_as_one() {
+        // EFIESP first, the backup second: what the unlock of a phone that
+        // was unlocked before leaves between its two flashes.
+        let mut gpt = table((0x2D000, 0x34FFF));
+        gpt.partitions
+            .push(Partition::with_sectors("BACKUP_EFIESP", 0x35000, 0x3CFFF));
+        gpt.rebuild().unwrap();
+        for said in [true, false] {
+            let (original, re_unlock) = efiesp_plan(&gpt, said).unwrap();
+            assert_eq!(
+                (original.size_in_sectors, original.last_sector),
+                (0x10000, 0x3CFFF)
+            );
+            assert!(re_unlock);
+        }
+    }
+
+    #[test]
+    fn a_whole_efiesp_is_planned_as_the_caller_says() {
+        let gpt = table((0x2D000, 0x3CFFF));
+        for said in [true, false] {
+            let (original, re_unlock) = efiesp_plan(&gpt, said).unwrap();
+            assert_eq!(
+                (original.size_in_sectors, original.last_sector),
+                (0x10000, 0x3CFFF)
+            );
+            assert_eq!(re_unlock, said);
+        }
+    }
+
+    #[test]
+    fn halves_that_are_not_halves_end_the_plan() {
+        // A gap between the two, and two sizes.
+        for backup in [(0x2D000, 0x34FFE), (0x2D000, 0x30FFF), (0x3D000, 0x44FFE)] {
+            let mut gpt = table((0x35000, 0x3CFFF));
+            gpt.partitions
+                .push(Partition::with_sectors("BACKUP_EFIESP", backup.0, backup.1));
+            gpt.rebuild().unwrap();
+            let error = efiesp_plan(&gpt, true).unwrap_err();
+            assert!(
+                error.to_string().contains("not the two halves"),
+                "{backup:?}: {error}"
+            );
+        }
     }
 
     #[test]

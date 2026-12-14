@@ -31,7 +31,7 @@ pub use error::{Error, Result, Wait};
 pub use flash::{CustomFlash, Flasher, Kept, flash_info_of};
 pub use flow::*;
 pub use hooks::{ChooseTestModePackage, RetryDisk, SwitchHooks};
-pub use host::{Activity, Event, Host, Limits, ManualReset, Quiet, utc_now_text};
+pub use host::{Activity, Event, Host, Limits, MANUAL_RESET_HOW, ManualReset, Quiet, utc_now_text};
 pub use operations::{
     FindProfileOutcome, nv_backup_layout, secure_boot_policy, secure_boot_policy_spec_a,
 };

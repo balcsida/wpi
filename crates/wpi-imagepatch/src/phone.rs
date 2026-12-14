@@ -571,6 +571,82 @@ impl OriginalEfiesp {
     }
 }
 
+/// EFIESP as the older way of the unlock leaves it between its two flashes:
+/// the space of the original partition in two halves, `BACKUP_EFIESP` and
+/// `EFIESP`. A phone stays like that only when the unlock stopped there.
+///
+/// The original does not know this state. On a second run it reads the half
+/// that is called `EFIESP` as the original partition, and takes the phone
+/// for one that was unlocked before because it has `BACKUP_EFIESP`. After a
+/// first unlock that stopped, the backup then goes a quarter of the space
+/// too far: over the second half of the new EFIESP and on over what follows
+/// the space (MainOS on a Lumia 640, where this was found). Here the space
+/// and the way to go on are taken from the two halves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EfiespSplit {
+    /// The partition before the split.
+    pub original: OriginalEfiesp,
+    /// True when `BACKUP_EFIESP` is the first half, as the unlock of a phone
+    /// that was not unlocked before makes it; false when `EFIESP` is, as
+    /// the unlock of an unlocked phone makes it.
+    pub backup_first: bool,
+}
+
+impl EfiespSplit {
+    /// Looks for the split in a partition table. `None` when the table has
+    /// no `BACKUP_EFIESP`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::EfiespSplit`] when `BACKUP_EFIESP` and `EFIESP` are not two
+    /// halves of the same size that touch: nothing can be told about the
+    /// original partition then, and nothing should be written.
+    pub fn of(gpt: &Gpt) -> Result<Option<Self>> {
+        let Some(backup) = gpt.partition("BACKUP_EFIESP") else {
+            return Ok(None);
+        };
+        let efiesp = gpt
+            .partition("EFIESP")
+            .ok_or(Error::PartitionNotFound("EFIESP"))?;
+        let backup_first = backup.first_sector() < efiesp.first_sector();
+        let (first, second) = if backup_first {
+            (backup, efiesp)
+        } else {
+            (efiesp, backup)
+        };
+        let halves = first.last_sector().checked_add(1) == Some(second.first_sector())
+            && first.size_in_sectors() == second.size_in_sectors();
+        let size = first.size_in_sectors().saturating_mul(2);
+        let (Ok(size_in_sectors), Ok(last_sector), true) = (
+            u32::try_from(size),
+            u32::try_from(second.last_sector()),
+            halves,
+        ) else {
+            return Err(Error::EfiespSplit(format!(
+                "BACKUP_EFIESP has the sectors 0x{:08X} to 0x{:08X}, EFIESP 0x{:08X} to 0x{:08X}",
+                backup.first_sector(),
+                backup.last_sector(),
+                efiesp.first_sector(),
+                efiesp.last_sector()
+            )));
+        };
+        Ok(Some(EfiespSplit {
+            original: OriginalEfiesp {
+                size_in_sectors,
+                last_sector,
+            },
+            backup_first,
+        }))
+    }
+
+    /// Whether the rest of the unlock goes the way of a phone that was
+    /// unlocked before (`ReUnlockDevice`): that is the way that leaves
+    /// `EFIESP` in the first half.
+    pub fn re_unlock(&self) -> bool {
+        !self.backup_first
+    }
+}
+
 /// The text that the original shows while the unlock flashes its parts.
 fn unlock_progress_text(part: u8) -> String {
     format!("Flashing unlocked bootloader (part {part})...")
@@ -594,9 +670,15 @@ fn unlock_progress_text(part: u8) -> String {
 /// unlocked backup at the start of the space and the backup itself in its
 /// second half.
 ///
-/// When the backup could not be unlocked, the third part is the whole EFIESP
-/// of the profile, as in the original, which can be twice as long as half
-/// the space and then runs into the partition after EFIESP.
+/// When the backup could not be unlocked, the EFIESP of the profile is used
+/// for both. The original writes all of it as the third part, which is twice
+/// as long as half the space and runs over what follows EFIESP; here the
+/// third part is cut to the half it belongs in.
+///
+/// No part leaves the space of the original partition: a part that would is
+/// [`Error::OutsideEfiesp`], and nothing is returned to flash. `original`
+/// and `re_unlock` have to fit the table of the phone (see [`EfiespSplit`]
+/// for a phone whose unlock stopped half way).
 #[allow(clippy::too_many_arguments)]
 pub fn unlock_old_method_mass_storage<D: SectorDisk>(
     storage: &mut MassStorage<D>,
@@ -642,6 +724,8 @@ pub fn unlock_old_method_mass_storage<D: SectorDisk>(
         backup_efiesp = profile.efiesp.clone();
         unlocked_backup = copy_into(&backup_efiesp, unlocked_efiesp_len)?;
         patch_efiesp(engine, &mut unlocked_backup, donor, spec_b)?;
+        // The backup has the second half of the space, no more.
+        backup_efiesp.truncate((original.size_in_sectors / 2) as usize * 0x200);
     }
 
     // "Don't care about result here. Some phones do not need this."
@@ -678,6 +762,27 @@ pub fn unlock_old_method_mass_storage<D: SectorDisk>(
     }
     gpt.rebuild()?;
 
+    // Both halves stay in the space of the original partition. With values
+    // that do not fit the table (the original has them after an unlock that
+    // stopped half way) the backup would go over what follows the space.
+    let backup_first_sector = original_first_sector.wrapping_add(original.size_in_sectors / 2);
+    let space_end = u64::from(original.last_sector) + 1;
+    let space_first = space_end.saturating_sub(u64::from(original.size_in_sectors));
+    for (start, data) in [
+        (original_first_sector, &unlocked_backup),
+        (backup_first_sector, &backup_efiesp),
+    ] {
+        let sectors = (data.len() as u64).div_ceil(0x200);
+        if u64::from(start) < space_first || u64::from(start) + sectors > space_end {
+            return Err(Error::OutsideEfiesp {
+                start,
+                sectors,
+                first: space_first as u32,
+                last: original.last_sector,
+            });
+        }
+    }
+
     let text = Some(unlock_progress_text(2));
     Ok(vec![
         PayloadPart {
@@ -691,7 +796,7 @@ pub fn unlock_old_method_mass_storage<D: SectorDisk>(
             progress_text: text.clone(),
         },
         PayloadPart {
-            start_sector: original_first_sector.wrapping_add(original.size_in_sectors / 2),
+            start_sector: backup_first_sector,
             data: backup_efiesp,
             progress_text: text,
         },

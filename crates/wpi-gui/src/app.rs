@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use wpi_app::ui::{Action, DialogMode, Effect, FileDialog, Frame, Value};
+use wpi_app::ui::{Action, DialogMode, Effect, FileDialog, Frame, Tell, Told, Value};
 use wpi_app::{Options, Session};
 
 use crate::view;
@@ -24,6 +24,8 @@ pub struct App {
     /// the window is drawn.
     frame: Frame,
     revision: u64,
+    /// The request to the user that the window asked for attention for.
+    told: Told,
 }
 
 impl App {
@@ -42,6 +44,7 @@ impl App {
             frame: session.frame(),
             revision: session.revision(),
             session: Some(session),
+            told: Told::default(),
         }
     }
 
@@ -99,6 +102,17 @@ impl eframe::App for App {
                 self.frame = session.frame();
                 self.revision = session.revision();
             }
+        }
+        // The phone has to be restarted by hand: the button in the taskbar
+        // flashes, or the icon in the Dock jumps, until the window is looked
+        // at. This window has no notification of the system.
+        let attention = match self.told.next(self.frame.attention.as_ref()) {
+            Tell::Start(_) => Some(egui::UserAttentionType::Critical),
+            Tell::Stop => Some(egui::UserAttentionType::Reset),
+            Tell::Keep => None,
+        };
+        if let Some(attention) = attention {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(attention));
         }
         for done in view::show(ui, &self.frame) {
             self.act(&ctx, done.action, done.value);

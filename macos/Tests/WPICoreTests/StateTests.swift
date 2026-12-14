@@ -150,6 +150,31 @@ final class SeqRuleTests: XCTestCase {
         XCTAssertEqual(backend.sent.count, 2)
     }
 
+    func testARequestToRestartThePhoneIsToldOnce() throws {
+        var state = ClientState()
+        XCTAssertEqual(state.take(.frame(seq: 0, frame: try Fixtures.frame("operation"))), [])
+
+        let asking = try Fixtures.frame("operation-restart")
+        let attention = try XCTUnwrap(asking.attention)
+        XCTAssertEqual(attention.title, "Restart the phone now")
+        XCTAssertTrue(attention.text.hasPrefix("Hold the power button"))
+        let told: [Chore] = [.askAttention(title: attention.title, text: attention.text)]
+        XCTAssertEqual(state.take(.frame(seq: 1, frame: asking)), told)
+        XCTAssertEqual(state.take(.frame(seq: 2, frame: asking)), [], "the same request is not told again")
+
+        var next = asking
+        next.attention?.serial += 1
+        XCTAssertEqual(state.take(.frame(seq: 3, frame: next)), told, "the next request is")
+
+        XCTAssertEqual(state.take(.frame(seq: 4, frame: try Fixtures.frame("operation"))), [.endAttention])
+        XCTAssertEqual(state.take(.frame(seq: 5, frame: try Fixtures.frame("result"))), [])
+
+        // A backend that ends while it asks takes the request with it.
+        _ = state.take(.frame(seq: 6, frame: next))
+        XCTAssertEqual(state.take(.frame(seq: 7, frame: asking)), told)
+        XCTAssertEqual(state.take(.ended(BackendEnd(exitCode: 1, requested: false, diagnostics: ""))), [.endAttention])
+    }
+
     func testEffectsBecomeChores() throws {
         var state = ClientState()
         XCTAssertEqual(state.take(.effect(.copy("log"))), [.copy("log")])

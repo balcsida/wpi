@@ -71,6 +71,7 @@ fn facts(spec_b: bool, repository: bool) -> UnlockFacts {
         root_key_hash: Some(ROOT_KEY_HASH.to_owned()),
         boot_loader_unlocked: false,
         already_unlocked: false,
+        unlock_stopped: false,
         profile_ffu: repository.then(|| PathBuf::from("repo/RM976_3058.50000.ffu")),
         profile_supported: repository.then_some(true),
         donor_ffu: None,
@@ -608,6 +609,45 @@ fn every_state_of_the_firmware_lines() {
     );
 }
 
+/// A phone whose unlock stopped between its two flashes has BACKUP_EFIESP,
+/// which the original takes for a phone that was unlocked before. The check
+/// says what it is, and the boot loader does not count as unlocked.
+#[test]
+fn an_unlock_that_stopped_half_way_is_named_in_the_check() {
+    let stopped = read(UnlockFacts {
+        already_unlocked: true,
+        unlock_stopped: true,
+        ..facts(true, true)
+    });
+    let phone = line(&stopped, Task::Unlock, CheckItem::PhoneRead);
+    assert!(
+        phone
+            .explanation
+            .ends_with("An earlier unlock of this phone stopped half way."),
+        "{}",
+        phone.explanation
+    );
+    assert!(!phone.explanation.contains("unlocked before"));
+    assert_eq!(
+        stopped.boot_loader_line(),
+        "An unlock of the boot loader stopped half way."
+    );
+
+    let before = read(UnlockFacts {
+        already_unlocked: true,
+        ..facts(true, true)
+    });
+    let phone = line(&before, Task::Unlock, CheckItem::PhoneRead);
+    assert!(
+        phone
+            .explanation
+            .ends_with("The phone was unlocked before."),
+        "{}",
+        phone.explanation
+    );
+    assert_eq!(before.boot_loader_line(), "The boot loader is unlocked.");
+}
+
 // ---------------------------------------------------------------------------
 // Downloads that end
 // ---------------------------------------------------------------------------
@@ -839,7 +879,6 @@ fn the_work_is_told_in_steps() {
     assert_eq!(step.fraction, Some(0.25));
     assert!(step.do_now.is_some());
     assert!(step.rules.iter().any(|rule| rule.contains("Do not unplug")));
-    assert_eq!(step.log.does, Does::Command(Command::SetShowLog(true)));
     // A line that is not known keeps the step.
     state.apply(Event::Step("Something new".to_owned()));
     assert_eq!(state.assistant.phase, 2);
@@ -895,15 +934,7 @@ fn the_end_says_what_the_phone_is_and_what_to_do() {
     assert!(changed.contains("The phone was changed"));
     assert!(end.next.iter().any(|line| line.contains("stock FFU")));
     let labels: Vec<&str> = end.buttons.iter().map(|b| b.label.as_str()).collect();
-    assert_eq!(
-        labels,
-        [
-            "Copy the log",
-            "Show the log",
-            "Check again",
-            "Back to Home"
-        ]
-    );
+    assert_eq!(labels, ["Copy the log", "Check again", "Back to Home"]);
     assert_eq!(end.buttons[0].does, Does::CopyLog);
 
     // Back to the check, then Home.

@@ -393,8 +393,6 @@ pub struct WorkingStep {
     pub do_now: Option<String>,
     /// What the user must and must not do meanwhile.
     pub rules: Vec<&'static str>,
-    /// Shows or hides the log.
-    pub log: Button,
     /// Stops the operation, where it can be stopped.
     pub cancel: Option<Button>,
 }
@@ -529,7 +527,10 @@ impl AppState {
                 "{boot}, platform {}.",
                 facts.platform_id.as_deref().unwrap_or("not known")
             );
-            if facts.already_unlocked {
+            if facts.unlock_stopped {
+                line.explanation
+                    .push_str(" An earlier unlock of this phone stopped half way.");
+            } else if facts.already_unlocked {
                 line.explanation.push_str(" The phone was unlocked before.");
             }
             line.buttons.push(
@@ -1059,7 +1060,6 @@ impl AppState {
                 "Do not press keys on the phone unless this page asks you to.",
                 "The phone restarts several times. That is expected.",
             ],
-            log: self.log_button(),
             cancel: busy.filter(|busy| busy.cancellable).map(|busy| {
                 Button::command(
                     if busy.cancelling {
@@ -1071,15 +1071,6 @@ impl AppState {
                 )
                 .enabled_if(!busy.cancelling)
             }),
-        }
-    }
-
-    /// The button that shows or hides the log.
-    pub fn log_button(&self) -> Button {
-        if self.preferences.show_log {
-            Button::command("Hide the log", Command::SetShowLog(false))
-        } else {
-            Button::command("Show the log", Command::SetShowLog(true))
         }
     }
 
@@ -1202,7 +1193,6 @@ impl AppState {
         };
         let mut buttons = vec![
             Button::copy_log(),
-            self.log_button(),
             Button::command("Check again", Command::Assistant(AssistantCommand::Again)),
         ];
         if !untouched && self.preferences.mode == UiMode::Advanced {

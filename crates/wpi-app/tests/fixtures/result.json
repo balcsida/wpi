@@ -768,5 +768,6 @@
         "text": "The phone was flashed and restarts now."
       }
     ]
-  }
+  },
+  "attention": null
 }

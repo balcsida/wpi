@@ -782,5 +782,6 @@
         "text": "Effective Secure Boot Status: true"
       }
     ]
-  }
+  },
+  "attention": null
 }

@@ -118,6 +118,7 @@ fn facts(spec_b: bool, repository: bool) -> UnlockFacts {
         ),
         boot_loader_unlocked: false,
         already_unlocked: false,
+        unlock_stopped: false,
         profile_ffu: repository.then(|| PathBuf::from(r"C:\Firmware\RM976_3058.50000.ffu")),
         profile_supported: repository.then_some(true),
         donor_ffu: None,
@@ -640,9 +641,10 @@ pub fn all() -> Vec<Scene> {
     scenes.push(scene("assistant-confirm-read", state));
     scenes.push(scene("assistant-working", assistant_working()));
     let mut state = assistant_working();
-    state.apply(Event::ManualReset(
-        "Hold the power button of the phone for ten seconds, until it vibrates.".to_owned(),
-    ));
+    // The words of a real run: what to do first, then why.
+    state.apply(Event::ManualReset(crate::model::env::restart_request(
+        "The phone is not responding.",
+    )));
     scenes.push(scene("assistant-working-reset", state));
     let mut state = assistant_working();
     state.apply(Event::Finished(Outcome::success("Bootloader unlocked!")));
@@ -676,9 +678,10 @@ pub fn all() -> Vec<Scene> {
         title: "Switching to Flash mode...".to_owned(),
     });
     state.apply(Event::Detail("Attempt 2 of 3".to_owned()));
-    state.apply(Event::ManualReset(
-        "Hold the power button of the phone for ten seconds, until it vibrates.".to_owned(),
-    ));
+    // The words of a real run: what to do first, then why.
+    state.apply(Event::ManualReset(crate::model::env::restart_request(
+        "The phone is not responding.",
+    )));
     scenes.push(scene("operation-reset", state));
     let mut state = flashing();
     state.apply(Event::Finished(Outcome::success(
