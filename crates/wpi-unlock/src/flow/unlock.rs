@@ -56,7 +56,11 @@ pub struct UnlockUefi<'a> {
 /// mass storage mode and finishes the new partition layout.
 ///
 /// The phone must be in flash mode. It ends in the boot manager or in flash
-/// mode, or restarting. When the phone does not reach mass storage mode
+/// mode, or restarting. Before the first write the flow checks what the
+/// later steps need: the rights to the disk of the phone, an FFU image of
+/// the phone in the repository for the switch to mass storage mode, and the
+/// fit of the unlocked EFIESP ([`Error::Preflight`]). When the phone does
+/// not reach mass storage mode
 /// after the first steps, they are rolled back and the unlock fails with
 /// "Failed to unlock the bootloader"; so it does when MainOS is encrypted,
 /// after the phone was put back as it was.
@@ -158,6 +162,37 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
     let chunk_backup = chunk.clone();
     let mut gpt = Gpt::parse(chunk)?;
 
+    // `ShouldApplyOldEFIESPMethod` with the defaults of the original: the
+    // older way for Spec B, the newer one for Spec A.
+    let old_method = spec_b;
+    let sbl3_engineering = gpt.partition("IS_UNLOCKED_SBL3").is_some();
+    let mut problems = Vec::new();
+    // What steps 3 and 4 need is checked before step 1 changes the boot
+    // configuration: a failure there leaves the phone half unlocked.
+    if spec_b || sbl3_engineering {
+        problems.extend(super::preflight::raw_access_problem(opener));
+    }
+    // Only a Spec B phone with a secure boot loader goes to mass storage
+    // mode through the custom flash, which borrows from the repository.
+    if spec_b && info.is_bootloader_secure {
+        let firmware = info.firmware.as_deref();
+        if let Some(problem) = run.with_store(|store| {
+            super::preflight::reference_ffu_problem(store, &platform, firmware)
+        })? {
+            problems.push(problem);
+        }
+    }
+    if old_method {
+        problems.extend(efiesp_fit_problem(
+            &gpt,
+            unlocked_efiesp.len(),
+            args.re_unlock,
+        )?);
+    }
+    if !problems.is_empty() {
+        return Err(Error::Preflight(problems));
+    }
+
     // Step 1: secure boot off, through an NV partition of its own.
     run.log("Enabling Test Signing");
     run.status(Activity::Initializing, "Enabling Test Signing", None);
@@ -195,10 +230,6 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
     to_flash_after_restart(run)?;
 
     // Step 2: the unlocked EFIESP.
-    let sbl3_engineering = gpt.partition("IS_UNLOCKED_SBL3").is_some();
-    // `ShouldApplyOldEFIESPMethod` with the defaults of the original: the
-    // older way for Spec B, the newer one for Spec A.
-    let old_method = spec_b;
     let original = OriginalEfiesp::from_gpt(&gpt)?;
     let mut owned = if old_method {
         Vec::new()
@@ -207,13 +238,8 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
     };
     let mut gpt_changed = false;
     if old_method {
-        gpt_changed = split_efiesp(&mut gpt, original, args.re_unlock)?;
-        let efiesp = gpt.partition("EFIESP").cloned().ok_or_else(|| {
-            Error::failed(
-                "EFIESP partition not found!",
-                Some("No EFIESP partition was found in the provided FFU's GPT."),
-            )
-        })?;
+        let efiesp;
+        (efiesp, gpt_changed) = split_for_old_method(&mut gpt, original, args.re_unlock)?;
         let size = efiesp.size_in_sectors().wrapping_mul(0x200);
         if unlocked_efiesp.len() as u64 > size {
             unlocked_efiesp.truncate(size as usize);
@@ -223,13 +249,7 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
             }
         }
         if unlocked_efiesp.len() as u64 != size {
-            return Err(Error::failed(
-                format!(
-                    "New EFIESP partition has wrong size. Size = 0x{:08X}. Expected size = 0x{size:08X}",
-                    unlocked_efiesp.len()
-                ),
-                None,
-            ));
+            return Err(wrong_efiesp_size(unlocked_efiesp.len(), size));
         }
         owned.push(PayloadPart::new(
             efiesp.first_sector() as u32,
@@ -352,6 +372,53 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
     run.expect_boot_manager_or_flash()?;
     run.log("Bootloader unlocked!");
     Ok("Bootloader unlocked!")
+}
+
+/// The split of EFIESP of the older way (see [`split_efiesp`]): the new
+/// EFIESP, and whether the table changed.
+fn split_for_old_method(
+    gpt: &mut Gpt,
+    original: OriginalEfiesp,
+    re_unlock: bool,
+) -> Result<(Partition, bool)> {
+    let changed = split_efiesp(gpt, original, re_unlock)?;
+    let efiesp = gpt.partition("EFIESP").cloned().ok_or_else(|| {
+        Error::failed(
+            "EFIESP partition not found!",
+            Some("No EFIESP partition was found in the provided FFU's GPT."),
+        )
+    })?;
+    Ok((efiesp, changed))
+}
+
+fn wrong_efiesp_size(len: usize, size: u64) -> Error {
+    Error::failed(
+        format!(
+            "New EFIESP partition has wrong size. Size = 0x{len:08X}. Expected size = 0x{size:08X}"
+        ),
+        None,
+    )
+}
+
+/// Step 2 of the older way on a copy of the partition table, before step 1:
+/// whether EFIESP can be split and the unlocked EFIESP of `len` bytes fits
+/// the new partition. A larger one is cut to it, a smaller one is the
+/// failure of step 2. Nothing of the real table changes.
+fn efiesp_fit_problem(gpt: &Gpt, len: usize, re_unlock: bool) -> Result<Option<super::Finding>> {
+    let remedy = "Use another FFU file of this phone as the profile FFU.";
+    let mut copy = gpt.clone();
+    nv_backup_layout(&mut copy, &mut fresh_guid)?;
+    let efiesp = OriginalEfiesp::from_gpt(&copy)
+        .map_err(Error::from)
+        .and_then(|original| split_for_old_method(&mut copy, original, re_unlock));
+    Ok(match efiesp {
+        Err(error) => Some(super::Finding::new(format!("{error}."), remedy)),
+        Ok((efiesp, _)) => {
+            let size = efiesp.size_in_sectors().wrapping_mul(0x200);
+            ((len as u64) < size)
+                .then(|| super::Finding::new(format!("{}.", wrong_efiesp_size(len, size)), remedy))
+        }
+    })
 }
 
 fn partition<'g>(gpt: &'g Gpt, name: &str) -> Result<&'g Partition> {
@@ -558,6 +625,38 @@ mod tests {
         assert_eq!(efiesp.attributes, 7);
         // A second time changes nothing.
         assert!(!split_efiesp(&mut gpt, original, false).unwrap());
+    }
+
+    #[test]
+    fn the_fit_of_efiesp_is_checked_on_a_copy_before_step_one() {
+        let mut gpt = table((0x800, 0x17FF));
+        gpt.partitions
+            .push(Partition::with_sectors("UEFI_BS_NV", 0x2000, 0x20FF));
+        gpt.rebuild().unwrap();
+        let before = gpt.buffer().to_vec();
+        // Half of 0x1000 sectors.
+        let half = 0x800 * 0x200;
+        assert_eq!(efiesp_fit_problem(&gpt, half, false).unwrap(), None);
+        // A larger image is cut to the partition.
+        assert_eq!(efiesp_fit_problem(&gpt, 2 * half, true).unwrap(), None);
+        let problem = efiesp_fit_problem(&gpt, half / 2, false).unwrap().unwrap();
+        assert!(
+            problem.problem.starts_with(
+                "New EFIESP partition has wrong size. Size = 0x00080000. Expected size = 0x00100000"
+            ),
+            "{problem}"
+        );
+        assert_eq!(gpt.buffer(), before, "the table itself is not changed");
+
+        // Without EFIESP step 2 cannot be done.
+        let mut gpt = table((0x800, 0x17FF));
+        gpt.partitions.clear();
+        gpt.partitions
+            .push(Partition::with_sectors("UEFI_BS_NV", 0x2000, 0x20FF));
+        gpt.rebuild().unwrap();
+        assert!(efiesp_fit_problem(&gpt, half, false).unwrap().is_some());
+        // Without the NV partition step 1 itself fails, before it writes.
+        assert!(efiesp_fit_problem(&table((0x800, 0x17FF)), half, false).is_err());
     }
 
     #[test]

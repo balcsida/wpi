@@ -118,11 +118,17 @@ pub trait ProfileStore {
     }
 
     /// The donor FFU image: the first image of the repository whose OS
-    /// version `supports` takes, whether its file is there or not, as the
-    /// original looks for it. The default knows none.
+    /// version `supports` takes. The default knows none.
     fn donor_ffu(&mut self, supports: &dyn Fn(&str) -> bool) -> Option<PathBuf> {
         let _ = supports;
         None
+    }
+
+    /// Every FFU image of the repository whose platform ID starts the one
+    /// of the phone, for the check whether one of them can bring the phone
+    /// back. The default is the one of [`ProfileStore::profile_ffu`].
+    fn ffus_for(&mut self, platform_id: &str) -> Vec<PathBuf> {
+        self.profile_ffu(platform_id).into_iter().collect()
     }
 }
 
@@ -336,6 +342,18 @@ impl ProfileStore for MemoryStore {
             .find(|ffu| ffu.os_version.as_deref().is_some_and(supports))
             .map(|ffu| ffu.path.clone())
     }
+
+    fn ffus_for(&mut self, platform_id: &str) -> Vec<PathBuf> {
+        self.ffus
+            .iter()
+            .filter(|ffu| {
+                platform_id
+                    .get(..ffu.platform_id.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(&ffu.platform_id))
+            })
+            .map(|ffu| ffu.path.clone())
+            .collect()
+    }
 }
 
 /// The settings file of the app (`wpi-repo`), as a [`ProfileStore`].
@@ -454,12 +472,24 @@ impl ProfileStore for ConfigStore {
             .map(PathBuf::from)
     }
 
+    /// Unlike the original, an entry whose file is gone is passed over: the
+    /// unlock would fail on it only after its first step.
     fn donor_ffu(&mut self, supports: &dyn Fn(&str) -> bool) -> Option<PathBuf> {
         self.config
             .donor_ffus(supports)
-            .first()
+            .into_iter()
+            .find(|entry| entry.exists())
             .and_then(|entry| entry.path.as_deref())
             .map(PathBuf::from)
+    }
+
+    fn ffus_for(&mut self, platform_id: &str) -> Vec<PathBuf> {
+        self.config
+            .profile_ffus(platform_id)
+            .into_iter()
+            .filter_map(|entry| entry.path.as_deref())
+            .map(PathBuf::from)
+            .collect()
     }
 
     /// Adds the package and saves the settings file at once, as the
@@ -549,6 +579,28 @@ mod tests {
             Some(PathBuf::from("b.ffu"))
         );
         assert_eq!(store.reference_ffu("Nokia.MSM8994", None), None);
+    }
+
+    #[test]
+    fn the_donor_of_the_repository_must_be_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let present = dir.path().join("present.ffu");
+        std::fs::write(&present, b"x").unwrap();
+        let entry = |path: &Path| wpi_repo::FfuEntry {
+            platform_id: Some("Nokia.MSM8x26".into()),
+            firmware_version: None,
+            os_version: Some("10.0.10586.107".into()),
+            path: Some(path.display().to_string()),
+        };
+        let config = Config {
+            ffu_repository: vec![entry(&dir.path().join("gone.ffu")), entry(&present)],
+            ..Config::default()
+        };
+        let mut store = ConfigStore::new(config, None);
+        assert_eq!(store.donor_ffu(&|_| true), Some(present.clone()));
+        assert_eq!(store.donor_ffu(&|_| false), None);
+        assert_eq!(store.ffus_for("Nokia.MSM8x26.P6018"), [present]);
+        assert!(store.ffus_for("Nokia.MSM8974").is_empty());
     }
 
     #[test]

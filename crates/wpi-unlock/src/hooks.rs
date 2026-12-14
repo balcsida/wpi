@@ -32,6 +32,12 @@ use crate::store::ProfileStore;
 /// dialog of the original; `None` is a user who cancelled it.
 pub type ChooseTestModePackage<'h> = dyn FnMut(&str, &str) -> Option<PathBuf> + 'h;
 
+/// Asks the user what to do when the disk of the phone in mass storage
+/// mode did not show up or could not be opened, with the error: `true` to
+/// look again (after the user fixed what the error names), `false` to give
+/// up. The phone stays in mass storage mode while the user decides.
+pub type RetryDisk<'h> = dyn FnMut(&Error) -> bool + 'h;
+
 /// What the hooks share: the host and the store, and what the custom flash
 /// keeps between runs.
 struct Shared<'h> {
@@ -40,6 +46,7 @@ struct Shared<'h> {
     limits: Limits,
     newer_method_failed_for: HashSet<String>,
     choose_package: Option<Box<ChooseTestModePackage<'h>>>,
+    retry_disk: Option<Box<RetryDisk<'h>>>,
 }
 
 /// The three steps of a mode switch that the caller supplies, built the way
@@ -96,6 +103,7 @@ impl<'h> SwitchHooks<'h> {
             limits: Limits::default(),
             newer_method_failed_for: HashSet::new(),
             choose_package: None,
+            retry_disk: None,
         }));
         let progress = {
             let shared = Rc::clone(&shared);
@@ -166,6 +174,37 @@ impl<'h> SwitchHooks<'h> {
             shared.choose_package = Some(Box::new(choose));
         }
         self
+    }
+
+    /// Sets who is asked whether to look for the disk of the phone again
+    /// when it did not show up or could not be opened in mass storage mode
+    /// (see [`RetryDisk`]). Without it the flow gives up at once, as the
+    /// original does.
+    pub fn with_disk_retry(self, ask: impl FnMut(&Error) -> bool + 'h) -> Self {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.retry_disk = Some(Box::new(ask));
+        }
+        self
+    }
+
+    /// Asks whether to look for the disk again; `None` when nobody is
+    /// asked.
+    pub(crate) fn retry_disk(&mut self, error: &Error) -> Option<bool> {
+        let mut shared = self.shared.try_borrow_mut().ok()?;
+        let ask = shared.retry_disk.as_mut()?;
+        Some(ask(error))
+    }
+
+    /// Runs `check` on the store.
+    pub(crate) fn with_store<R>(
+        &mut self,
+        check: impl FnOnce(&mut dyn ProfileStore) -> R,
+    ) -> Result<R, Error> {
+        let mut shared = self
+            .shared
+            .try_borrow_mut()
+            .map_err(|_| Error::InvalidArgument("the custom flash is already running".into()))?;
+        Ok(check(&mut *shared.store))
     }
 
     /// The options of a switch with all three steps and the progress

@@ -10,6 +10,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
 
 use wpi_gpt::Gpt;
 
@@ -98,6 +100,33 @@ pub trait DiskOpener {
     fn mounted_volumes(&self, _candidate: &Candidate) -> io::Result<Vec<String>> {
         Ok(Vec::new())
     }
+
+    /// The command that unmounts the volumes of the disk, when this opener
+    /// can run it ([`unmount_volumes`](Self::unmount_volumes)); also shown
+    /// to the user when it fails.
+    ///
+    /// The default can run none: mounted volumes are then refused with
+    /// [`Error::VolumesMounted`].
+    fn unmount_command(&self, _candidate: &Candidate) -> Option<String> {
+        None
+    }
+
+    /// Unmounts the volumes of the disk: what
+    /// [`unmount_command`](Self::unmount_command) names.
+    ///
+    /// [`PhoneDisk::open`] calls it only for the disk that was checked to
+    /// be the phone, and only after checking again that it still is.
+    fn unmount_volumes(&self, _candidate: &Candidate) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Checks whether this program may open raw disks at all, before
+    /// anything is changed on a phone that would need it later.
+    ///
+    /// The default allows it: disks in memory and image files need no rights.
+    fn check_raw_access(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Why a disk was not taken for the phone.
@@ -168,22 +197,53 @@ impl PhoneDisk {
     /// the phone may have been unplugged, and the system may have given its
     /// name to another disk.
     ///
-    /// For writing, the disk is also refused while the system has volumes of
-    /// it mounted ([`Error::VolumesMounted`]), as far as the opener can tell.
+    /// For writing, the volumes of the disk that the system has mounted are
+    /// unmounted first when the opener can do that (macOS mounts EFIESP and
+    /// the other FAT volumes of the phone by itself), and the disk is
+    /// refused while some stay mounted ([`Error::VolumesMounted`],
+    /// [`Error::UnmountFailed`]), as far as the opener can tell.
     pub fn open<O: DiskOpener>(&self, opener: &O, access: Access) -> Result<MassStorage<O::Disk>> {
         let path = self.path();
         if access == Access::ReadWrite {
-            let mounts = opener
-                .mounted_volumes(&self.candidate)
-                .map_err(|source| Error::file(path, source))?;
+            let mounted = |opener: &O| {
+                opener
+                    .mounted_volumes(&self.candidate)
+                    .map_err(|source| Error::file(path, source))
+            };
+            let mounts = mounted(opener)?;
             if !mounts.is_empty() {
-                return Err(Error::VolumesMounted {
+                let Some(command) = opener.unmount_command(&self.candidate) else {
+                    return Err(Error::VolumesMounted {
+                        path: path.to_owned(),
+                        mounts,
+                    });
+                };
+                // The name may belong to another disk by now; that one's
+                // volumes are not ours to unmount.
+                self.open_checked(opener, Access::Read)?;
+                let failed = |reason: String| Error::UnmountFailed {
                     path: path.to_owned(),
-                    mounts,
-                });
+                    command: command.clone(),
+                    reason,
+                };
+                opener
+                    .unmount_volumes(&self.candidate)
+                    .map_err(|error| failed(error.to_string()))?;
+                let left = mounted(opener)?;
+                if !left.is_empty() {
+                    return Err(failed(format!("still mounted: {}", left.join(", "))));
+                }
             }
         }
+        self.open_checked(opener, access)
+    }
 
+    fn open_checked<O: DiskOpener>(
+        &self,
+        opener: &O,
+        access: Access,
+    ) -> Result<MassStorage<O::Disk>> {
+        let path = self.path();
         let disk = opener
             .open(&self.candidate, access)
             .map_err(|source| open_error(path, source))?;
@@ -334,10 +394,96 @@ fn open_error(path: &Path, source: io::Error) -> Error {
             path: path.to_owned(),
             hint: access_hint(),
         }
+    } else if is_busy(&source) {
+        Error::Busy {
+            path: path.to_owned(),
+            hint: busy_hint(Platform::current(), path),
+        }
     } else {
         Error::file(path, source)
     }
 }
+
+/// Whether the system refused a disk because it holds it: `EBUSY` on
+/// Linux and macOS ("Resource busy"), which is what opening a disk with
+/// mounted volumes for writing gives there.
+fn is_busy(error: &io::Error) -> bool {
+    const EBUSY: i32 = 16;
+    error.kind() == io::ErrorKind::ResourceBusy
+        || (cfg!(unix) && error.raw_os_error() == Some(EBUSY))
+        || error
+            .to_string()
+            .to_ascii_lowercase()
+            .contains("resource busy")
+}
+
+/// What the user can do about a disk that the system holds, on `platform`.
+fn busy_hint(platform: Platform, path: &Path) -> String {
+    match platform {
+        Platform::MacOs => format!(
+            "unmount its volumes with `diskutil unmountDisk {}` and try again",
+            macos_block_device(path)
+        ),
+        Platform::Linux => format!(
+            "unmount its volumes (for example `sudo umount {}?*`) and try again",
+            path.display()
+        ),
+        Platform::Windows | Platform::Other => {
+            "close the programs that use the disk of the phone and try again".to_owned()
+        }
+    }
+}
+
+/// The name of the whole disk that macOS mounts and unmounts: `/dev/disk4`
+/// for the raw disk `/dev/rdisk4`.
+fn macos_block_device(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    format!("/dev/{}", name.strip_prefix('r').unwrap_or(name))
+}
+
+/// Whether some disk of `opener` can be opened for reading: whether this
+/// program has the rights to raw disks on a system that lists them all.
+fn some_disk_opens<O: DiskOpener>(opener: &O) -> Result<()> {
+    let mut first_failure = None;
+    for candidate in opener.candidates().map_err(Error::Enumeration)? {
+        match opener.open(&candidate, Access::Read) {
+            Ok(_) => return Ok(()),
+            // Windows has no list of its drives: most names do not exist.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                first_failure.get_or_insert_with(|| {
+                    if error.kind() == io::ErrorKind::PermissionDenied {
+                        format!("access to {} was denied", candidate.path.display())
+                    } else {
+                        format!("{}: {error}", candidate.path.display())
+                    }
+                });
+            }
+        }
+    }
+    Err(Error::NoRawDiskAccess {
+        reason: first_failure.unwrap_or_else(|| "no disk of this machine could be opened".into()),
+        hint: access_hint(),
+    })
+}
+
+/// The effective user ID from the text of `/proc/self/status`: the second
+/// number of its `Uid:` line.
+fn effective_uid(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))?
+        .split_ascii_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// The name of the udev rules that give the user the disk of the phone.
+pub const UDEV_RULES: &str = "60-wpinternals.rules";
 
 /// What the user can do on this operating system when a disk may not be opened.
 pub fn access_hint() -> &'static str {
@@ -392,12 +538,54 @@ impl Platform {
 /// | Windows | `\\.\PhysicalDrive0..63`    | nothing                               |
 /// | Linux   | `/sys/block/*` with a device | USB, removable, vendor, model, mounts |
 /// | macOS   | `/dev/rdisk0`, `/dev/rdisk1`, ... | nothing                         |
-#[derive(Debug, Clone)]
+///
+/// On macOS the volumes are learnt from the output of `mount`, and
+/// unmounted with `diskutil unmountDisk`, both through a [`ProgramRunner`].
+#[derive(Clone)]
 pub struct SystemDisks {
     platform: Platform,
     sys_block: PathBuf,
     dev: PathBuf,
     mounts: PathBuf,
+    process_status: PathBuf,
+    udev_rule_dirs: Vec<PathBuf>,
+    runner: ProgramRunner,
+}
+
+/// Runs a program with arguments and returns what it wrote to its standard
+/// output; an error when it cannot be started or ends with a failure.
+///
+/// Tests put a fake in place of the real one, so that no program of the
+/// machine is run.
+pub type ProgramRunner = Arc<dyn Fn(&str, &[&str]) -> io::Result<String> + Send + Sync>;
+
+/// The [`ProgramRunner`] that runs the real programs.
+pub fn run_program(program: &str, args: &[&str]) -> io::Result<String> {
+    let output = Command::new(program).args(args).output()?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let said = String::from_utf8_lossy(&output.stderr);
+        Err(io::Error::other(format!(
+            "{program} ended with {}: {}",
+            output.status,
+            said.trim()
+        )))
+    }
+}
+
+impl std::fmt::Debug for SystemDisks {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SystemDisks")
+            .field("platform", &self.platform)
+            .field("sys_block", &self.sys_block)
+            .field("dev", &self.dev)
+            .field("mounts", &self.mounts)
+            .field("process_status", &self.process_status)
+            .field("udev_rule_dirs", &self.udev_rule_dirs)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SystemDisks {
@@ -425,7 +613,61 @@ impl SystemDisks {
             sys_block: sys_block.into(),
             dev: dev.into(),
             mounts: mounts.into(),
+            process_status: "/proc/self/status".into(),
+            udev_rule_dirs: vec!["/etc/udev/rules.d".into(), "/usr/lib/udev/rules.d".into()],
+            runner: Arc::new(run_program),
         }
+    }
+
+    /// Reads the user of the program on Linux from `status` in place of
+    /// `/proc/self/status`.
+    pub fn with_process_status(mut self, status: impl Into<PathBuf>) -> Self {
+        self.process_status = status.into();
+        self
+    }
+
+    /// Looks for the udev rules of the program on Linux in `dirs` in place
+    /// of `/etc/udev/rules.d` and `/usr/lib/udev/rules.d`.
+    pub fn with_udev_rule_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.udev_rule_dirs = dirs;
+        self
+    }
+
+    /// Runs the programs of macOS (`mount`, `diskutil`) through `runner`.
+    pub fn with_program_runner(mut self, runner: ProgramRunner) -> Self {
+        self.runner = runner;
+        self
+    }
+
+    fn linux_raw_access(&self) -> Result<()> {
+        let status = fs::read_to_string(&self.process_status).unwrap_or_default();
+        if effective_uid(&status) == Some(0) {
+            return Ok(());
+        }
+        // A guess: the rules give the user the disk of a Lumia, if they are
+        // loaded and match this phone. Opening the disk later can still be
+        // refused, which then ends with the hint.
+        if self
+            .udev_rule_dirs
+            .iter()
+            .any(|dir| dir.join(UDEV_RULES).is_file())
+        {
+            return Ok(());
+        }
+        Err(Error::NoRawDiskAccess {
+            reason: format!(
+                "it does not run as root, and the udev rules {UDEV_RULES} are not installed"
+            ),
+            hint: access_hint(),
+        })
+    }
+
+    fn macos_mounts(&self, candidate: &Candidate) -> io::Result<Vec<String>> {
+        let output = (self.runner)("mount", &[])?;
+        Ok(macos_mounts_of_disk(
+            &output,
+            &macos_block_device(&candidate.path),
+        ))
     }
 
     fn linux_candidates(&self) -> io::Result<Vec<Candidate>> {
@@ -509,10 +751,11 @@ impl DiskOpener for SystemDisks {
     }
 
     fn mounted_volumes(&self, candidate: &Candidate) -> io::Result<Vec<String>> {
-        if self.platform != Platform::Linux {
-            // Windows refuses writes below a volume that it has mounted, and
-            // macOS refuses to open the disk for writing.
-            return Ok(Vec::new());
+        match self.platform {
+            Platform::Linux => {}
+            Platform::MacOs => return self.macos_mounts(candidate),
+            // Windows refuses writes below a volume that it has mounted.
+            Platform::Windows | Platform::Other => return Ok(Vec::new()),
         }
         let Some(disk) = candidate.path.to_str() else {
             return Ok(Vec::new());
@@ -524,6 +767,63 @@ impl DiskOpener for SystemDisks {
         };
         Ok(mounts_of_disk(&table, disk))
     }
+
+    fn unmount_command(&self, candidate: &Candidate) -> Option<String> {
+        (self.platform == Platform::MacOs).then(|| {
+            format!(
+                "diskutil unmountDisk {}",
+                macos_block_device(&candidate.path)
+            )
+        })
+    }
+
+    fn unmount_volumes(&self, candidate: &Candidate) -> io::Result<()> {
+        if self.platform != Platform::MacOs {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let device = macos_block_device(&candidate.path);
+        (self.runner)("diskutil", &["unmountDisk", &device]).map(|_| ())
+    }
+
+    fn check_raw_access(&self) -> Result<()> {
+        match self.platform {
+            Platform::Windows | Platform::MacOs => some_disk_opens(self),
+            Platform::Linux => self.linux_raw_access(),
+            Platform::Other => Ok(()),
+        }
+    }
+}
+
+/// The volumes in the output of the macOS `mount` that are on `disk` (such
+/// as `/dev/disk4`) or one of its slices (`/dev/disk4s1`), as `device on
+/// mount point`.
+///
+/// A line reads `/dev/disk4s1 on /Volumes/EFIESP (msdos, local, nodev)`.
+pub fn macos_mounts_of_disk(output: &str, disk: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in output.lines() {
+        let Some((device, rest)) = line.split_once(" on ") else {
+            continue;
+        };
+        // The mount point may hold spaces and brackets; the options are the
+        // last bracket.
+        let mount_point = match rest.rfind(" (") {
+            Some(at) => &rest[..at],
+            None => rest,
+        };
+        // `/dev/disk4s1` is a slice of `/dev/disk4`; `/dev/disk41` is
+        // another disk.
+        let is_of_disk = device.strip_prefix(disk).is_some_and(|tail| {
+            tail.is_empty()
+                || tail.strip_prefix('s').is_some_and(|digits| {
+                    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+                })
+        });
+        if is_of_disk {
+            found.push(format!("{device} on {mount_point}"));
+        }
+    }
+    found
 }
 
 /// Returns whether a path of the Linux device tree leads through a USB bus:
@@ -638,6 +938,9 @@ mod tests {
         disks: Vec<(Candidate, Fake)>,
         mounted: HashMap<PathBuf, Vec<String>>,
         opened: RefCell<Vec<(PathBuf, Access)>>,
+        /// Whether it can unmount volumes, and how often it did.
+        unmountable: bool,
+        unmounted: std::cell::Cell<usize>,
     }
 
     impl FakeOpener {
@@ -687,11 +990,24 @@ mod tests {
         }
 
         fn mounted_volumes(&self, candidate: &Candidate) -> io::Result<Vec<String>> {
+            if self.unmounted.get() > 0 {
+                return Ok(Vec::new());
+            }
             Ok(self
                 .mounted
                 .get(&candidate.path)
                 .cloned()
                 .unwrap_or_default())
+        }
+
+        fn unmount_command(&self, candidate: &Candidate) -> Option<String> {
+            self.unmountable
+                .then(|| format!("unmount {}", candidate.path.display()))
+        }
+
+        fn unmount_volumes(&self, _candidate: &Candidate) -> io::Result<()> {
+            self.unmounted.set(self.unmounted.get() + 1);
+            Ok(())
         }
     }
 
@@ -1362,14 +1678,260 @@ garbage
                 .unwrap()
                 .is_empty()
         );
-        // Other systems are not asked.
-        let disks = SystemDisks::with_roots(Platform::MacOs, "unused", "/dev", &mounts);
+        // Windows is not asked.
+        let disks = SystemDisks::with_roots(Platform::Windows, "unused", "/dev", &mounts);
         assert!(
             disks
                 .mounted_volumes(&named("/dev/sdc"))
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// A runner that answers from a table and notes every call; no program
+    /// of the machine runs.
+    fn fake_runner(
+        answers: Vec<(&'static str, io::Result<String>)>,
+    ) -> (ProgramRunner, Arc<std::sync::Mutex<Vec<String>>>) {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let answers = std::sync::Mutex::new(answers);
+        let noted = Arc::clone(&calls);
+        let runner: ProgramRunner = Arc::new(move |program: &str, args: &[&str]| {
+            let line = std::iter::once(program)
+                .chain(args.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ");
+            noted.lock().unwrap().push(line);
+            let mut answers = answers.lock().unwrap();
+            let at = answers
+                .iter()
+                .position(|(name, _)| *name == program)
+                .unwrap_or_else(|| panic!("unexpected program {program}"));
+            // The last answer for a program stays for the next calls.
+            if answers.iter().filter(|(name, _)| *name == program).count() > 1 {
+                answers.remove(at).1
+            } else {
+                match &answers[at].1 {
+                    Ok(text) => Ok(text.clone()),
+                    Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
+                }
+            }
+        });
+        (runner, calls)
+    }
+
+    const MAC_MOUNTS: &str = "\
+/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)
+devfs on /dev (devfs, local, nobrowse)
+/dev/disk4s1 on /Volumes/EFIESP (msdos, local, nodev, nosuid, noowners)
+/dev/disk4s25 on /Volumes/Main OS (x) (ntfs, local, read-only, noowners)
+/dev/disk41s1 on /Volumes/Other (msdos, local)
+map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
+";
+
+    #[test]
+    fn macos_mount_lines_are_read() {
+        assert_eq!(
+            macos_mounts_of_disk(MAC_MOUNTS, "/dev/disk4"),
+            [
+                "/dev/disk4s1 on /Volumes/EFIESP",
+                "/dev/disk4s25 on /Volumes/Main OS (x)"
+            ]
+        );
+        assert_eq!(
+            macos_mounts_of_disk(MAC_MOUNTS, "/dev/disk41"),
+            ["/dev/disk41s1 on /Volumes/Other"]
+        );
+        assert!(macos_mounts_of_disk(MAC_MOUNTS, "/dev/disk5").is_empty());
+        assert!(macos_mounts_of_disk("", "/dev/disk4").is_empty());
+        assert_eq!(
+            macos_mounts_of_disk("/dev/disk4 on /Volumes/Whole", "/dev/disk4"),
+            ["/dev/disk4 on /Volumes/Whole"]
+        );
+        assert_eq!(macos_block_device(Path::new("/dev/rdisk4")), "/dev/disk4");
+        assert_eq!(macos_block_device(Path::new("/tmp/x/rdisk7")), "/dev/disk7");
+    }
+
+    #[test]
+    fn macos_unmounts_the_phone_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("rdisk4");
+        fs::write(&raw, phone()).unwrap();
+        let (runner, calls) = fake_runner(vec![
+            ("mount", Ok(MAC_MOUNTS.to_owned())),
+            (
+                "diskutil",
+                Ok("Unmount of all volumes on disk4 was successful".to_owned()),
+            ),
+            ("mount", Ok("/dev/disk3s1s1 on / (apfs)\n".to_owned())),
+        ]);
+        let disks = SystemDisks::with_roots(Platform::MacOs, "unused", dir.path(), "unused")
+            .with_program_runner(runner);
+        let phone = find_phone_disks(&disks).unwrap().single().unwrap();
+        assert!(calls.lock().unwrap().is_empty(), "reading needs no unmount");
+
+        let opened = phone.open(&disks, Access::ReadWrite);
+        // Windows opens a device for writing without its cache, which a
+        // file on a disk with large sectors may refuse; the order of the
+        // programs is what this test is about.
+        if cfg!(not(windows)) {
+            assert!(opened.is_ok());
+        }
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["mount", "diskutil unmountDisk /dev/disk4", "mount"]
+        );
+    }
+
+    #[test]
+    fn a_failed_unmount_names_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("rdisk4"), phone()).unwrap();
+        let (runner, _) = fake_runner(vec![
+            ("mount", Ok(MAC_MOUNTS.to_owned())),
+            (
+                "diskutil",
+                Err(io::Error::other(
+                    "Unmount of disk4 failed: at least one volume could not be unmounted",
+                )),
+            ),
+        ]);
+        let disks = SystemDisks::with_roots(Platform::MacOs, "unused", dir.path(), "unused")
+            .with_program_runner(runner);
+        let phone = find_phone_disks(&disks).unwrap().single().unwrap();
+        let error = phone
+            .open(&disks, Access::ReadWrite)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(
+            matches!(&error, Error::UnmountFailed { command, .. } if command == "diskutil unmountDisk /dev/disk4")
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains("run `diskutil unmountDisk /dev/disk4` by hand"),
+            "{message}"
+        );
+        assert!(message.contains("could not be unmounted"), "{message}");
+
+        // Volumes that are still there after the command.
+        let (runner, _) = fake_runner(vec![
+            ("mount", Ok(MAC_MOUNTS.to_owned())),
+            ("diskutil", Ok(String::new())),
+        ]);
+        let disks = disks.with_program_runner(runner);
+        let error = phone
+            .open(&disks, Access::ReadWrite)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("still mounted: /dev/disk4s1 on /Volumes/EFIESP"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn another_disk_under_the_name_is_not_unmounted() {
+        let mut opener = FakeOpener::default();
+        opener.add(named("disk1"), Fake::Disk(phone()));
+        opener.mounted.insert(
+            PathBuf::from("disk1"),
+            vec!["disk1s1 on /Volumes/EFIESP".to_owned()],
+        );
+        opener.unmountable = true;
+        let phone = find_phone_disks(&opener).unwrap().single().unwrap();
+        opener.disks[0].1 = Fake::Disk(pc());
+        assert!(matches!(
+            phone.open(&opener, Access::ReadWrite),
+            Err(Error::DiskChanged(_))
+        ));
+        assert_eq!(opener.unmounted.get(), 0);
+
+        // The phone itself is unmounted, then opened for writing.
+        opener.disks[0].1 = Fake::Disk(super::tests::phone());
+        assert!(phone.open(&opener, Access::ReadWrite).is_ok());
+        assert_eq!(opener.unmounted.get(), 1);
+    }
+
+    #[test]
+    fn a_busy_disk_gets_a_hint() {
+        let busy = io::Error::from(io::ErrorKind::ResourceBusy);
+        assert!(is_busy(&busy));
+        assert!(is_busy(&io::Error::other("Resource busy")));
+        assert!(!is_busy(&io::Error::other("the device is not ready")));
+        assert!(matches!(
+            open_error(Path::new("/dev/rdisk4"), busy),
+            Error::Busy { .. }
+        ));
+        assert_eq!(
+            busy_hint(Platform::MacOs, Path::new("/dev/rdisk4")),
+            "unmount its volumes with `diskutil unmountDisk /dev/disk4` and try again"
+        );
+        assert_eq!(
+            busy_hint(Platform::Linux, Path::new("/dev/sdc")),
+            "unmount its volumes (for example `sudo umount /dev/sdc?*`) and try again"
+        );
+    }
+
+    #[test]
+    fn raw_access_needs_one_disk_that_opens() {
+        let mut opener = FakeOpener::default();
+        opener
+            .add(named("disk0"), Fake::Denied)
+            .add(named("disk1"), Fake::Denied);
+        let error = some_disk_opens(&opener).unwrap_err();
+        assert!(matches!(&error, Error::NoRawDiskAccess { .. }));
+        let message = error.to_string();
+        assert!(message.contains("access to disk0 was denied"), "{message}");
+        assert!(message.contains(access_hint()), "{message}");
+
+        // Disks that do not exist do not count; one that opens is enough.
+        let mut opener = FakeOpener::default();
+        opener
+            .add(named("disk0"), Fake::Denied)
+            .add(named("disk2"), Fake::Disk(pc()));
+        assert!(some_disk_opens(&opener).is_ok());
+        assert!(some_disk_opens(&FakeOpener::default()).is_err());
+
+        // macOS opens the raw disks of its folder; files stand in for them.
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("rdisk0"), pc()).unwrap();
+        let disks = SystemDisks::with_roots(Platform::MacOs, "unused", dir.path(), "unused");
+        assert!(disks.check_raw_access().is_ok());
+        let empty = tempfile::tempdir().unwrap();
+        let disks = SystemDisks::with_roots(Platform::MacOs, "unused", empty.path(), "unused");
+        assert!(disks.check_raw_access().is_err());
+        // A system whose disks are not listed is not judged.
+        let disks = SystemDisks::with_roots(Platform::Other, "unused", "unused", "unused");
+        assert!(disks.check_raw_access().is_ok());
+    }
+
+    #[test]
+    fn linux_raw_access_is_root_or_the_udev_rules() {
+        assert_eq!(effective_uid("Name:\tx\nUid:\t1000\t0\t0\t0\n"), Some(0));
+        assert_eq!(effective_uid("Uid:\t1000\t1000\t1000\t1000\n"), Some(1000));
+        assert_eq!(effective_uid("Name:\tx\n"), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let status = dir.path().join("status");
+        let rules = dir.path().join("rules.d");
+        fs::create_dir_all(&rules).unwrap();
+        let disks = |uid: &str| {
+            fs::write(
+                &status,
+                format!("Name:\twpi\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"),
+            )
+            .unwrap();
+            SystemDisks::with_roots(Platform::Linux, "unused", "unused", "unused")
+                .with_process_status(&status)
+                .with_udev_rule_dirs(vec![dir.path().join("missing"), rules.clone()])
+        };
+        assert!(disks("0").check_raw_access().is_ok());
+        let error = disks("1000").check_raw_access().unwrap_err();
+        assert!(error.to_string().contains(UDEV_RULES), "{error}");
+        fs::write(rules.join(UDEV_RULES), "# rules\n").unwrap();
+        assert!(disks("1000").check_raw_access().is_ok());
     }
 
     #[test]

@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use wpi_core::Mode;
 
+use crate::flow::Finding;
+
 /// What the operation waited for when it ran out of time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wait {
@@ -175,6 +177,14 @@ pub enum Error {
     /// The UEFI partition could not be read or patched.
     #[error(transparent)]
     UefiImage(#[from] wpi_uefi::Error),
+
+    /// The checks before the first write found problems; nothing was
+    /// written to the phone (see [`crate::preflight`]).
+    #[error(
+        "nothing was changed on the phone, because: {}",
+        .0.iter().map(ToString::to_string).collect::<Vec<_>>().join(" Also: ")
+    )]
+    Preflight(Vec<Finding>),
 }
 
 impl Error {

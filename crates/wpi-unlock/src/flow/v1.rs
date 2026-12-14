@@ -293,6 +293,12 @@ pub fn unlock_firmware_v1<B: Bus, O: DiskOpener>(
         sbl3: &sbl3,
         uefi: &uefi,
     };
+    // With SBL3 of the user the UEFI part of the unlock goes through mass
+    // storage mode, which needs the disk of the phone; known before the
+    // first write here.
+    if args.sbl3.is_some() {
+        run.require_disk_access(opener)?;
+    }
     let text = "Flashing unlocked bootloader (part 1)...";
     if unlocked {
         write_by_flash_app(&mut run, &images, text)?;

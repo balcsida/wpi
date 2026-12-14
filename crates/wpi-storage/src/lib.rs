@@ -38,8 +38,9 @@ mod stream;
 mod testing;
 
 pub use discovery::{
-    Candidate, DiskOpener, HEAD_SECTORS, PhoneDisk, Platform, Rejection, Survey, SystemDisks,
-    access_hint, check_disk, find_phone_disks,
+    Candidate, DiskOpener, HEAD_SECTORS, PhoneDisk, Platform, ProgramRunner, Rejection, Survey,
+    SystemDisks, UDEV_RULES, access_hint, check_disk, find_phone_disks, macos_mounts_of_disk,
+    run_program,
 };
 pub use disk::{Access, DeviceFile, FileDisk, SECTOR_SIZE, SectorDisk, StreamDisk};
 pub use error::{Error, Result};

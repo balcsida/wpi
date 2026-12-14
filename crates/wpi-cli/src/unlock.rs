@@ -9,16 +9,23 @@
 //! as the original does.
 
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use wpi_core::{Mode, Session, UsbBus};
 use wpi_imagepatch::VolumeAccess;
-use wpi_storage::SystemDisks;
-use wpi_unlock::{ConfigStore, Done, Generation, PhoneFacts, ProfileStore, SwitchHooks};
+use wpi_repo::{Locations, Repository};
+use wpi_storage::{DiskOpener, SystemDisks};
+use wpi_unlock::{
+    ConfigStore, Done, Finding, Generation, PhoneFacts, PreflightPlan, ProfileStore, SwitchHooks,
+};
 
 use crate::CliResult;
 use crate::flashparts::{Printer, open_store};
+
+/// What the unlock confirmation says about the point after which the phone
+/// is not simply as it was.
+const NO_EASY_RETURN: &str = "After the first step the boot configuration of the phone is changed. If a later step fails, the phone may not start Windows until it is relocked (`wpi relock-phone`) or its stock FFU image is flashed in flash mode (`wpi flash-ffu`)";
 
 /// The phone, and whether to ask before changing it.
 #[derive(clap::Args)]
@@ -169,6 +176,103 @@ fn report<L>(done: &Done<L>) {
     }
 }
 
+/// The hooks of the flows of this module: every flow that waits for the
+/// disk of the phone asks on the console whether to look again when it
+/// does not get it.
+fn hooks<'h>(printer: &'h mut Printer, store: &'h mut ConfigStore) -> SwitchHooks<'h> {
+    SwitchHooks::new(printer, store).with_disk_retry(ask_disk_retry)
+}
+
+/// Asks whether to look for the disk of the phone again. Without an answer
+/// (no console, end of input) the flow gives up.
+fn ask_disk_retry(error: &wpi_unlock::Error) -> bool {
+    eprintln!();
+    eprintln!("The disk of the phone could not be opened: {error}");
+    eprintln!(
+        "The phone waits in mass storage mode. Fix what is named above, then look again; giving up ends the command with the phone in mass storage mode."
+    );
+    loop {
+        eprint!("[r]etry or [g]ive up? ");
+        // Nothing can be done about a console that does not take output.
+        let _ = std::io::stderr().flush();
+        let mut line = String::new();
+        match std::io::stdin().lock().read_line(&mut line) {
+            Ok(0) | Err(_) => return false,
+            Ok(_) => {}
+        }
+        if let Some(answer) = retry_answer(&line) {
+            return answer;
+        }
+    }
+}
+
+/// What an answer to [`ask_disk_retry`] means; `None` asks again.
+fn retry_answer(line: &str) -> Option<bool> {
+    match line.trim().to_ascii_lowercase().as_str() {
+        "r" | "retry" | "y" | "yes" => Some(true),
+        "g" | "give up" | "n" | "no" | "q" => Some(false),
+        _ => None,
+    }
+}
+
+/// Adds the FFU images that the user gave to the repository before a flow
+/// starts, as the unlock page of the original does (`StorePaths`), with
+/// what `wpi add-ffu` does; the store then finds them, also for the switch
+/// to mass storage mode. Returns the lines to show. A file that cannot be
+/// added is reported and left out; the checks before the flow tell whether
+/// it is needed.
+fn add_to_repository(store: &mut ConfigStore, config_file: &Path, ffus: &[&Path]) -> Vec<String> {
+    let mut lines = Vec::new();
+    if ffus.is_empty() {
+        return lines;
+    }
+    let mut repository = match Repository::open(config_file) {
+        Ok(repository) => repository,
+        Err(error) => {
+            lines.push(format!(
+                "The repository cannot be read ({error}); the FFU files are not added to it"
+            ));
+            return lines;
+        }
+    };
+    for ffu in ffus {
+        let Some(text) = ffu.to_str() else {
+            lines.push(format!(
+                "{} is not added to the repository: its path is not text",
+                ffu.display()
+            ));
+            continue;
+        };
+        match repository.add_ffu(text) {
+            Ok(change) => lines.extend(change.messages()),
+            Err(error) => lines.push(format!(
+                "{} was not added to the repository: {error}",
+                ffu.display()
+            )),
+        }
+    }
+    store.config = repository.config().clone();
+    lines
+}
+
+/// Runs the checks before the first write. Every problem is printed; with
+/// any, nothing is started. Returns the warnings for the confirmation.
+fn check_before_start<O: DiskOpener>(
+    store: &mut ConfigStore,
+    opener: &O,
+    plan: &PreflightPlan<'_>,
+) -> Result<Vec<Finding>, Box<dyn std::error::Error>> {
+    let found = wpi_unlock::preflight(store, opener, plan);
+    for problem in &found.problems {
+        eprintln!("Problem: {problem}");
+    }
+    if found.is_clear() {
+        Ok(found.warnings)
+    } else {
+        Err("nothing was changed on the phone; fix the problems above and start again".into())
+    }
+}
+
 /// Runs a command.
 pub(crate) fn run(command: UnlockCommand) -> CliResult {
     let mut printer = Printer::new();
@@ -203,7 +307,7 @@ fn run_with(command: UnlockCommand, printer: &mut Printer, store: &mut ConfigSto
                 ],
             )?;
             let (mut session, phone) = connect(&target)?;
-            let mut hooks = SwitchHooks::new(printer, store);
+            let mut hooks = hooks(printer, store);
             let done = wpi_unlock::fix_boot(
                 &mut hooks,
                 &mut session,
@@ -225,7 +329,7 @@ fn run_with(command: UnlockCommand, printer: &mut Printer, store: &mut ConfigSto
                 ],
             )?;
             let (mut session, phone) = connect(&target)?;
-            let mut hooks = SwitchHooks::new(printer, store);
+            let mut hooks = hooks(printer, store);
             let done = wpi_unlock::enable_root_access(
                 &mut hooks,
                 &mut session,
@@ -246,7 +350,7 @@ fn run_with(command: UnlockCommand, printer: &mut Printer, store: &mut ConfigSto
                 ],
             )?;
             let (mut session, phone) = connect(&target)?;
-            let mut hooks = SwitchHooks::new(printer, store);
+            let mut hooks = hooks(printer, store);
             let done = wpi_unlock::disable_root_access(
                 &mut hooks,
                 &mut session,
@@ -353,9 +457,9 @@ fn unlock_bootloader(
     let platform_id = facts.platform_id.clone().unwrap_or_default();
     let spec_b = facts.generation == Generation::SpecB;
     let (given_profile, given_donor) = sort_ffus(ffus, &platform_id, spec_b);
-    let profile = profile_ffu(given_profile, store, &platform_id)?;
+    let profile = profile_ffu(given_profile.clone(), store, &platform_id)?;
     println!("Profile FFU: {}", profile.display());
-    let donor = match given_donor {
+    let donor = match given_donor.clone() {
         Some(path) => path,
         None if wpi_unlock::ffu_supported_for_unlock(&profile, spec_b)? => profile.clone(),
         None => wpi_unlock::find_donor_ffu(store, spec_b)?,
@@ -363,6 +467,29 @@ fn unlock_bootloader(
     if donor != profile {
         println!("Donor FFU: {}", donor.display());
     }
+
+    let given: Vec<&Path> = [given_profile.as_deref(), given_donor.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    for line in add_to_repository(store, &Locations::find()?.config_file, &given) {
+        println!("{line}");
+    }
+    let disks = SystemDisks::new();
+    let warnings = check_before_start(
+        store,
+        &disks,
+        &PreflightPlan {
+            platform_id: Some(&platform_id),
+            mass_storage: spec_b,
+            reference_ffu: spec_b && !facts.boot_loader_unlocked,
+            profile_ffu: Some(&profile),
+            donor_ffu: Some(&donor),
+            given_ffus: given.clone(),
+            recovery_warning: true,
+            ..PreflightPlan::default()
+        },
+    )?;
 
     let mut lines = vec![
         "Secure Boot is turned off through a new NV partition (UEFI_BS_NV); the old one is kept as BACKUP_BS_NV".to_owned(),
@@ -377,6 +504,8 @@ fn unlock_bootloader(
         lines.push("You will be asked to restart the phone by hand once".to_owned());
     }
     lines.push("The phone restarts several times; keep it connected until this ends".to_owned());
+    lines.push(NO_EASY_RETURN.to_owned());
+    lines.extend(warnings.iter().map(|warning| format!("WARNING: {warning}")));
     confirm(target, &lines)?;
 
     let args = wpi_unlock::UnlockUefi {
@@ -386,11 +515,15 @@ fn unlock_bootloader(
         re_unlock: facts.already_unlocked,
         volumes: volumes.access(),
     };
-    let mut hooks = SwitchHooks::new(printer, store);
-    let done =
-        wpi_unlock::unlock_uefi(&mut hooks, &mut session, phone, &SystemDisks::new(), &args)?;
+    let mut hooks = hooks(printer, store);
+    let done = wpi_unlock::unlock_uefi(&mut hooks, &mut session, phone, &disks, &args)?;
     drop(hooks);
     report(&done);
+    // `unlockbootloader` of the original runs `LumiaUnlockUEFI`, which
+    // does not boot the phone either.
+    println!(
+        "The phone is left in flash mode or in the boot manager, as the command line of the original leaves it. Start Windows with `wpi switch-mode normal`."
+    );
     Ok(())
 }
 
@@ -408,8 +541,25 @@ fn relock_phone(
         .iter()
         .find(|ffu| wpi_unlock::ffu_fits_phone(ffu, &platform_id).unwrap_or(false))
         .cloned();
-    let profile = profile_ffu(given, store, &platform_id)?;
+    let profile = profile_ffu(given.clone(), store, &platform_id)?;
     println!("Profile FFU: {}", profile.display());
+    let given: Vec<&Path> = given.as_deref().into_iter().collect();
+    for line in add_to_repository(store, &Locations::find()?.config_file, &given) {
+        println!("{line}");
+    }
+    let spec_b = facts.generation == Generation::SpecB;
+    let disks = SystemDisks::new();
+    check_before_start(
+        store,
+        &disks,
+        &PreflightPlan {
+            platform_id: Some(&platform_id),
+            mass_storage: spec_b,
+            profile_ffu: Some(&profile),
+            given_ffus: given.clone(),
+            ..PreflightPlan::default()
+        },
+    )?;
     confirm(
         target,
         &[
@@ -426,9 +576,8 @@ fn relock_phone(
         do_reset_first: true,
         volumes: volumes.access(),
     };
-    let mut hooks = SwitchHooks::new(printer, store);
-    let done =
-        wpi_unlock::relock_uefi(&mut hooks, &mut session, phone, &SystemDisks::new(), &args)?;
+    let mut hooks = hooks(printer, store);
+    let done = wpi_unlock::relock_uefi(&mut hooks, &mut session, phone, &disks, &args)?;
     drop(hooks);
     report(&done);
     Ok(())
@@ -478,6 +627,56 @@ mod tests {
             parse(&["disable-root-access-on-phone", "--socket", "1-2"]),
             UnlockCommand::DisableRootAccessOnPhone { target, .. } if target.socket.as_deref() == Some("1-2")
         ));
+    }
+
+    #[test]
+    fn the_answers_to_the_second_look_are_read() {
+        assert_eq!(retry_answer("r\n"), Some(true));
+        assert_eq!(retry_answer(" Retry "), Some(true));
+        assert_eq!(retry_answer("g\r\n"), Some(false));
+        assert_eq!(retry_answer("give up"), Some(false));
+        assert_eq!(retry_answer(""), None);
+        assert_eq!(retry_answer("maybe"), None);
+    }
+
+    #[test]
+    fn given_files_go_to_the_repository_of_the_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_file = dir.path().join("WPInternals.config");
+        let junk = dir.path().join("junk.ffu");
+        std::fs::write(&junk, b"not an image").unwrap();
+        let mut store = ConfigStore::new(wpi_repo::Config::default(), Some(&config_file));
+
+        // Nothing given: the settings file is not even read.
+        assert!(add_to_repository(&mut store, &config_file, &[]).is_empty());
+        // A file that is no FFU image is reported and left out.
+        let lines = add_to_repository(&mut store, &config_file, &[&junk]);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("was not added to the repository"),
+            "{lines:?}"
+        );
+        assert!(store.config.ffu_repository.is_empty());
+        assert!(!config_file.exists());
+
+        // What is in the settings file already stays in the store.
+        let present = dir.path().join("present.ffu");
+        std::fs::write(&present, b"x").unwrap();
+        let mut config = wpi_repo::Config::default();
+        config.add_ffu(
+            present.to_str().unwrap(),
+            Some("Nokia.MSM8x26"),
+            None,
+            Some("8.10.14234.375"),
+        );
+        config.save(&config_file).unwrap();
+        let lines = add_to_repository(&mut store, &config_file, &[&junk]);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(store.config.ffu_repository.len(), 1);
+        assert_eq!(
+            store.profile_ffu("Nokia.MSM8x26.P6018"),
+            Some(present.clone())
+        );
     }
 
     #[test]

@@ -16,9 +16,14 @@
 
 mod mass;
 mod plan;
+mod preflight;
 mod relock;
 mod unlock;
 mod v1;
+
+pub use preflight::{
+    Finding, Preflight, PreflightPlan, is_complete_ffu_of, preflight, recovery_warning,
+};
 
 pub use mass::{
     disable_root_access, enable_root_access, enable_root_access_command, fix_boot,
@@ -197,17 +202,62 @@ impl<'r, 'h, 's, B: Bus> Run<'r, 'h, 's, B> {
     /// The disk of the phone in mass storage mode, opened for writing when
     /// the volumes are reached through its partitions, and for reading only
     /// when they are mounted.
+    ///
+    /// When the disk does not show up or cannot be opened, the user is
+    /// asked whether to look again ([`SwitchHooks::with_disk_retry`]); the
+    /// phone waits in mass storage mode meanwhile. Each look waits up to
+    /// [`DISK_TIMEOUT`] for the disk.
     pub(crate) fn open_disk<O: DiskOpener>(
         &mut self,
         opener: &O,
         volumes: &VolumeAccess,
     ) -> Result<MassStorage<O::Disk>> {
-        let disk = wpi_core::wait_for_phone_disk(self.t.bus_mut(), opener, DISK_TIMEOUT)?;
         let access = match volumes {
             VolumeAccess::Partitions => Access::ReadWrite,
             VolumeAccess::Mounted(_) => Access::Read,
         };
-        Ok(disk.open(opener, access)?)
+        loop {
+            let error = match wpi_core::wait_for_phone_disk(self.t.bus_mut(), opener, DISK_TIMEOUT)
+            {
+                Ok(disk) => match disk.open(opener, access) {
+                    Ok(storage) => return Ok(storage),
+                    Err(error) => Error::from(error),
+                },
+                Err(error) => Error::from(error),
+            };
+            match self.hooks.retry_disk(&error) {
+                Some(true) => {
+                    self.log(&format!(
+                        "The disk of the phone could not be opened: {error}"
+                    ));
+                    self.log("Looking for the disk of the phone again");
+                }
+                Some(false) => {
+                    self.log(&format!(
+                        "The disk of the phone could not be opened: {error}"
+                    ));
+                    return Err(error);
+                }
+                None => return Err(error),
+            }
+        }
+    }
+
+    /// Refuses to go on when this program may not open the disk of the
+    /// phone, before anything is written that would need it.
+    pub(crate) fn require_disk_access<O: DiskOpener>(&mut self, opener: &O) -> Result<()> {
+        match preflight::raw_access_problem(opener) {
+            Some(problem) => Err(Error::Preflight(vec![problem])),
+            None => Ok(()),
+        }
+    }
+
+    /// Runs `check` on the store of the hooks.
+    pub(crate) fn with_store<R>(
+        &mut self,
+        check: impl FnOnce(&mut dyn crate::store::ProfileStore) -> R,
+    ) -> Result<R> {
+        self.hooks.with_store(check)
     }
 
     /// `LeaveMassStorageMode`: restarts the phone through its diagnostic

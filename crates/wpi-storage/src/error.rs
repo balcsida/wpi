@@ -169,6 +169,41 @@ pub enum Error {
         mounts: Vec<String>,
     },
 
+    /// The volumes of the disk could not be unmounted before writing. Nothing
+    /// was written.
+    #[error(
+        "the volumes of \"{}\" could not be unmounted ({reason}); run `{command}` by hand and try again",
+        path.display()
+    )]
+    UnmountFailed {
+        /// The disk.
+        path: PathBuf,
+        /// The command that unmounts them, for the user to run.
+        command: String,
+        /// What went wrong.
+        reason: String,
+    },
+
+    /// The operating system holds the disk (`EBUSY`): most often its volumes
+    /// are mounted.
+    #[error("\"{}\" is in use by the operating system; {hint}", path.display())]
+    Busy {
+        /// The device.
+        path: PathBuf,
+        /// What the user can do about it on this operating system.
+        hint: String,
+    },
+
+    /// This program may not open the raw disks of the machine, so it could
+    /// not reach the phone in mass storage mode.
+    #[error("this program cannot open raw disks ({reason}); {hint}")]
+    NoRawDiskAccess {
+        /// What was found.
+        reason: String,
+        /// What the user can do about it on this operating system.
+        hint: &'static str,
+    },
+
     /// Reading from or writing to an NTFS volume failed.
     #[error("cannot {operation} the volume at offset {position:#x}: {source}")]
     VolumeIo {
@@ -313,7 +348,10 @@ impl From<Error> for io::Error {
             | Error::File { source, .. }
             | Error::VolumeIo { source, .. } => source.kind(),
             Error::EndOfDisk { .. } => io::ErrorKind::UnexpectedEof,
-            Error::ReadOnly | Error::AccessDenied { .. } => io::ErrorKind::PermissionDenied,
+            Error::ReadOnly | Error::AccessDenied { .. } | Error::NoRawDiskAccess { .. } => {
+                io::ErrorKind::PermissionDenied
+            }
+            Error::Busy { .. } => io::ErrorKind::ResourceBusy,
             Error::OutOfRange { .. } | Error::NotWholeSectors { .. } => io::ErrorKind::InvalidInput,
             _ => io::ErrorKind::Other,
         };

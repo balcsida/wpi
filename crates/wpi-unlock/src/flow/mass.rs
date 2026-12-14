@@ -3,7 +3,10 @@
 //! commands `fixbootafterunlockingbootloader` and `enablerootaccess` of
 //! `CommandLine.cs` with `LumiaV2SwitchToMassStorageMode`.
 //!
-//! Each leaves the phone in mass storage mode, as the original does.
+//! Each leaves the phone in mass storage mode, as the original does, and
+//! each refuses to start when this program may not open the disk of the
+//! phone ([`wpi_storage::DiskOpener::check_raw_access`]): the switch to
+//! mass storage mode writes to the phone already.
 
 use wpi_core::{Bus, Mode, Phone, Session};
 use wpi_imagepatch::VolumeAccess;
@@ -60,6 +63,7 @@ pub fn fix_boot<B: Bus, O: DiskOpener>(
 ) -> Result<Done<B::Link>> {
     let mut run = Run::new(hooks, session, phone);
     run.log("Command: Fix boot after unlocking bootloader");
+    run.require_disk_access(opener)?;
     to_mass_storage(&mut run)?;
     run.status(Activity::Patching, "Applying patches...", None);
     {
@@ -83,6 +87,7 @@ pub fn enable_root_access_command<B: Bus, O: DiskOpener>(
 ) -> Result<Done<B::Link>> {
     let mut run = Run::new(hooks, session, phone);
     run.log("Command: Enable root access on the phone");
+    run.require_disk_access(opener)?;
     to_mass_storage(&mut run)?;
     {
         let mut storage = run.open_disk(opener, volumes)?;
@@ -128,6 +133,7 @@ pub fn enable_root_access<B: Bus, O: DiskOpener>(
     volumes: &VolumeAccess,
 ) -> Result<Done<B::Link>> {
     let mut run = Run::new(hooks, session, phone);
+    run.require_disk_access(opener)?;
     run.switch_to(Mode::MassStorage)?;
     {
         let mut storage = run.open_disk(opener, volumes)?;
@@ -148,6 +154,7 @@ pub fn disable_root_access<B: Bus, O: DiskOpener>(
     volumes: &VolumeAccess,
 ) -> Result<Done<B::Link>> {
     let mut run = Run::new(hooks, session, phone);
+    run.require_disk_access(opener)?;
     run.switch_to(Mode::MassStorage)?;
     {
         let mut storage = run.open_disk(opener, volumes)?;

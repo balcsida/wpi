@@ -1177,7 +1177,7 @@ fn the_fake_boot_manager_goes_on_to_windows() {
 }
 
 #[test]
-fn an_unlock_that_does_not_reach_mass_storage_mode_is_rolled_back() {
+fn an_unlock_that_could_not_reach_mass_storage_mode_does_not_start() {
     let Some(rig) = spec_b_rig() else {
         return;
     };
@@ -1210,22 +1210,22 @@ fn an_unlock_that_does_not_reach_mass_storage_mode_is_rolled_back() {
             .err()
             .unwrap()
     };
-    assert_eq!(
-        error.to_string(),
-        "Failed to unlock the bootloader It is not possible to unlock the bootloader straight after flashing. NOTE: Fully reboot the phone and then properly shutdown the phone, before you can try to unlock again!"
-    );
-    let rolling_back = host
-        .statuses
-        .iter()
-        .find(|(_, message, _)| message.as_deref() == Some("Problem detected, rolling back..."))
-        .unwrap();
+    // The original finds out after its first step and rolls back ("It is
+    // not possible to unlock the bootloader straight after flashing"); the
+    // port checks before that step and changes nothing.
+    let said = error.to_string();
     assert!(
-        rolling_back
-            .2
-            .as_deref()
-            .unwrap()
-            .starts_with("Error: no valid profile FFU found in repository"),
-        "{rolling_back:?}"
+        said.starts_with("nothing was changed on the phone")
+            && said.contains("The repository has no FFU file for this phone"),
+        "{said}"
+    );
+    assert!(
+        !host
+            .statuses
+            .iter()
+            .any(|(_, message, _)| message.as_deref() == Some("Problem detected, rolling back...")),
+        "{:?}",
+        host.statuses
     );
     // The partition table is the one from before, and the disk was never
     // opened.
@@ -1338,4 +1338,83 @@ fn an_unlock_ends_when_the_phone_does_not_come_back() {
     assert_eq!(took, Duration::from_secs(640));
     assert!(phone.sent("NOKXFS").is_empty());
     assert_eq!(names(&gpt_of(&disk)), names(&original_gpt));
+}
+
+/// The disks of [`PhoneDisks`], on a computer where this program may not
+/// open raw disks.
+struct NoRights<'a>(&'a PhoneDisks);
+
+impl DiskOpener for NoRights<'_> {
+    type Disk = StreamDisk<DiskCursor>;
+
+    fn candidates(&self) -> io::Result<Vec<Candidate>> {
+        self.0.candidates()
+    }
+
+    fn open(&self, candidate: &Candidate, access: Access) -> io::Result<Self::Disk> {
+        self.0.open(candidate, access)
+    }
+
+    fn check_raw_access(&self) -> wpi_storage::Result<()> {
+        Err(wpi_storage::Error::NoRawDiskAccess {
+            reason: "access to the disks was denied".into(),
+            hint: "run the program as administrator",
+        })
+    }
+}
+
+#[test]
+fn a_spec_b_unlock_that_could_not_finish_does_not_start() {
+    let Some(rig) = spec_b_rig() else {
+        return;
+    };
+    let SpecBRig {
+        recorded,
+        original_gpt,
+        disk,
+        phone,
+        disks,
+        bus,
+        mut session,
+        found,
+        ..
+    } = rig;
+    // No rights to the disk, and a repository without the FFU image that
+    // the switch to mass storage mode borrows from.
+    let mut store = MemoryStore::default();
+    let mut host = Recorder::default();
+    let args = UnlockUefi {
+        profile_ffu: &recorded.ffu,
+        programmer: None,
+        donor_ffu: None,
+        re_unlock: false,
+        volumes: VolumeAccess::Partitions,
+    };
+    let error = {
+        let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus.clone());
+        wpi_unlock::unlock_uefi(
+            &mut hooks,
+            &mut session,
+            found.unwrap(),
+            &NoRights(&disks),
+            &args,
+        )
+        .err()
+        .unwrap()
+    };
+    match &error {
+        Error::Preflight(problems) => {
+            assert_eq!(problems.len(), 2, "{problems:#?}");
+            assert!(
+                problems[0]
+                    .problem
+                    .contains("access to the disks was denied")
+            );
+            assert!(problems[1].problem.contains("no FFU file for this phone"));
+        }
+        other => panic!("unexpected error {other:?}"),
+    }
+    assert!(phone.sent("NOKXFS").is_empty());
+    assert_eq!(names(&gpt_of(&disk)), names(&original_gpt));
+    assert!(disks.opened.lock().unwrap().is_empty());
 }

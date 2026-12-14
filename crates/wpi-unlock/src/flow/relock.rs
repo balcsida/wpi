@@ -105,6 +105,12 @@ pub(crate) fn relock<B: Bus, O: DiskOpener>(
     let chunk = run.flasher(false, |flasher, t| flasher.gpt_chunk(t, GPT_CHUNK_SIZE))?;
     let gpt = Gpt::parse(chunk.clone())?;
     let sbl3_unlocked = gpt.partition("IS_UNLOCKED_SBL3").is_some();
+    // The patched files are put back in mass storage mode. Without the
+    // rights to the disk that part would be skipped after the switch had
+    // written to the phone, and the phone relocked with patched files.
+    if !skip_mass_storage && (spec_b || sbl3_unlocked) {
+        run.require_disk_access(opener)?;
+    }
 
     if !spec_b {
         run.switch_to(Mode::Flash)?;
