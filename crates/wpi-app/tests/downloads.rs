@@ -9,16 +9,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use wpi_core::sim::{EndlessWait, SimBus};
-use wpi_core::{Bus, Mode};
-use wpi_gui::demo::firmware::{self, MemoryHost};
-use wpi_gui::demo::{self, DemoBus, DemoConfig, DemoLumia, DemoMode};
-use wpi_gui::model::download::{NOTHING_SELECTED, SEARCHING, real_clients_made};
-use wpi_gui::model::{
+use wpi_app::demo::firmware::{self, MemoryHost};
+use wpi_app::demo::{self, DemoBus, DemoConfig, DemoLumia, DemoMode};
+use wpi_app::model::download::{NOTHING_SELECTED, SEARCHING, real_clients_made};
+use wpi_app::model::{
     AppState, Command, Context, Disks, DownloadState, Downloads, Environment, Event,
     LumiadbCommand, LumiadbEvent, Operation, Outcome, PageCommand, Request, Screen, Settings,
     Severity, Worker,
 };
+use wpi_core::sim::{EndlessWait, SimBus};
+use wpi_core::{Bus, Mode};
 use wpi_lumiadb::catalog::{self, Hosts};
 use wpi_lumiadb::http::HttpClient;
 use wpi_lumiadb::search::{self, FoundKind};

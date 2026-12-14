@@ -13,8 +13,12 @@
 //!
 //! [`firmware`] is what the demo downloads in place of LumiaDB: the demo
 //! makes no network requests.
+//!
+//! [`scenes`] are states of the program on this phone, by name, for tests
+//! and pictures.
 
 pub mod firmware;
+pub mod scenes;
 
 use std::collections::VecDeque;
 use std::thread;

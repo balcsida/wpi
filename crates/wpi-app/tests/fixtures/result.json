@@ -1,0 +1,772 @@
+{
+  "title": "Windows Phone Internals",
+  "phone_line": {
+    "text": "Lumia 630 in Flash mode",
+    "detail": "0421:066E boot manager or flash mode \"Lumia 630\"",
+    "busy": false
+  },
+  "badges": [
+    {
+      "id": "demo",
+      "text": "DEMO: simulated phone",
+      "tone": "warning"
+    }
+  ],
+  "mode": {
+    "id": "mode",
+    "label": null,
+    "options": [
+      {
+        "id": "simple",
+        "label": "Simple",
+        "hint": "A few tasks in plain words, with assistants that lead you through them."
+      },
+      {
+        "id": "advanced",
+        "label": "Advanced",
+        "hint": "Every page of the original program, and the log."
+      }
+    ],
+    "selected": 1,
+    "enabled": true,
+    "action": {
+      "kind": "input",
+      "input": "mode"
+    }
+  },
+  "navigation": [
+    {
+      "id": "general",
+      "title": "General",
+      "items": [
+        {
+          "id": "home",
+          "title": "Home",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "home"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "phone",
+      "title": "Phone",
+      "items": [
+        {
+          "id": "info",
+          "title": "Info",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "info"
+            }
+          }
+        },
+        {
+          "id": "manual_mode",
+          "title": "Manual mode",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "manual_mode"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "unlock",
+      "title": "Unlock",
+      "items": [
+        {
+          "id": "unlock_bootloader",
+          "title": "Unlock bootloader",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "unlock_bootloader"
+            }
+          }
+        },
+        {
+          "id": "restore_bootloader",
+          "title": "Restore bootloader",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "restore_bootloader"
+            }
+          }
+        },
+        {
+          "id": "enable_root_access",
+          "title": "Enable root access",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "enable_root_access"
+            }
+          }
+        },
+        {
+          "id": "disable_root_access",
+          "title": "Disable root access",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "disable_root_access"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "platform",
+      "title": "Platform",
+      "items": [
+        {
+          "id": "backup",
+          "title": "Backup",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "backup"
+            }
+          }
+        },
+        {
+          "id": "flash",
+          "title": "Flash",
+          "selected": true,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "flash"
+            }
+          }
+        },
+        {
+          "id": "dump",
+          "title": "Dump",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "dump"
+            }
+          }
+        },
+        {
+          "id": "download",
+          "title": "Download",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "download"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "help",
+      "title": "Help",
+      "items": [
+        {
+          "id": "getting_started",
+          "title": "Getting started",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "getting_started"
+            }
+          }
+        },
+        {
+          "id": "help",
+          "title": "Help",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "help"
+            }
+          }
+        },
+        {
+          "id": "about",
+          "title": "About",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "about"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "status": [],
+  "page": {
+    "id": "flash",
+    "title": "Flash",
+    "cards": [
+      {
+        "id": "flash",
+        "title": "Flash original FFU",
+        "items": [
+          {
+            "kind": "text",
+            "id": "text",
+            "text": "When you flash an original FFU, the phone will be restored to its original configuration. All unlocks, apps and data will be removed from the phone!",
+            "role": "body",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "file",
+            "id": "image",
+            "label": null,
+            "path": null,
+            "buttons": [
+              {
+                "id": "choose",
+                "label": "Select the FFU-file to flash to the phone...",
+                "hint": null,
+                "enabled": false,
+                "why_disabled": null,
+                "role": "normal",
+                "action": {
+                  "kind": "pick_file",
+                  "dialog": {
+                    "mode": "open",
+                    "title": "Select the FFU-file",
+                    "filters": [
+                      {
+                        "name": "FFU image",
+                        "extensions": [
+                          "ffu"
+                        ]
+                      },
+                      {
+                        "name": "All files",
+                        "extensions": [
+                          "*"
+                        ]
+                      }
+                    ],
+                    "file_name": null
+                  },
+                  "then": {
+                    "kind": "input",
+                    "input": "flash_image"
+                  }
+                }
+              }
+            ],
+            "clear": null
+          },
+          {
+            "kind": "rows",
+            "id": "image-summary",
+            "rows": [
+              {
+                "id": "file",
+                "label": "File",
+                "value": "C:\\Firmware\\RM976_3058.50000.1425.0005.ffu",
+                "tone": "plain",
+                "monospace": false
+              },
+              {
+                "id": "platform",
+                "label": "Platform",
+                "value": "Nokia.MSM8226.P6036.1.2",
+                "tone": "plain",
+                "monospace": false
+              },
+              {
+                "id": "firmware-version",
+                "label": "Firmware version",
+                "value": "3058.50000.1425.0005",
+                "tone": "plain",
+                "monospace": false
+              },
+              {
+                "id": "os-version",
+                "label": "OS version",
+                "value": "10.0.10586.107",
+                "tone": "plain",
+                "monospace": false
+              },
+              {
+                "id": "size",
+                "label": "Size",
+                "value": "1.3 GB",
+                "tone": "plain",
+                "monospace": false
+              },
+              {
+                "id": "partitions",
+                "label": "Partitions",
+                "value": "4 in the image, 5 in the partition table",
+                "tone": "plain",
+                "monospace": false
+              }
+            ]
+          },
+          {
+            "kind": "text",
+            "id": "fit",
+            "text": "The image is made for the platform of this phone.",
+            "role": "body",
+            "tone": "good",
+            "help": null
+          },
+          {
+            "kind": "text",
+            "id": "phone-line",
+            "text": "The phone is in Flash mode. You can continue to flash the FFU image.",
+            "role": "body",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "buttons",
+            "id": "start",
+            "buttons": [
+              {
+                "id": "start",
+                "label": "Flash FFU image",
+                "hint": null,
+                "enabled": false,
+                "why_disabled": null,
+                "role": "main",
+                "action": {
+                  "kind": "command",
+                  "command": "start_flash"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "custom-rom",
+        "title": "Flash Custom ROM",
+        "items": [
+          {
+            "kind": "text",
+            "id": "text",
+            "text": "A Custom ROM typically contains an unlocked EFIESP partition and an uninitialized MainOS partition and Data partition. If you have a phone with a Bootloader Spec B, you can flash the Custom ROM straight to the phone. If you have a phone with Bootloader Spec A, your bootloader needs to be unlocked before you can flash a Custom ROM or restore a backup. A Custom ROM can be created based on a backup of a live phone, or you can dump these partitions from an original FFU file, which can then be customized. After a Custom ROM is flashed, all apps, data and settings are be removed from the phone!",
+            "role": "body",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "note",
+            "id": "note",
+            "label": "NOTE:",
+            "text": "Flashing a Custom ROM usually takes a lot of time, especially on phones with Bootloader Spec B! Be sure that the battery of your phone is properly charged before you start flashing a Custom ROM.",
+            "tone": "plain"
+          },
+          {
+            "kind": "file",
+            "id": "rom",
+            "label": null,
+            "path": null,
+            "buttons": [
+              {
+                "id": "choose",
+                "label": "Select the source-file to flash to the phone...",
+                "hint": null,
+                "enabled": false,
+                "why_disabled": null,
+                "role": "normal",
+                "action": {
+                  "kind": "pick_file",
+                  "dialog": {
+                    "mode": "open",
+                    "title": "Select the source-file to flash to the phone",
+                    "filters": [
+                      {
+                        "name": "ZIP archive",
+                        "extensions": [
+                          "zip"
+                        ]
+                      },
+                      {
+                        "name": "All files",
+                        "extensions": [
+                          "*"
+                        ]
+                      }
+                    ],
+                    "file_name": null
+                  },
+                  "then": {
+                    "kind": "input",
+                    "input": {
+                      "file": "rom"
+                    }
+                  }
+                }
+              }
+            ],
+            "clear": null
+          },
+          {
+            "kind": "text",
+            "id": "blocker-0",
+            "text": "Select the source-file to flash to the phone.",
+            "role": "hint",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "text",
+            "id": "phone-line",
+            "text": "The phone is in Flash mode. You can continue to flash the Custom ROM.",
+            "role": "body",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "buttons",
+            "id": "start",
+            "buttons": [
+              {
+                "id": "start",
+                "label": "Flash custom ROM",
+                "hint": null,
+                "enabled": false,
+                "why_disabled": "Select the source-file to flash to the phone.",
+                "role": "main",
+                "action": {
+                  "kind": "command",
+                  "command": {
+                    "page": "start_rom"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "flash-partitions",
+        "title": "Flash separate partitions",
+        "items": [
+          {
+            "kind": "text",
+            "id": "text",
+            "text": "To flash separate partitions, your bootloader needs to be unlocked. You can flash an unlocked EFIESP partition, which you typically need to do only once. Make sure you flash an EFIESP partition for exact model of the phone because this partition contains model-specific information. After that you can flash an unlocked MainOS partition or custom ROM as often as you want. Remember that the MainOS partition and Data partition are tied together, so you need to flash both partitions together. When these partitions are flashed, all apps, data and settings are removed from the phone!",
+            "role": "body",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "file",
+            "id": "efiesp",
+            "label": null,
+            "path": null,
+            "buttons": [
+              {
+                "id": "choose",
+                "label": "Select the source-file to flash to the EFIESP partition...",
+                "hint": null,
+                "enabled": false,
+                "why_disabled": null,
+                "role": "normal",
+                "action": {
+                  "kind": "pick_file",
+                  "dialog": {
+                    "mode": "open",
+                    "title": "Select the source-file to flash to the EFIESP partition",
+                    "filters": [],
+                    "file_name": null
+                  },
+                  "then": {
+                    "kind": "input",
+                    "input": {
+                      "file": {
+                        "flash_part": "efiesp"
+                      }
+                    }
+                  }
+                }
+              }
+            ],
+            "clear": null
+          },
+          {
+            "kind": "file",
+            "id": "main_os",
+            "label": null,
+            "path": null,
+            "buttons": [
+              {
+                "id": "choose",
+                "label": "Select the source-file to flash to the MainOS partition...",
+                "hint": null,
+                "enabled": false,
+                "why_disabled": null,
+                "role": "normal",
+                "action": {
+                  "kind": "pick_file",
+                  "dialog": {
+                    "mode": "open",
+                    "title": "Select the source-file to flash to the MainOS partition",
+                    "filters": [],
+                    "file_name": null
+                  },
+                  "then": {
+                    "kind": "input",
+                    "input": {
+                      "file": {
+                        "flash_part": "main_os"
+                      }
+                    }
+                  }
+                }
+              }
+            ],
+            "clear": null
+          },
+          {
+            "kind": "file",
+            "id": "data",
+            "label": null,
+            "path": null,
+            "buttons": [
+              {
+                "id": "choose",
+                "label": "Select the source-file to flash to the Data partition...",
+                "hint": null,
+                "enabled": false,
+                "why_disabled": null,
+                "role": "normal",
+                "action": {
+                  "kind": "pick_file",
+                  "dialog": {
+                    "mode": "open",
+                    "title": "Select the source-file to flash to the Data partition",
+                    "filters": [],
+                    "file_name": null
+                  },
+                  "then": {
+                    "kind": "input",
+                    "input": {
+                      "file": {
+                        "flash_part": "data"
+                      }
+                    }
+                  }
+                }
+              }
+            ],
+            "clear": null
+          },
+          {
+            "kind": "text",
+            "id": "blocker-0",
+            "text": "Select the source-file to flash to the phone.",
+            "role": "hint",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "text",
+            "id": "phone-line",
+            "text": "The phone is in Flash mode. You can continue to flash selected partitions.",
+            "role": "body",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "buttons",
+            "id": "start",
+            "buttons": [
+              {
+                "id": "start",
+                "label": "Flash partitions",
+                "hint": null,
+                "enabled": false,
+                "why_disabled": "Select the source-file to flash to the phone.",
+                "role": "main",
+                "action": {
+                  "kind": "command",
+                  "command": {
+                    "page": "start_partitions"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "flash-mmos",
+        "title": "Flash MMOS",
+        "items": [
+          {
+            "kind": "text",
+            "id": "text",
+            "text": "Flashing an MMOS image (secwim) is not available in this version. Use the original program for it.",
+            "role": "hint",
+            "tone": "plain",
+            "help": null
+          }
+        ]
+      }
+    ]
+  },
+  "overlay": {
+    "id": "result",
+    "kind": "result",
+    "title": "The phone was flashed and restarts now.",
+    "tone": "good",
+    "items": [],
+    "buttons": [
+      {
+        "id": "ok",
+        "label": "OK",
+        "hint": null,
+        "enabled": true,
+        "why_disabled": null,
+        "role": "main",
+        "action": {
+          "kind": "command",
+          "command": "dismiss_result"
+        }
+      }
+    ],
+    "close": {
+      "kind": "command",
+      "command": "dismiss_result"
+    }
+  },
+  "log": {
+    "shown": true,
+    "title": "Log",
+    "toggle": {
+      "id": "toggle-log",
+      "label": "Hide log",
+      "hint": null,
+      "enabled": true,
+      "why_disabled": null,
+      "role": "normal",
+      "action": {
+        "kind": "command",
+        "command": {
+          "set_show_log": false
+        }
+      }
+    },
+    "buttons": [
+      {
+        "id": "clear",
+        "label": "Clear",
+        "hint": null,
+        "enabled": true,
+        "why_disabled": null,
+        "role": "normal",
+        "action": {
+          "kind": "command",
+          "command": "clear_log"
+        }
+      },
+      {
+        "id": "copy",
+        "label": "Copy",
+        "hint": "Copy the whole log to the clipboard",
+        "enabled": true,
+        "why_disabled": null,
+        "role": "normal",
+        "action": {
+          "kind": "copy_log"
+        }
+      }
+    ],
+    "lines": [
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Connected device: Lumia"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Mode: Flash"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Security flags: 0x000007EF"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Public ID: 3A 91 07 C4 5E 22 B8 6F 10 D3 47 8A 9C 01 6E F2 35 A8 4B 7D"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Charging status: 77% - 450 mA (charging)"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Bootloader: Lumia Bootloader Spec B"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Root Key Hash: 9C FA 9A D0 1D 54 36 0D 1D B2 57 9C 8C 64 2E 1C 75 5A 8C 24 7E 06 92 52 3E A9 83 2F 6E 9D F8 18"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Platform Name: Nokia.MSM8226.P6036.1.2"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Effective Bootloader Security Status: true"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Effective Secure Boot Status: true"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Flashing original FFU..."
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Flashing partitions..."
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "The phone was flashed and restarts now."
+      }
+    ]
+  }
+}

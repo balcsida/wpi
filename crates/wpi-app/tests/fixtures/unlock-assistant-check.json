@@ -1,0 +1,358 @@
+{
+  "title": "Windows Phone Internals",
+  "phone_line": {
+    "text": "Lumia 630 in Flash mode",
+    "detail": "0421:066E boot manager or flash mode \"Lumia 630\"",
+    "busy": false
+  },
+  "badges": [
+    {
+      "id": "demo",
+      "text": "DEMO: simulated phone",
+      "tone": "warning"
+    }
+  ],
+  "mode": {
+    "id": "mode",
+    "label": null,
+    "options": [
+      {
+        "id": "simple",
+        "label": "Simple",
+        "hint": "A few tasks in plain words, with assistants that lead you through them."
+      },
+      {
+        "id": "advanced",
+        "label": "Advanced",
+        "hint": "Every page of the original program, and the log."
+      }
+    ],
+    "selected": 0,
+    "enabled": true,
+    "action": {
+      "kind": "input",
+      "input": "mode"
+    }
+  },
+  "navigation": [
+    {
+      "id": "pages",
+      "title": null,
+      "items": [
+        {
+          "id": "home",
+          "title": "Home",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "home"
+            }
+          }
+        },
+        {
+          "id": "unlock_assistant",
+          "title": "Unlock",
+          "selected": true,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "unlock_assistant"
+            }
+          }
+        },
+        {
+          "id": "restore_assistant",
+          "title": "Restore",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "restore_assistant"
+            }
+          }
+        },
+        {
+          "id": "backup",
+          "title": "Back up",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "backup"
+            }
+          }
+        },
+        {
+          "id": "download",
+          "title": "Get firmware",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "download"
+            }
+          }
+        },
+        {
+          "id": "help",
+          "title": "Help",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "help"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "status": [],
+  "page": {
+    "id": "unlock_assistant",
+    "title": "Unlock",
+    "cards": [
+      {
+        "id": "assistant",
+        "title": "Unlock the boot loader",
+        "items": [
+          {
+            "kind": "text",
+            "id": "intro",
+            "text": "The boot loader is the first program that runs when the phone starts. Unlocked, it also starts software that Microsoft did not sign. This assistant checks what is needed, tells you what will happen, and then does it.",
+            "role": "body",
+            "tone": "plain",
+            "help": {
+              "name": "Boot loader",
+              "explanation": "The first program that runs when the phone starts. It checks that Windows is signed by Microsoft before it starts it. Unlocking the boot loader turns that check off, so that changed or other systems can start."
+            }
+          },
+          {
+            "kind": "steps",
+            "id": "steps",
+            "steps": [
+              {
+                "id": "check",
+                "label": "1. Check",
+                "current": true,
+                "done": false
+              },
+              {
+                "id": "confirm",
+                "label": "2. Confirm",
+                "current": false,
+                "done": false
+              },
+              {
+                "id": "working",
+                "label": "3. Working",
+                "current": false,
+                "done": false
+              },
+              {
+                "id": "done",
+                "label": "4. Done",
+                "current": false,
+                "done": false
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "checklist",
+        "title": null,
+        "items": [
+          {
+            "kind": "checklist",
+            "id": "checks",
+            "entries": [
+              {
+                "id": "phone",
+                "state": "done",
+                "state_label": "Done",
+                "required": true,
+                "label": "A phone is connected",
+                "explanation": "Lumia 630. It is in flash mode.",
+                "help": null,
+                "fraction": null,
+                "progress_text": null,
+                "buttons": []
+              },
+              {
+                "id": "phone-read",
+                "state": "done",
+                "state_label": "Done",
+                "required": true,
+                "label": "The phone was looked at",
+                "explanation": "Bootloader Spec B, platform Nokia.MSM8226.P6036.1.2.",
+                "help": {
+                  "name": "Flash mode",
+                  "explanation": "A mode in which the phone does not start Windows but waits for a computer to write firmware to it. This program switches the phone to flash mode by itself when it needs it."
+                },
+                "fraction": null,
+                "progress_text": null,
+                "buttons": [
+                  {
+                    "id": "b0",
+                    "label": "Read again",
+                    "hint": null,
+                    "enabled": true,
+                    "why_disabled": null,
+                    "role": "normal",
+                    "action": {
+                      "kind": "command",
+                      "command": {
+                        "page": "read_phone"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "disk-access",
+                "state": "done",
+                "state_label": "Done",
+                "required": true,
+                "label": "This program may open the disk of the phone",
+                "explanation": "In mass storage mode the phone shows up as a disk, and this program may open it.",
+                "help": {
+                  "name": "Mass storage mode",
+                  "explanation": "A mode in which the phone shows up on the computer as a disk, so that its files can be read and changed. It only works after the boot loader was unlocked. Opening the disk needs extra rights on the computer."
+                },
+                "fraction": null,
+                "progress_text": null,
+                "buttons": []
+              },
+              {
+                "id": "stock-ffu",
+                "state": "done",
+                "state_label": "Done",
+                "required": true,
+                "label": "The stock firmware of the phone (FFU)",
+                "explanation": "C:\\Firmware\\RM976_3058.50000.ffu, from the repository.",
+                "help": {
+                  "name": "FFU",
+                  "explanation": "A Full Flash Update file: the complete stock firmware of a phone model, as the factory writes it. It is needed to unlock the boot loader and to bring a phone back to how it came from the factory. LumiaDB keeps the FFU files of most Lumia phones."
+                },
+                "fraction": null,
+                "progress_text": null,
+                "buttons": []
+              },
+              {
+                "id": "donor-ffu",
+                "state": "not_needed",
+                "state_label": "Not needed",
+                "required": false,
+                "label": "A donor FFU with Windows 10 Mobile",
+                "explanation": "Not needed: the firmware of the phone has boot files that the unlock can patch.",
+                "help": {
+                  "name": "Donor FFU",
+                  "explanation": "An FFU file of another phone, often another model, with Windows 10 Mobile. The unlock only works with boot files of Windows 10 Mobile, so it takes them from the donor when the phone has an older Windows. Nothing else of the donor is used."
+                },
+                "fraction": null,
+                "progress_text": null,
+                "buttons": []
+              },
+              {
+                "id": "emergency-files",
+                "state": "done",
+                "state_label": "Done",
+                "required": false,
+                "label": "Emergency files",
+                "explanation": "C:\\Firmware\\RM976_ede.hex.",
+                "help": {
+                  "name": "Emergency files",
+                  "explanation": "Small programs for the emergency mode of the phone's chip (also called programmer or loader). Some phones need them for the unlock; with others they make it faster. They come with the firmware on LumiaDB."
+                },
+                "fraction": null,
+                "progress_text": null,
+                "buttons": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "summary",
+        "title": null,
+        "items": [
+          {
+            "kind": "text",
+            "id": "summary",
+            "text": "Everything that is needed is there. Continue to see what will happen.",
+            "role": "body",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "buttons",
+            "id": "next",
+            "buttons": [
+              {
+                "id": "next",
+                "label": "Continue",
+                "hint": null,
+                "enabled": true,
+                "why_disabled": null,
+                "role": "main",
+                "action": {
+                  "kind": "command",
+                  "command": {
+                    "assistant": "continue"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "overlay": null,
+  "log": {
+    "shown": false,
+    "title": "Log",
+    "toggle": {
+      "id": "toggle-log",
+      "label": "Show log",
+      "hint": null,
+      "enabled": true,
+      "why_disabled": null,
+      "role": "normal",
+      "action": {
+        "kind": "command",
+        "command": {
+          "set_show_log": true
+        }
+      }
+    },
+    "buttons": [
+      {
+        "id": "clear",
+        "label": "Clear",
+        "hint": null,
+        "enabled": true,
+        "why_disabled": null,
+        "role": "normal",
+        "action": {
+          "kind": "command",
+          "command": "clear_log"
+        }
+      },
+      {
+        "id": "copy",
+        "label": "Copy",
+        "hint": "Copy the whole log to the clipboard",
+        "enabled": true,
+        "why_disabled": null,
+        "role": "normal",
+        "action": {
+          "kind": "copy_log"
+        }
+      }
+    ],
+    "lines": []
+  }
+}

@@ -1,19 +1,13 @@
-//! The graphical interface of the Rust port of WPinternals.
+//! The graphical interface of the Rust port of WPinternals, with egui.
 //!
-//! The crate is split so that everything but the drawing can be tested
-//! without a window:
+//! What the program knows, does and shows is in `wpi-app`, which describes
+//! the screen as plain data. This crate draws that data and knows nothing
+//! about the pages:
 //!
-//! - [`model`] knows the phone and the program: the state the screens show,
-//!   the commands of the user, and a background thread that owns the
-//!   [`Lumia`](wpi_core::Lumia) and runs the operations. It has no egui
-//!   types in it.
-//! - [`view`] draws the state with egui and turns clicks into commands.
-//! - [`app`] joins the two in an eframe window and adds file dialogs.
-//! - [`demo`] is a simulated Lumia for `--demo` and for the tests.
-//! - [`content`] holds the long texts of the original program.
+//! - [`view`] draws a [`Frame`](wpi_app::ui::Frame) with egui and gives back
+//!   the actions of what the user did.
+//! - [`app`] runs a [`Session`](wpi_app::Session) in an eframe window and
+//!   adds file dialogs, links and the clipboard.
 
 pub mod app;
-pub mod content;
-pub mod demo;
-pub mod model;
 pub mod view;

@@ -1,0 +1,45 @@
+[package]
+name = "wpi-app"
+description = "What the interfaces of the Rust port of WPinternals show and do, without a toolkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wpi-bytes.workspace = true
+wpi-core.workspace = true
+wpi-ffu.workspace = true
+wpi-gpt.workspace = true
+wpi-transport.workspace = true
+wpi-usb.workspace = true
+lumia-flashapp.workspace = true
+lumia-ncsd.workspace = true
+ms-simpleio.workspace = true
+ms-ufp.workspace = true
+wpi-backup.workspace = true
+wpi-imagepatch.workspace = true
+wpi-lumiadb.workspace = true
+wpi-patch.workspace = true
+wpi-repo.workspace = true
+wpi-storage.workspace = true
+wpi-unlock.workspace = true
+# The screen as data, and the lines that the backend speaks.
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# To read the recorded reference data when WPI_ORACLE_DIR is set.
+wpi-test-oracle.workspace = true
+# What the fake phone of the tests of wpi-unlock needs, which the model
+# tests borrow, and the archives of a custom ROM.
+wpi-customflash.workspace = true
+zip.workspace = true
+wpi-uefi.workspace = true
+qcom-edl.workspace = true
+
+[lints]
+workspace = true

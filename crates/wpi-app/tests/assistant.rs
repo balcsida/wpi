@@ -9,18 +9,18 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use wpi_core::sim::{EndlessWait, SimBus};
-use wpi_gui::demo::firmware;
-use wpi_gui::demo::{DEMO_PLATFORM, DemoConfig, DemoLumia, DemoMode};
-use wpi_gui::model::assistant::{POINT_OF_NO_EASY_RETURN, RawAccess};
-use wpi_gui::model::guide::{FIND_ON_LUMIADB, nav_label, navigation};
-use wpi_gui::model::unlock::READING_TITLE;
-use wpi_gui::model::{
+use wpi_app::demo::firmware;
+use wpi_app::demo::{DEMO_PLATFORM, DemoConfig, DemoLumia, DemoMode};
+use wpi_app::model::assistant::{POINT_OF_NO_EASY_RETURN, RawAccess};
+use wpi_app::model::guide::{FIND_ON_LUMIADB, nav_label, navigation};
+use wpi_app::model::unlock::READING_TITLE;
+use wpi_app::model::{
     AppState, AssistantBody, AssistantCommand, Button, CheckItem, CheckLine, Command, Disks, Does,
     DonorSearch, Downloads, Engine, Environment, Event, FfuCheck, FileChoice, LineState,
     LumiadbCommand, LumiadbEvent, LumiadbRequest, Outcome, PageCommand, Preferences,
     PreferencesFile, Request, Screen, Settings, Sink, Stage, Task, UiMode, UnlockFacts, Worker,
 };
+use wpi_core::sim::{EndlessWait, SimBus};
 use wpi_lumiadb::http::HttpClient;
 use wpi_repo::Config;
 
@@ -821,7 +821,7 @@ fn the_end_says_what_the_phone_is_and_what_to_do() {
     done.apply(Event::Finished(Outcome::success("Bootloader unlocked!")));
     assert_eq!(done.assistant.stage, Stage::Finished);
     // The assistant shows the result: no window over it.
-    assert_eq!(done.activity, wpi_gui::model::Activity::Idle);
+    assert_eq!(done.activity, wpi_app::model::Activity::Idle);
     let AssistantBody::Finished(end) = done.assistant_page(Task::Unlock).body else {
         panic!("not finished");
     };
@@ -889,7 +889,7 @@ fn the_end_says_what_the_phone_is_and_what_to_do() {
     elsewhere.apply(Event::Finished(Outcome::failure("Failed")));
     assert!(matches!(
         elsewhere.activity,
-        wpi_gui::model::Activity::Done(_)
+        wpi_app::model::Activity::Done(_)
     ));
     assert_eq!(elsewhere.assistant.stage, Stage::Finished);
 

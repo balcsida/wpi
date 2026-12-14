@@ -4998,6 +4998,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "wpi-app"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "lumia-flashapp",
+ "lumia-ncsd",
+ "ms-simpleio",
+ "ms-ufp",
+ "qcom-edl",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "wpi-backup",
+ "wpi-bytes",
+ "wpi-core",
+ "wpi-customflash",
+ "wpi-ffu",
+ "wpi-gpt",
+ "wpi-imagepatch",
+ "wpi-lumiadb",
+ "wpi-patch",
+ "wpi-repo",
+ "wpi-storage",
+ "wpi-test-oracle",
+ "wpi-transport",
+ "wpi-uefi",
+ "wpi-unlock",
+ "wpi-usb",
+ "zip",
+]
+
+[[package]]
 name = "wpi-backup"
 version = "0.1.0-alpha.3"
 dependencies = [
@@ -5106,30 +5138,8 @@ dependencies = [
  "egui",
  "egui_kittest",
  "image",
- "lumia-flashapp",
- "lumia-ncsd",
- "ms-simpleio",
- "ms-ufp",
- "qcom-edl",
  "rfd",
- "tempfile",
- "wpi-backup",
- "wpi-bytes",
- "wpi-core",
- "wpi-customflash",
- "wpi-ffu",
- "wpi-gpt",
- "wpi-imagepatch",
- "wpi-lumiadb",
- "wpi-patch",
- "wpi-repo",
- "wpi-storage",
- "wpi-test-oracle",
- "wpi-transport",
- "wpi-uefi",
- "wpi-unlock",
- "wpi-usb",
- "zip",
+ "wpi-app",
 ]
 
 [[package]]

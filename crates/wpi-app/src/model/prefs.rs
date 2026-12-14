@@ -10,11 +10,13 @@
 //! settings of [`wpi_repo::Locations`]; the demo and the tests keep it in
 //! memory, or in a file they name.
 
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// How much of the program is shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum UiMode {
     /// A short list of tasks, assistants that lead through them, and no log
     /// unless asked for.

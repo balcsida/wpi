@@ -1,0 +1,1040 @@
+{
+  "title": "Windows Phone Internals",
+  "phone_line": {
+    "text": "Lumia 630 in Normal (Windows Phone OS) mode",
+    "detail": "0421:0661 normal mode \"Lumia 630\"",
+    "busy": false
+  },
+  "badges": [
+    {
+      "id": "demo",
+      "text": "DEMO: simulated phone",
+      "tone": "warning"
+    }
+  ],
+  "mode": {
+    "id": "mode",
+    "label": null,
+    "options": [
+      {
+        "id": "simple",
+        "label": "Simple",
+        "hint": "A few tasks in plain words, with assistants that lead you through them."
+      },
+      {
+        "id": "advanced",
+        "label": "Advanced",
+        "hint": "Every page of the original program, and the log."
+      }
+    ],
+    "selected": 1,
+    "enabled": true,
+    "action": {
+      "kind": "input",
+      "input": "mode"
+    }
+  },
+  "navigation": [
+    {
+      "id": "general",
+      "title": "General",
+      "items": [
+        {
+          "id": "home",
+          "title": "Home",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "home"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "phone",
+      "title": "Phone",
+      "items": [
+        {
+          "id": "info",
+          "title": "Info",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "info"
+            }
+          }
+        },
+        {
+          "id": "manual_mode",
+          "title": "Manual mode",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "manual_mode"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "unlock",
+      "title": "Unlock",
+      "items": [
+        {
+          "id": "unlock_bootloader",
+          "title": "Unlock bootloader",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "unlock_bootloader"
+            }
+          }
+        },
+        {
+          "id": "restore_bootloader",
+          "title": "Restore bootloader",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "restore_bootloader"
+            }
+          }
+        },
+        {
+          "id": "enable_root_access",
+          "title": "Enable root access",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "enable_root_access"
+            }
+          }
+        },
+        {
+          "id": "disable_root_access",
+          "title": "Disable root access",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "disable_root_access"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "platform",
+      "title": "Platform",
+      "items": [
+        {
+          "id": "backup",
+          "title": "Backup",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "backup"
+            }
+          }
+        },
+        {
+          "id": "flash",
+          "title": "Flash",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "flash"
+            }
+          }
+        },
+        {
+          "id": "dump",
+          "title": "Dump",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "dump"
+            }
+          }
+        },
+        {
+          "id": "download",
+          "title": "Download",
+          "selected": true,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "download"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "help",
+      "title": "Help",
+      "items": [
+        {
+          "id": "getting_started",
+          "title": "Getting started",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "getting_started"
+            }
+          }
+        },
+        {
+          "id": "help",
+          "title": "Help",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "help"
+            }
+          }
+        },
+        {
+          "id": "about",
+          "title": "About",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "about"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "status": [],
+  "page": {
+    "id": "download",
+    "title": "Download",
+    "cards": [
+      {
+        "id": "search",
+        "title": "Download",
+        "items": [
+          {
+            "kind": "text",
+            "id": "text",
+            "text": "Files provided by LumiaDB (lumiadb.com), a community archive of the Lumia firmware that Microsoft no longer hosts. When you choose \"Download all\", Windows Phone Internals will download the newest FFU-file for the product code and the emergency files for your phone, and add them to the repository. Use \"Search\" to choose another FFU-file yourself.",
+            "role": "body",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "field",
+            "id": "product-type",
+            "label": "Product type",
+            "text": "RM-976",
+            "placeholder": "RM-1077",
+            "enabled": true,
+            "action": {
+              "kind": "input",
+              "input": "product_type"
+            }
+          },
+          {
+            "kind": "field",
+            "id": "product-code",
+            "label": "Product code",
+            "text": "059V1R8",
+            "placeholder": "059X159",
+            "enabled": true,
+            "action": {
+              "kind": "input",
+              "input": "product_code"
+            }
+          },
+          {
+            "kind": "text",
+            "id": "fields-hint",
+            "text": "Both are filled in from the connected phone when it has told them (see Info); the phone is not switched to another mode for it. You can always type them: they are on the label of the phone. Without a product code the search lists every FFU-file that is known for the product type.",
+            "role": "hint",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "check",
+            "id": "partial",
+            "label": "Download only the needed part of an FFU-file",
+            "checked": true,
+            "enabled": true,
+            "action": {
+              "kind": "input",
+              "input": "download_partial"
+            }
+          },
+          {
+            "kind": "text",
+            "id": "partial-hint",
+            "text": "Only the roughly 20 to 30 MB that unlocking and Mass Storage mode need are downloaded, not the whole image of more than a GB. That is not enough to restore the phone.",
+            "role": "hint",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "file",
+            "id": "folder",
+            "label": "Download folder:",
+            "path": "C:\\Firmware",
+            "buttons": [
+              {
+                "id": "choose",
+                "label": "Choose another folder...",
+                "hint": null,
+                "enabled": true,
+                "why_disabled": null,
+                "role": "normal",
+                "action": {
+                  "kind": "pick_file",
+                  "dialog": {
+                    "mode": "folder",
+                    "title": "Select the destination location for the downloaded files",
+                    "filters": [],
+                    "file_name": null
+                  },
+                  "then": {
+                    "kind": "input",
+                    "input": {
+                      "file": "download_folder"
+                    }
+                  }
+                }
+              }
+            ],
+            "clear": null
+          },
+          {
+            "kind": "buttons",
+            "id": "search",
+            "buttons": [
+              {
+                "id": "search",
+                "label": "Search",
+                "hint": null,
+                "enabled": true,
+                "why_disabled": null,
+                "role": "normal",
+                "action": {
+                  "kind": "command",
+                  "command": {
+                    "page": {
+                      "lumiadb": "search"
+                    }
+                  }
+                }
+              },
+              {
+                "id": "download-all",
+                "label": "Download all",
+                "hint": null,
+                "enabled": true,
+                "why_disabled": null,
+                "role": "main",
+                "action": {
+                  "kind": "command",
+                  "command": {
+                    "page": {
+                      "lumiadb": "download_all"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "results",
+        "title": "Search results",
+        "items": [
+          {
+            "kind": "text",
+            "id": "ffu-title",
+            "text": "FFU-files, newest first",
+            "role": "strong",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "list",
+            "id": "ffu",
+            "rows": [
+              {
+                "id": "rm976-3058-50000-1425-0005-demo-ffu-8-10-14234-375",
+                "items": [
+                  {
+                    "kind": "check",
+                    "id": "select",
+                    "label": "RM976_3058.50000.1425.0005_demo.ffu  (8.10.14234.375)",
+                    "checked": false,
+                    "enabled": true,
+                    "action": {
+                      "kind": "input",
+                      "input": {
+                        "found_file": 0
+                      }
+                    }
+                  },
+                  {
+                    "kind": "text",
+                    "id": "size",
+                    "text": "1.3 GB",
+                    "role": "hint",
+                    "tone": "plain",
+                    "help": null
+                  }
+                ]
+              },
+              {
+                "id": "rm976-1028-3562-1407-0001-demo-ffu-8-10-12397-895",
+                "items": [
+                  {
+                    "kind": "check",
+                    "id": "select",
+                    "label": "RM976_1028.3562.1407.0001_demo.ffu  (8.10.12397.895)",
+                    "checked": false,
+                    "enabled": true,
+                    "action": {
+                      "kind": "input",
+                      "input": {
+                        "found_file": 1
+                      }
+                    }
+                  },
+                  {
+                    "kind": "text",
+                    "id": "size",
+                    "text": "1.1 GB",
+                    "role": "hint",
+                    "tone": "plain",
+                    "help": null
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "kind": "text",
+            "id": "emergency-title",
+            "text": "Emergency files",
+            "role": "strong",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "list",
+            "id": "emergency",
+            "rows": [
+              {
+                "id": "rm-976-emergency-files",
+                "items": [
+                  {
+                    "kind": "check",
+                    "id": "select",
+                    "label": "RM-976 emergency-files",
+                    "checked": false,
+                    "enabled": true,
+                    "action": {
+                      "kind": "input",
+                      "input": {
+                        "found_file": 2
+                      }
+                    }
+                  },
+                  {
+                    "kind": "text",
+                    "id": "size",
+                    "text": "5.1 MB",
+                    "role": "hint",
+                    "tone": "plain",
+                    "help": null
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "kind": "buttons",
+            "id": "download",
+            "buttons": [
+              {
+                "id": "download-selected",
+                "label": "Download selected",
+                "hint": null,
+                "enabled": false,
+                "why_disabled": null,
+                "role": "main",
+                "action": {
+                  "kind": "command",
+                  "command": {
+                    "page": {
+                      "lumiadb": "download_selected"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "downloads",
+        "title": "Downloads",
+        "items": [
+          {
+            "kind": "text",
+            "id": "text",
+            "text": "The files are downloaded one after the other, also while you look at another page. A download that was stopped or that failed goes on where it was when it is started again.",
+            "role": "hint",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "list",
+            "id": "downloads",
+            "rows": [
+              {
+                "id": "1",
+                "items": [
+                  {
+                    "kind": "text",
+                    "id": "name",
+                    "text": "RM-976.zip",
+                    "role": "strong",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "text",
+                    "id": "state",
+                    "text": "Done",
+                    "role": "strong",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "text",
+                    "id": "progress-text",
+                    "text": "5.1 MB",
+                    "role": "body",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "text",
+                    "id": "said",
+                    "text": "Added emergency files for 1 product type.",
+                    "role": "hint",
+                    "tone": "plain",
+                    "help": null
+                  }
+                ]
+              },
+              {
+                "id": "2",
+                "items": [
+                  {
+                    "kind": "text",
+                    "id": "name",
+                    "text": "RM976_3058.50000.1425.0005_demo.ffu",
+                    "role": "strong",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "progress",
+                    "id": "progress",
+                    "fraction": 0.42,
+                    "label": "Downloading",
+                    "detail": "602.1 MB of 1.3 GB, 2.5 MB/s"
+                  },
+                  {
+                    "kind": "buttons",
+                    "id": "buttons",
+                    "buttons": [
+                      {
+                        "id": "stop",
+                        "label": "Stop",
+                        "hint": null,
+                        "enabled": true,
+                        "why_disabled": null,
+                        "role": "normal",
+                        "action": {
+                          "kind": "command",
+                          "command": {
+                            "page": {
+                              "lumiadb": {
+                                "stop": 2
+                              }
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "3",
+                "items": [
+                  {
+                    "kind": "text",
+                    "id": "name",
+                    "text": "RM976_3058.50000.1425.0003_demo_global.ffu",
+                    "role": "strong",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "text",
+                    "id": "partial",
+                    "text": "(needed part only)",
+                    "role": "hint",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "progress",
+                    "id": "progress",
+                    "fraction": null,
+                    "label": "Downloading",
+                    "detail": null
+                  },
+                  {
+                    "kind": "buttons",
+                    "id": "buttons",
+                    "buttons": [
+                      {
+                        "id": "stop",
+                        "label": "Stop",
+                        "hint": null,
+                        "enabled": true,
+                        "why_disabled": null,
+                        "role": "normal",
+                        "action": {
+                          "kind": "command",
+                          "command": {
+                            "page": {
+                              "lumiadb": {
+                                "stop": 3
+                              }
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "4",
+                "items": [
+                  {
+                    "kind": "text",
+                    "id": "name",
+                    "text": "RM976_1028.3562.1407.0001_demo.ffu",
+                    "role": "strong",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "progress",
+                    "id": "progress",
+                    "fraction": 0.75,
+                    "label": "Checking",
+                    "detail": "921.5 MB of 1.1 GB"
+                  },
+                  {
+                    "kind": "buttons",
+                    "id": "buttons",
+                    "buttons": [
+                      {
+                        "id": "stop",
+                        "label": "Stop",
+                        "hint": null,
+                        "enabled": true,
+                        "why_disabled": null,
+                        "role": "normal",
+                        "action": {
+                          "kind": "command",
+                          "command": {
+                            "page": {
+                              "lumiadb": {
+                                "stop": 4
+                              }
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "5",
+                "items": [
+                  {
+                    "kind": "text",
+                    "id": "name",
+                    "text": "RM976_demo_ENG_SBL3.bin",
+                    "role": "strong",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "text",
+                    "id": "state",
+                    "text": "Waiting",
+                    "role": "strong",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "buttons",
+                    "id": "buttons",
+                    "buttons": [
+                      {
+                        "id": "stop",
+                        "label": "Stop",
+                        "hint": null,
+                        "enabled": true,
+                        "why_disabled": null,
+                        "role": "normal",
+                        "action": {
+                          "kind": "command",
+                          "command": {
+                            "page": {
+                              "lumiadb": {
+                                "stop": 5
+                              }
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "kind": "buttons",
+            "id": "clear",
+            "buttons": [
+              {
+                "id": "clear-finished",
+                "label": "Clear finished",
+                "hint": null,
+                "enabled": true,
+                "why_disabled": null,
+                "role": "normal",
+                "action": {
+                  "kind": "command",
+                  "command": {
+                    "page": {
+                      "lumiadb": "clear_finished"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "repository",
+        "title": "Repository",
+        "items": [
+          {
+            "kind": "text",
+            "id": "text",
+            "text": "The repository is the list of files that this program knows: FFU images (the profile FFU of an unlock and the donor FFU are taken from it), Test Mode packages (Secure WIM) for label mode, and emergency programmers. Adding a file lists it; removing it takes it off the list and leaves the file where it is.",
+            "role": "body",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "buttons",
+            "id": "add",
+            "buttons": [
+              {
+                "id": "add-ffu",
+                "label": "Add existing FFU-file...",
+                "hint": null,
+                "enabled": true,
+                "why_disabled": null,
+                "role": "normal",
+                "action": {
+                  "kind": "pick_file",
+                  "dialog": {
+                    "mode": "open",
+                    "title": "Add existing FFU-file",
+                    "filters": [
+                      {
+                        "name": "FFU image",
+                        "extensions": [
+                          "ffu"
+                        ]
+                      },
+                      {
+                        "name": "All files",
+                        "extensions": [
+                          "*"
+                        ]
+                      }
+                    ],
+                    "file_name": null
+                  },
+                  "then": {
+                    "kind": "input",
+                    "input": {
+                      "file": "repository_ffu"
+                    }
+                  }
+                }
+              },
+              {
+                "id": "add-secwim",
+                "label": "Add existing Secure WIM-file...",
+                "hint": null,
+                "enabled": true,
+                "why_disabled": null,
+                "role": "normal",
+                "action": {
+                  "kind": "pick_file",
+                  "dialog": {
+                    "mode": "open",
+                    "title": "Add existing Secure WIM-file",
+                    "filters": [
+                      {
+                        "name": "Secure WIM images",
+                        "extensions": [
+                          "secwim"
+                        ]
+                      },
+                      {
+                        "name": "All files",
+                        "extensions": [
+                          "*"
+                        ]
+                      }
+                    ],
+                    "file_name": null
+                  },
+                  "then": {
+                    "kind": "input",
+                    "input": {
+                      "file": "repository_sec_wim"
+                    }
+                  }
+                }
+              },
+              {
+                "id": "import-emergency",
+                "label": "Import emergency files from folder...",
+                "hint": null,
+                "enabled": true,
+                "why_disabled": null,
+                "role": "normal",
+                "action": {
+                  "kind": "pick_file",
+                  "dialog": {
+                    "mode": "folder",
+                    "title": "Import emergency files from folder",
+                    "filters": [],
+                    "file_name": null
+                  },
+                  "then": {
+                    "kind": "input",
+                    "input": {
+                      "file": "repository_emergency"
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "kind": "text",
+            "id": "kept",
+            "text": "Kept in memory for this run only.",
+            "role": "hint",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "text",
+            "id": "ffus-title",
+            "text": "FFU-files",
+            "role": "strong",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "text",
+            "id": "ffus-none",
+            "text": "None.",
+            "role": "hint",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "text",
+            "id": "sec-wims-title",
+            "text": "Secure WIM-files",
+            "role": "strong",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "text",
+            "id": "sec-wims-none",
+            "text": "None.",
+            "role": "hint",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "text",
+            "id": "emergency-title",
+            "text": "Emergency programmers",
+            "role": "strong",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "text",
+            "id": "emergency-none",
+            "text": "None.",
+            "role": "hint",
+            "tone": "plain",
+            "help": null
+          }
+        ]
+      }
+    ]
+  },
+  "overlay": null,
+  "log": {
+    "shown": true,
+    "title": "Log",
+    "toggle": {
+      "id": "toggle-log",
+      "label": "Hide log",
+      "hint": null,
+      "enabled": true,
+      "why_disabled": null,
+      "role": "normal",
+      "action": {
+        "kind": "command",
+        "command": {
+          "set_show_log": false
+        }
+      }
+    },
+    "buttons": [
+      {
+        "id": "clear",
+        "label": "Clear",
+        "hint": null,
+        "enabled": true,
+        "why_disabled": null,
+        "role": "normal",
+        "action": {
+          "kind": "command",
+          "command": "clear_log"
+        }
+      },
+      {
+        "id": "copy",
+        "label": "Copy",
+        "hint": "Copy the whole log to the clipboard",
+        "enabled": true,
+        "why_disabled": null,
+        "role": "normal",
+        "action": {
+          "kind": "copy_log"
+        }
+      }
+    ],
+    "lines": [
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Connected device: Lumia"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Mode: Normal (Windows Phone OS)"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Operator: 000-DE"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Manufacturer Model Name: RM-976_eu_euro1_212"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Product Code: 059V1R8"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Firmware: 3058.50000.1425.0005"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "HWID: 6012"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Public ID: 3A 91 07 C4 5E 22 B8 6F 10 D3 47 8A 9C 01 6E F2 35 A8 4B 7D"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Bluetooth MAC: A8 A1 98 3C 51 0E"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "WLAN MAC 1: A8 A1 98 3C 51 0F"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Bootloader Security: Enabled"
+      },
+      {
+        "time": "00:00",
+        "severity": "info",
+        "text": "Simlock: Unlocked"
+      }
+    ]
+  }
+}

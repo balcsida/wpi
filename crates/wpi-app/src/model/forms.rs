@@ -5,6 +5,7 @@
 //! Each command goes through [`AppState::command`]; the operations that
 //! change the phone or files first ask through a [`Confirmation`].
 
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 use wpi_backup::{FileTargets, Job};
@@ -32,7 +33,8 @@ pub struct Confirmation {
 }
 
 /// One of the partitions that the pages take files for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Part {
     /// EFIESP.
     Efiesp,
@@ -160,7 +162,8 @@ pub struct DownloadForm {
 }
 
 /// The kinds of backup of the Backup page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BackupKind {
     /// The operating system into one archive.
     Archive,
@@ -171,7 +174,8 @@ pub enum BackupKind {
 }
 
 /// Which page an [`ImageForm`] is on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ImageCard {
     /// Unlock bootloader: the bootloader patch only.
     Unlock,
@@ -180,7 +184,8 @@ pub enum ImageCard {
 }
 
 /// Which file of an [`ImageForm`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ImageFile {
     /// EFIESP.
     Efiesp,
@@ -191,7 +196,8 @@ pub enum ImageFile {
 }
 
 /// What the user did on one of the pages of this module.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PageCommand {
     /// Unlock and Restore: switch the phone to flash mode and read it.
     ReadPhone,
@@ -1049,7 +1055,8 @@ pub struct Dialog {
 }
 
 /// A file or folder that a page asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FileChoice {
     /// The FFU image for the phone.
     Profile,

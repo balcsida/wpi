@@ -6,12 +6,12 @@ mod common;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use wpi_core::Mode;
-use wpi_core::sim::{EndlessWait, SimBus};
-use wpi_gui::demo::{DemoConfig, DemoLumia, DemoMode};
-use wpi_gui::model::{
+use wpi_app::demo::{DemoConfig, DemoLumia, DemoMode};
+use wpi_app::model::{
     AppState, Command, Connection, Engine, Event, InfoPage, Request, Screen, Sink, Target, Worker,
 };
+use wpi_core::Mode;
+use wpi_core::sim::{EndlessWait, SimBus};
 
 type Events = Arc<Mutex<Vec<Event>>>;
 
@@ -64,7 +64,7 @@ fn text_of(page: &InfoPage) -> String {
     text
 }
 
-fn finished(events: &[Event]) -> &wpi_gui::model::Outcome {
+fn finished(events: &[Event]) -> &wpi_app::model::Outcome {
     events
         .iter()
         .find_map(|event| match event {
@@ -177,7 +177,7 @@ fn the_phone_is_switched_off() {
     engine.poll();
     take(&events);
     engine.handle(Request::Switch(Target::Power(
-        wpi_gui::model::PowerAction::Off,
+        wpi_app::model::PowerAction::Off,
     )));
     let events = take(&events);
     assert!(finished(&events).success, "{events:#?}");

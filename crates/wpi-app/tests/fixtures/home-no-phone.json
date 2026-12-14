@@ -1,0 +1,485 @@
+{
+  "title": "Windows Phone Internals",
+  "phone_line": {
+    "text": "No phone connected",
+    "detail": null,
+    "busy": false
+  },
+  "badges": [
+    {
+      "id": "demo",
+      "text": "DEMO: simulated phone",
+      "tone": "warning"
+    }
+  ],
+  "mode": {
+    "id": "mode",
+    "label": null,
+    "options": [
+      {
+        "id": "simple",
+        "label": "Simple",
+        "hint": "A few tasks in plain words, with assistants that lead you through them."
+      },
+      {
+        "id": "advanced",
+        "label": "Advanced",
+        "hint": "Every page of the original program, and the log."
+      }
+    ],
+    "selected": 0,
+    "enabled": true,
+    "action": {
+      "kind": "input",
+      "input": "mode"
+    }
+  },
+  "navigation": [
+    {
+      "id": "pages",
+      "title": null,
+      "items": [
+        {
+          "id": "home",
+          "title": "Home",
+          "selected": true,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "home"
+            }
+          }
+        },
+        {
+          "id": "unlock_assistant",
+          "title": "Unlock",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "unlock_assistant"
+            }
+          }
+        },
+        {
+          "id": "restore_assistant",
+          "title": "Restore",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "restore_assistant"
+            }
+          }
+        },
+        {
+          "id": "backup",
+          "title": "Back up",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "backup"
+            }
+          }
+        },
+        {
+          "id": "download",
+          "title": "Get firmware",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "download"
+            }
+          }
+        },
+        {
+          "id": "help",
+          "title": "Help",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "help"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "status": [],
+  "page": {
+    "id": "home",
+    "title": "Home",
+    "cards": [
+      {
+        "id": "phone",
+        "title": "Your phone",
+        "items": [
+          {
+            "kind": "text",
+            "id": "headline",
+            "text": "No phone is connected.",
+            "role": "strong",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "doc",
+            "id": "help",
+            "blocks": [
+              {
+                "kind": "bullets",
+                "entries": [
+                  [
+                    {
+                      "text": "Connect the phone to this computer with a USB cable.",
+                      "style": "plain",
+                      "link": null
+                    }
+                  ],
+                  [
+                    {
+                      "text": "Windows needs the Lumia USB driver for the phone. It is installed with the original Windows Phone Internals or with the Windows Device Recovery Tool.",
+                      "style": "plain",
+                      "link": null
+                    }
+                  ],
+                  [
+                    {
+                      "text": "A phone that is switched off can be started in flash mode: hold Volume up while you connect the cable.",
+                      "style": "plain",
+                      "link": null
+                    }
+                  ],
+                  [
+                    {
+                      "text": "The phone is found by itself in every mode this program knows.",
+                      "style": "plain",
+                      "link": null
+                    }
+                  ]
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "tasks",
+        "title": "What do you want to do?",
+        "items": [
+          {
+            "kind": "list",
+            "id": "tasks",
+            "rows": [
+              {
+                "id": "unlock-the-boot-loader",
+                "items": [
+                  {
+                    "kind": "text",
+                    "id": "title",
+                    "text": "Unlock the boot loader",
+                    "role": "strong",
+                    "tone": "plain",
+                    "help": {
+                      "name": "Boot loader",
+                      "explanation": "The first program that runs when the phone starts. It checks that Windows is signed by Microsoft before it starts it. Unlocking the boot loader turns that check off, so that changed or other systems can start."
+                    }
+                  },
+                  {
+                    "kind": "text",
+                    "id": "explanation",
+                    "text": "Lets the phone start software that Microsoft did not sign, such as a changed Windows. Needed for root access and other systems.",
+                    "role": "body",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "text",
+                    "id": "status",
+                    "text": "Connect a phone first.",
+                    "role": "hint",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "buttons",
+                    "id": "open",
+                    "buttons": [
+                      {
+                        "id": "open",
+                        "label": "Unlock...",
+                        "hint": null,
+                        "enabled": true,
+                        "why_disabled": null,
+                        "role": "main",
+                        "action": {
+                          "kind": "command",
+                          "command": {
+                            "navigate": "unlock_assistant"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "restore-the-boot-loader",
+                "items": [
+                  {
+                    "kind": "text",
+                    "id": "title",
+                    "text": "Restore the boot loader",
+                    "role": "strong",
+                    "tone": "plain",
+                    "help": {
+                      "name": "Boot loader",
+                      "explanation": "The first program that runs when the phone starts. It checks that Windows is signed by Microsoft before it starts it. Unlocking the boot loader turns that check off, so that changed or other systems can start."
+                    }
+                  },
+                  {
+                    "kind": "text",
+                    "id": "explanation",
+                    "text": "Puts the original boot loader back after an unlock, so that the phone checks Windows again as it did when it was new.",
+                    "role": "body",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "text",
+                    "id": "status",
+                    "text": "Connect a phone first.",
+                    "role": "hint",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "buttons",
+                    "id": "open",
+                    "buttons": [
+                      {
+                        "id": "open",
+                        "label": "Restore...",
+                        "hint": null,
+                        "enabled": true,
+                        "why_disabled": null,
+                        "role": "main",
+                        "action": {
+                          "kind": "command",
+                          "command": {
+                            "navigate": "restore_assistant"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "back-up-the-phone",
+                "items": [
+                  {
+                    "kind": "text",
+                    "id": "title",
+                    "text": "Back up the phone",
+                    "role": "strong",
+                    "tone": "plain",
+                    "help": {
+                      "name": "Mass storage mode",
+                      "explanation": "A mode in which the phone shows up on the computer as a disk, so that its files can be read and changed. It only works after the boot loader was unlocked. Opening the disk needs extra rights on the computer."
+                    }
+                  },
+                  {
+                    "kind": "text",
+                    "id": "explanation",
+                    "text": "Copies the system, the apps and the data of the phone into files on this computer.",
+                    "role": "body",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "text",
+                    "id": "status",
+                    "text": "Connect a phone first.",
+                    "role": "hint",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "buttons",
+                    "id": "open",
+                    "buttons": [
+                      {
+                        "id": "open",
+                        "label": "Back up...",
+                        "hint": null,
+                        "enabled": true,
+                        "why_disabled": null,
+                        "role": "main",
+                        "action": {
+                          "kind": "command",
+                          "command": {
+                            "navigate": "backup"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "get-firmware",
+                "items": [
+                  {
+                    "kind": "text",
+                    "id": "title",
+                    "text": "Get firmware",
+                    "role": "strong",
+                    "tone": "plain",
+                    "help": {
+                      "name": "FFU",
+                      "explanation": "A Full Flash Update file: the complete stock firmware of a phone model, as the factory writes it. It is needed to unlock the boot loader and to bring a phone back to how it came from the factory. LumiaDB keeps the FFU files of most Lumia phones."
+                    }
+                  },
+                  {
+                    "kind": "text",
+                    "id": "explanation",
+                    "text": "Downloads the stock firmware of a Lumia and its emergency files from LumiaDB. Works without a phone.",
+                    "role": "body",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "text",
+                    "id": "status",
+                    "text": "Can start now.",
+                    "role": "body",
+                    "tone": "good",
+                    "help": null
+                  },
+                  {
+                    "kind": "buttons",
+                    "id": "open",
+                    "buttons": [
+                      {
+                        "id": "open",
+                        "label": "Get firmware...",
+                        "hint": null,
+                        "enabled": true,
+                        "why_disabled": null,
+                        "role": "main",
+                        "action": {
+                          "kind": "command",
+                          "command": {
+                            "navigate": "download"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "advanced-tools",
+                "items": [
+                  {
+                    "kind": "text",
+                    "id": "title",
+                    "text": "Advanced tools",
+                    "role": "strong",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "text",
+                    "id": "explanation",
+                    "text": "Every page of the original program: phone info, modes, flashing, dumps, root access and the log.",
+                    "role": "body",
+                    "tone": "plain",
+                    "help": null
+                  },
+                  {
+                    "kind": "text",
+                    "id": "status",
+                    "text": "In Advanced mode.",
+                    "role": "body",
+                    "tone": "good",
+                    "help": null
+                  },
+                  {
+                    "kind": "buttons",
+                    "id": "open",
+                    "buttons": [
+                      {
+                        "id": "open",
+                        "label": "Switch to Advanced mode",
+                        "hint": null,
+                        "enabled": true,
+                        "why_disabled": null,
+                        "role": "main",
+                        "action": {
+                          "kind": "command",
+                          "command": {
+                            "set_mode": "advanced"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "overlay": null,
+  "log": {
+    "shown": false,
+    "title": "Log",
+    "toggle": {
+      "id": "toggle-log",
+      "label": "Show log",
+      "hint": null,
+      "enabled": true,
+      "why_disabled": null,
+      "role": "normal",
+      "action": {
+        "kind": "command",
+        "command": {
+          "set_show_log": true
+        }
+      }
+    },
+    "buttons": [
+      {
+        "id": "clear",
+        "label": "Clear",
+        "hint": null,
+        "enabled": true,
+        "why_disabled": null,
+        "role": "normal",
+        "action": {
+          "kind": "command",
+          "command": "clear_log"
+        }
+      },
+      {
+        "id": "copy",
+        "label": "Copy",
+        "hint": "Copy the whole log to the clipboard",
+        "enabled": true,
+        "why_disabled": null,
+        "role": "normal",
+        "action": {
+          "kind": "copy_log"
+        }
+      }
+    ],
+    "lines": []
+  }
+}

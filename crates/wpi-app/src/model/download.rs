@@ -20,6 +20,7 @@
 //! to learn its product type and code: it takes what the Info page already
 //! read, and the user can type the rest.
 
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -428,7 +429,8 @@ impl LumiadbForm {
 }
 
 /// What the user did on the firmware part of the Download page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LumiadbCommand {
     /// The product type was typed.
     SetProductType(String),

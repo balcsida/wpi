@@ -139,12 +139,20 @@ impl<B: Bus> Worker<B> {
 
     /// Stops the background thread and waits until it has ended, which is
     /// after the operation that is running, if any.
-    pub fn stop(mut self) {
+    pub fn stop(self) {
+        self.finish();
+    }
+
+    /// Stops the background thread like [`stop`](Self::stop), and returns
+    /// the events that it sent until its end and that were not collected
+    /// yet: how the operation that was running has ended.
+    pub fn finish(mut self) -> Vec<Event> {
         self.requests = None;
         if let Some(thread) = self.thread.take() {
             // A thread that panicked has nothing more to say.
             let _ = thread.join();
         }
+        self.events.try_iter().collect()
     }
 }
 

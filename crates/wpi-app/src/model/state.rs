@@ -6,6 +6,7 @@
 //! thread, if any. The view draws the state and turns clicks into
 //! [`Command`]s; it decides nothing itself.
 
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -24,7 +25,8 @@ use super::operation::{Request, UNLOCKED_WARNING};
 use super::prefs::{Preferences, UiMode};
 
 /// A page of the program, as the navigation lists them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Screen {
     /// Home: the phone and the tasks. The first page in both modes.
     Home,
@@ -272,12 +274,15 @@ pub struct BackupForm {
 }
 
 /// What the user did on a screen.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Command {
     /// Go to a screen.
     Navigate(Screen),
     /// The disclaimer was accepted.
     AcceptDisclaimer,
+    /// Show the disclaimer again, from the link on Getting started.
+    ShowDisclaimer,
     /// Work with the phone in this socket.
     UsePhone(String),
     /// Read the info of the phone again, or try again to open it.
@@ -341,6 +346,11 @@ pub struct AppState {
     pub screen: Screen,
     /// Whether the disclaimer was accepted. Until it is, nothing else is shown.
     pub disclaimer_accepted: bool,
+    /// Whether the disclaimer is shown again, from the link on Getting
+    /// started.
+    pub disclaimer_open: bool,
+    /// Whether the program runs on the simulated phone. Set by the caller.
+    pub demo: bool,
     /// The phones on the bus.
     pub devices: Vec<BusDevice>,
     /// The phone that is worked with.
@@ -427,6 +437,8 @@ impl AppState {
         AppState {
             screen: Screen::Home,
             disclaimer_accepted,
+            disclaimer_open: false,
+            demo: false,
             devices: Vec::new(),
             connection: Connection::NoPhone,
             info: None,
@@ -746,6 +758,11 @@ impl AppState {
             Command::Assistant(command) => self.assistant_command(command),
             Command::AcceptDisclaimer => {
                 self.disclaimer_accepted = true;
+                self.disclaimer_open = false;
+                None
+            }
+            Command::ShowDisclaimer => {
+                self.disclaimer_open = true;
                 None
             }
             Command::UsePhone(socket) => Some(Request::Use(socket)),

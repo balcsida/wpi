@@ -16,14 +16,14 @@ use std::io::{self, Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use wpi_backup::{FileTargets, Job};
-use wpi_core::sim::{EndlessWait, SimBus};
-use wpi_core::{Bus, Mode};
-use wpi_gui::demo::{self, DemoConfig, DemoLumia, DemoMode};
-use wpi_gui::model::{
+use wpi_app::demo::{self, DemoConfig, DemoLumia, DemoMode};
+use wpi_app::model::{
     DiskRetry, Disks, Engine, Environment, Event, ImagePlan, MemoryDisks, Outcome, PartitionPlan,
     PowerAction, RelockPlan, RepoChange, Request, Settings, Sink, Target, UnlockPlan,
 };
+use wpi_backup::{FileTargets, Job};
+use wpi_core::sim::{EndlessWait, SimBus};
+use wpi_core::{Bus, Mode};
 use wpi_repo::{Config, FfuEntry};
 use wpi_storage::{Access, Candidate, DiskOpener, StreamDisk};
 
@@ -755,7 +755,7 @@ fn a_phone_that_leaves_during_a_custom_flash_ends_it() {
 // The repository
 // ---------------------------------------------------------------------------
 
-fn repository_of(events: &[Event]) -> &wpi_gui::model::RepositoryList {
+fn repository_of(events: &[Event]) -> &wpi_app::model::RepositoryList {
     events
         .iter()
         .rev()
@@ -835,7 +835,7 @@ fn a_file_that_the_repository_cannot_take_is_refused_with_the_reason() {
 #[test]
 fn the_worker_stops_a_backup_on_cancel() {
     use std::time::Duration;
-    use wpi_gui::model::Worker;
+    use wpi_app::model::Worker;
 
     let folder = tempfile::tempdir().unwrap();
     let target = folder.path().join("Data.bin");

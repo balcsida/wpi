@@ -34,6 +34,7 @@ wpi-storage = { path = "crates/wpi-storage" }
 wpi-customflash = { path = "crates/wpi-customflash" }
 wpi-repo = { path = "crates/wpi-repo" }
 wpi-lumiadb = { path = "crates/wpi-lumiadb" }
+wpi-app = { path = "crates/wpi-app" }
 
 # Third-party crates
 clap = { version = "4.6", features = ["derive"] }

@@ -1,10 +1,12 @@
 //! What the Manual mode screen offers: the modes a phone can be sent to from
 //! the mode it is in, with the words of the original.
 
+use serde::{Deserialize, Serialize};
 use wpi_core::Mode;
 
 /// Something that takes the phone off the bus without a mode to arrive in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PowerAction {
     /// Restart Windows.
     Restart,
@@ -13,12 +15,30 @@ pub enum PowerAction {
 }
 
 /// Where a choice on the Manual mode screen takes the phone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Target {
     /// Another mode.
-    Mode(Mode),
+    Mode(#[serde(with = "ModeName")] Mode),
     /// A restart, or off.
     Power(PowerAction),
+}
+
+/// How a [`Mode`] is written in the data for a front end. `wpi-core` has no
+/// serde in it, so the names are given here.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Mode", rename_all = "snake_case")]
+enum ModeName {
+    Normal,
+    Label,
+    BootManager,
+    Flash,
+    PhoneInfo,
+    Ufp,
+    SimpleIo,
+    QualcommDownload,
+    QualcommFlash,
+    MassStorage,
 }
 
 /// One choice on the Manual mode screen.

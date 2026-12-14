@@ -2,6 +2,7 @@
 //! Backup page, the custom ROM and partition cards of the Flash page, and
 //! the Download page.
 
+use serde::{Deserialize, Serialize};
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,7 +28,8 @@ pub struct PartitionPlan {
 }
 
 /// A change to the repository.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RepoChange {
     /// Add an FFU image. Its platform and versions are read from it.
     AddFfu(PathBuf),

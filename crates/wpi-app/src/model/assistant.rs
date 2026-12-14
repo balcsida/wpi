@@ -16,6 +16,7 @@ use super::prefs::UiMode;
 use super::state::{Activity, AppState, Command, Connection, Screen};
 use super::unlock::READING_TITLE;
 use super::{FileChoice, PageCommand, Request};
+use serde::{Deserialize, Serialize};
 
 /// Which assistant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -108,7 +109,8 @@ pub enum RawAccess {
 }
 
 /// What the user did in an assistant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AssistantCommand {
     /// From the checklist to the confirmation.
     Continue,
