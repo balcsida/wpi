@@ -10,6 +10,11 @@
 //!
 //! [`DemoBus`] puts a [`SimBus`] on the wall clock, so that the phone in the
 //! demo takes a moment to restart and a flash takes a moment to run.
+//!
+//! [`firmware`] is what the demo downloads in place of LumiaDB: the demo
+//! makes no network requests.
+
+pub mod firmware;
 
 use std::collections::VecDeque;
 use std::thread;
@@ -862,9 +867,11 @@ pub fn disk_image() -> Vec<u8> {
     image
 }
 
-/// The disks and the settings of the demo: the disk of the simulated phone
-/// while it is in mass storage mode, and empty settings in memory. Nothing
-/// of the computer is opened.
+/// The disks, the settings and the downloads of the demo: the disk of the
+/// simulated phone while it is in mass storage mode, empty settings in
+/// memory, and the made-up firmware of [`firmware`] in place of LumiaDB.
+/// Nothing of the computer is opened and no network request is made; what
+/// the demo downloads lands in a folder of its own in the temporary files.
 pub fn environment(bus: &DemoBus) -> crate::model::Environment {
     let sim = bus.sim().clone();
     let present = move || {
@@ -879,6 +886,7 @@ pub fn environment(bus: &DemoBus) -> crate::model::Environment {
         crate::model::Disks::new(crate::model::MemoryDisks::new(disk_image(), present)),
         crate::model::Settings::in_memory(wpi_repo::Config::default()),
     )
+    .with_downloads(firmware::downloads())
 }
 
 /// The USB product ID of the phone in mass storage mode.

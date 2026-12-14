@@ -5120,6 +5120,7 @@ dependencies = [
  "wpi-ffu",
  "wpi-gpt",
  "wpi-imagepatch",
+ "wpi-lumiadb",
  "wpi-patch",
  "wpi-repo",
  "wpi-storage",

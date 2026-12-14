@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use wpi_core::sim::{EndlessWait, SimBus};
 use wpi_gui::demo::{DemoConfig, DemoLumia, DemoMode};
 use wpi_gui::model::{
@@ -78,6 +78,8 @@ const WIDE: [f32; 2] = [1000.0, 720.0];
 const NARROW: [f32; 2] = [460.0, 640.0];
 /// For the long pages, so that their buttons at the bottom are in the picture.
 const TALL: [f32; 2] = [1000.0, 1800.0];
+/// The same for a narrow window, where the pages are longer still.
+const NARROW_TALL: [f32; 2] = [460.0, 2400.0];
 
 fn sim_bus() -> SimBus {
     let bus = SimBus::new();
@@ -518,6 +520,7 @@ fn facts(spec_b: bool, repository: bool) -> UnlockFacts {
         profile_supported: repository.then_some(true),
         donor_ffu: None,
         programmer: repository.then(|| PathBuf::from(r"C:\Repository\RM976_ede.hex")),
+        recovery_ffu: repository,
     }
 }
 
@@ -584,6 +587,38 @@ fn the_unlock_page_is_drawn_in_every_state() {
             .iter()
             .any(|line| line.contains(wpi_storage::access_hint()))
     );
+    // The point after which the phone is not simply as it was is named;
+    // the repository has an image to bring it back, so no warning.
+    assert!(
+        question
+            .lines
+            .iter()
+            .any(|line| line == wpi_gui::model::forms::NO_EASY_RETURN)
+    );
+    assert!(
+        !question
+            .lines
+            .iter()
+            .any(|line| line.starts_with("Warning"))
+    );
+    let mut bare = read(
+        DemoMode::Flash,
+        Screen::UnlockBootloader,
+        UnlockFacts {
+            recovery_ffu: false,
+            ..facts(true, true)
+        },
+    );
+    page(&mut bare, PageCommand::StartUnlock);
+    let warned = bare.confirmation.expect("the user is asked");
+    assert!(
+        warned
+            .lines
+            .iter()
+            .any(|line| line.starts_with("Warning: No complete FFU image")),
+        "{:?}",
+        warned.lines
+    );
     draw("unlock-confirm", asking.clone(), TALL, egui::Theme::Light);
     assert!(matches!(
         asking.clone().command(Command::Confirm),
@@ -619,6 +654,7 @@ fn the_unlock_page_is_drawn_in_every_state() {
         path,
         fits: Ok(true),
         supported: Ok(false),
+        complete: true,
     })));
     assert!(chosen.needs_donor());
     draw(
@@ -636,6 +672,7 @@ fn the_unlock_page_is_drawn_in_every_state() {
         path,
         fits: Ok(false),
         supported: Ok(true),
+        complete: false,
     })));
     assert!(!other.unlock_readiness(false).ready());
     draw("unlock-other-phone", other, TALL, egui::Theme::Light);
@@ -929,9 +966,11 @@ fn the_download_page_shows_the_repository() {
         Some(Request::ListRepository)
     );
     draw("download-reading", state.clone(), TALL, egui::Theme::Light);
-    let mut harness = harness(state.clone(), WIDE, egui::Theme::Light);
+    let mut harness = harness(state.clone(), TALL, egui::Theme::Light);
     harness.run_steps(2);
-    harness.get_by_label_contains("not available in this version");
+    // The downloads come first, the repository under them.
+    harness.get_by_label_contains("Files provided by LumiaDB");
+    harness.get_by_label("Reading the repository...");
 
     state.apply(Event::Repository(Box::default()));
     draw("download-empty", state.clone(), TALL, egui::Theme::Light);
@@ -966,10 +1005,11 @@ fn the_download_page_shows_the_repository() {
         last_change: vec!["File \"RM976.secwim\" was added to the repository.".to_owned()],
     })));
     draw("download-list", state.clone(), TALL, egui::Theme::Light);
+    // Tall, so that the repository under the downloads is in the picture.
     draw(
         "download-list-narrow",
         state.clone(),
-        NARROW,
+        NARROW_TALL,
         egui::Theme::Dark,
     );
     assert_eq!(
@@ -1014,4 +1054,526 @@ fn manual_mode_takes_a_test_mode_package_for_label_mode() {
         [1000.0, 1100.0],
         egui::Theme::Dark,
     );
+}
+
+// ---------------------------------------------------------------------------
+// The firmware downloads of the Download page
+// ---------------------------------------------------------------------------
+
+use wpi_gui::demo::firmware;
+use wpi_gui::model::{
+    DownloadRow, DownloadState, FileChoice, LumiadbCommand, LumiadbEvent, LumiadbRequest,
+};
+use wpi_lumiadb::search::FoundKind;
+
+fn lumiadb(state: &mut AppState, command: LumiadbCommand) -> Option<Request> {
+    page(state, PageCommand::Lumiadb(command))
+}
+
+fn lumiadb_action(command: LumiadbCommand) -> Action {
+    Action::Command(Command::Page(PageCommand::Lumiadb(command)))
+}
+
+/// The Download page a moment after it was opened: the repository was read
+/// and the downloads told their folder.
+fn download_page(start: Option<DemoMode>) -> AppState {
+    let (mut state, _) = with_phone(start, Screen::Download);
+    state.apply(Event::Repository(Box::default()));
+    state.apply(Event::Lumiadb(LumiadbEvent::Folder(PathBuf::from(
+        r"C:\ProgramData\WPinternals\Repository",
+    ))));
+    state
+}
+
+/// Searches, and answers with what the catalog of the demo has and with
+/// sizes as real files have them.
+fn searched(state: &mut AppState) {
+    let Some(Request::Lumiadb(LumiadbRequest::Search {
+        serial,
+        product_type,
+        product_code,
+    })) = lumiadb(state, LumiadbCommand::Search)
+    else {
+        panic!("the search was not asked for");
+    };
+    let devices = wpi_lumiadb::catalog::parse_catalog(firmware::CATALOG).unwrap();
+    let found = wpi_lumiadb::search::find_files(
+        &devices,
+        &firmware::hosts(),
+        Some(&product_type),
+        Some(&product_code),
+    );
+    let urls: Vec<String> = found.files.iter().map(|file| file.url.clone()).collect();
+    state.apply(Event::Lumiadb(LumiadbEvent::Found {
+        serial,
+        status: found.status.clone(),
+        search: Box::new(found),
+    }));
+    let sizes = [1_503_238_553u64, 1_288_490_188, 5_452_595, 1_610_612_736];
+    for (url, size) in urls.into_iter().zip(sizes) {
+        state.apply(Event::Lumiadb(LumiadbEvent::Size {
+            serial,
+            url,
+            size: Some(size),
+        }));
+    }
+}
+
+fn download_row(id: u64, kind: FoundKind, name: &str, partial: bool) -> DownloadRow {
+    DownloadRow {
+        id,
+        kind,
+        name: name.to_owned(),
+        url: format!("demo://lumiadb.invalid/files/RM-976/{name}"),
+        folder: PathBuf::from(r"C:\ProgramData\WPinternals\Repository\RM-976"),
+        partial,
+        state: DownloadState::Waiting,
+        done: 0,
+        total: 0,
+        speed: None,
+        stopping: false,
+    }
+}
+
+fn queue(state: &mut AppState, row: DownloadRow) {
+    state.apply(Event::Lumiadb(LumiadbEvent::Queued(Box::new(row))));
+}
+
+fn progress(state: &mut AppState, id: u64, checking: bool, done: u64, total: u64) {
+    state.apply(Event::Lumiadb(LumiadbEvent::Progress {
+        id,
+        checking,
+        done,
+        total,
+        speed: (!checking).then_some(2_621_440),
+    }));
+}
+
+fn ends(state: &mut AppState, id: u64, bytes: Option<u64>, end: DownloadState) {
+    if let Some(bytes) = bytes {
+        state.apply(Event::Lumiadb(LumiadbEvent::Saved { id, bytes }));
+    }
+    state.apply(Event::Lumiadb(LumiadbEvent::State { id, state: end }));
+}
+
+const DEMO_FFU: &str = "RM976_3058.50000.1425.0005_demo.ffu";
+const DEMO_OLD_FFU: &str = "RM976_1028.3562.1407.0001_demo.ffu";
+
+#[test]
+fn the_download_page_is_drawn_before_a_search() {
+    // Without a phone the fields are empty, and nothing is listed.
+    let state = download_page(None);
+    assert_eq!(state.lumiadb.product_type, "");
+    draw(
+        "download-firmware-empty",
+        state.clone(),
+        TALL,
+        egui::Theme::Light,
+    );
+    draw(
+        "download-firmware-empty-narrow",
+        state.clone(),
+        NARROW_TALL,
+        egui::Theme::Dark,
+    );
+    let mut harness = harness(state, TALL, egui::Theme::Light);
+    harness.run_steps(2);
+    assert_eq!(
+        harness.get_by_label("Product type").value().as_deref(),
+        Some("")
+    );
+    harness.get_by_label("Product code");
+    harness.get_by_label_contains(r"C:\ProgramData\WPinternals\Repository");
+    assert!(harness.query_by_label("Search results").is_none());
+    assert!(harness.query_by_label("Downloads").is_none());
+
+    // Every control tells the model what was done.
+    harness.get_by_label("Product type").focus();
+    harness.run_steps(2);
+    harness.get_by_label("Product type").type_text("RM-1085");
+    harness.run_steps(2);
+    harness
+        .get_by_label("Download only the needed part of an FFU-file")
+        .click();
+    harness.run_steps(2);
+    harness.get_by_label("Choose another folder...").click();
+    harness.run_steps(2);
+    harness.get_by_label("Search").click();
+    harness.run_steps(2);
+    harness.get_by_label("Download all").click();
+    harness.run_steps(2);
+    let actions = &harness.state().actions;
+    for wanted in [
+        lumiadb_action(LumiadbCommand::SetProductType("RM-1085".to_owned())),
+        // It is on at the start, so the click takes it off.
+        lumiadb_action(LumiadbCommand::SetPartial(false)),
+        Action::Pick(FileChoice::DownloadFolder),
+        lumiadb_action(LumiadbCommand::Search),
+        lumiadb_action(LumiadbCommand::DownloadAll),
+    ] {
+        assert!(
+            actions.contains(&wanted),
+            "{wanted:?} is not in {actions:?}"
+        );
+    }
+
+    // With a phone that told them, the type and the code are filled in.
+    let state = download_page(Some(DemoMode::Normal));
+    draw(
+        "download-firmware-phone",
+        state.clone(),
+        TALL,
+        egui::Theme::Dark,
+    );
+    let mut harness = self::harness(state, TALL, egui::Theme::Light);
+    harness.run_steps(2);
+    assert_eq!(
+        harness.get_by_label("Product type").value().as_deref(),
+        Some("RM-976")
+    );
+    assert_eq!(
+        harness.get_by_label("Product code").value().as_deref(),
+        Some("059V1R8")
+    );
+}
+
+#[test]
+fn the_search_results_are_listed() {
+    let mut state = download_page(Some(DemoMode::Normal));
+
+    // While the answer is on its way.
+    let mut searching = state.clone();
+    assert!(lumiadb(&mut searching, LumiadbCommand::Search).is_some());
+    draw(
+        "download-searching",
+        searching.clone(),
+        WIDE,
+        egui::Theme::Light,
+    );
+    let mut harness = harness(searching, TALL, egui::Theme::Light);
+    harness.run_steps(2);
+    harness.get_by_label("Searching LumiaDB...");
+
+    searched(&mut state);
+    draw("download-results", state.clone(), TALL, egui::Theme::Light);
+    draw(
+        "download-results-narrow",
+        state.clone(),
+        NARROW_TALL,
+        egui::Theme::Dark,
+    );
+    let mut harness = self::harness(state.clone(), TALL, egui::Theme::Light);
+    harness.run_steps(2);
+    harness.get_by_label("Search results");
+    harness.get_by_label("FFU-files, newest first");
+    harness.get_by_label("Emergency files");
+    assert!(harness.query_by_label("Engineering SBL3").is_none());
+    harness.get_by_label("1.3 GB");
+    harness.get_by_label("5.1 MB");
+    // Nothing is ticked, so there is nothing to download yet.
+    assert!(
+        harness
+            .get_by_label("Download selected")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness
+        .get_by_label(format!("{DEMO_FFU}  (8.10.14234.375)").as_str())
+        .click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .state()
+            .actions
+            .contains(&lumiadb_action(LumiadbCommand::Select(0, true)))
+    );
+
+    // With a file ticked, the button asks for its download.
+    lumiadb(&mut state, LumiadbCommand::Select(0, true));
+    lumiadb(&mut state, LumiadbCommand::Select(2, true));
+    draw(
+        "download-results-ticked",
+        state.clone(),
+        TALL,
+        egui::Theme::Dark,
+    );
+    let mut harness = self::harness(state.clone(), TALL, egui::Theme::Light);
+    harness.run_steps(2);
+    harness.get_by_label("Download selected").click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .state()
+            .actions
+            .contains(&lumiadb_action(LumiadbCommand::DownloadSelected))
+    );
+    assert!(matches!(
+        lumiadb(&mut state, LumiadbCommand::DownloadSelected),
+        Some(Request::Lumiadb(LumiadbRequest::Start { files, partial: true, .. }))
+            if files.len() == 2
+    ));
+
+    // A search that found nothing says so in the place of the list.
+    let mut nothing = download_page(None);
+    lumiadb(
+        &mut nothing,
+        LumiadbCommand::SetProductType("RM-999".to_owned()),
+    );
+    let Some(Request::Lumiadb(LumiadbRequest::Search { serial, .. })) =
+        lumiadb(&mut nothing, LumiadbCommand::Search)
+    else {
+        panic!("the search was not asked for");
+    };
+    nothing.apply(Event::Lumiadb(LumiadbEvent::SearchFailed {
+        serial,
+        text: "LumiaDB could not be reached (no route to the server). Check the internet \
+               connection and search again."
+            .to_owned(),
+    }));
+    draw(
+        "download-search-failed",
+        nothing.clone(),
+        WIDE,
+        egui::Theme::Light,
+    );
+    // Tall, so that the text under the buttons is in the picture.
+    draw(
+        "download-search-failed-narrow",
+        nothing.clone(),
+        NARROW_TALL,
+        egui::Theme::Dark,
+    );
+    // And the window as small as it gets.
+    draw(
+        "download-firmware-small",
+        nothing,
+        NARROW,
+        egui::Theme::Dark,
+    );
+}
+
+/// The list of downloads with one of every kind that waits or runs.
+fn running_downloads() -> AppState {
+    let mut state = download_page(Some(DemoMode::Normal));
+    searched(&mut state);
+    queue(
+        &mut state,
+        download_row(1, FoundKind::Emergency, "RM-976.zip", false),
+    );
+    progress(&mut state, 1, false, 5_452_595, 5_452_595);
+    ends(
+        &mut state,
+        1,
+        Some(5_452_595),
+        DownloadState::Done("Added emergency files for 1 product type.".to_owned()),
+    );
+    // A complete image on its way.
+    queue(&mut state, download_row(2, FoundKind::Ffu, DEMO_FFU, false));
+    progress(&mut state, 2, false, 631_360_192, 1_503_238_553);
+    // The part of an image, before the server told how much it is.
+    queue(
+        &mut state,
+        download_row(
+            3,
+            FoundKind::Ffu,
+            "RM976_3058.50000.1425.0003_demo_global.ffu",
+            true,
+        ),
+    );
+    state.apply(Event::Lumiadb(LumiadbEvent::State {
+        id: 3,
+        state: DownloadState::Downloading,
+    }));
+    // An image that is being checked.
+    queue(
+        &mut state,
+        download_row(4, FoundKind::Ffu, DEMO_OLD_FFU, false),
+    );
+    progress(&mut state, 4, true, 966_367_641, 1_288_490_188);
+    // And one that waits for its turn.
+    queue(
+        &mut state,
+        download_row(5, FoundKind::Sbl3, "RM976_demo_ENG_SBL3.bin", false),
+    );
+    state
+}
+
+#[test]
+fn a_running_download_is_drawn() {
+    let state = running_downloads();
+    assert!(state.lumiadb.is_active());
+    draw("download-running", state.clone(), TALL, egui::Theme::Light);
+    draw(
+        "download-running-narrow",
+        state.clone(),
+        NARROW_TALL,
+        egui::Theme::Dark,
+    );
+    let mut harness = harness(state.clone(), TALL, egui::Theme::Light);
+    harness.run_steps(2);
+    harness.get_by_label("Downloads");
+    harness.get_by_label(DEMO_FFU);
+    // Bytes done of the total, and the speed.
+    harness.get_by_label("602.1 MB of 1.3 GB, 2.5 MB/s");
+    harness.get_by_label("(needed part only)");
+    harness.get_by_label("Checking");
+    harness.get_by_label("Waiting");
+    harness.get_by_label("Added emergency files for 1 product type.");
+    // Every download that waits or runs can be stopped.
+    let stops: Vec<_> = harness.get_all_by_label("Stop").collect();
+    assert_eq!(stops.len(), 4);
+    stops[0].click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .state()
+            .actions
+            .contains(&lumiadb_action(LumiadbCommand::Stop(2)))
+    );
+
+    // Asked to stop, it says so until it has noticed.
+    let mut stopping = state;
+    assert_eq!(
+        lumiadb(&mut stopping, LumiadbCommand::Stop(2)),
+        Some(Request::Lumiadb(LumiadbRequest::Stop(2)))
+    );
+    draw(
+        "download-stopping",
+        stopping.clone(),
+        TALL,
+        egui::Theme::Light,
+    );
+    let mut harness = self::harness(stopping, TALL, egui::Theme::Light);
+    harness.run_steps(2);
+    assert!(
+        harness
+            .get_by_label("Stopping...")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    // The downloads go on while another page is looked at, next to an
+    // operation on the phone.
+    let mut elsewhere = running_downloads();
+    elsewhere.command(Command::Navigate(Screen::Info));
+    elsewhere.apply(Event::Started {
+        title: "Switching to Flash mode...".to_owned(),
+    });
+    progress(&mut elsewhere, 2, false, 900_000_000, 1_503_238_553);
+    assert!(elsewhere.lumiadb.is_active());
+    elsewhere.command(Command::Navigate(Screen::Download));
+    // The page does not wait for the phone: a search is asked for at once.
+    assert!(!elsewhere.can_start());
+    assert!(matches!(
+        lumiadb(&mut elsewhere, LumiadbCommand::Search),
+        Some(Request::Lumiadb(LumiadbRequest::Search { .. }))
+    ));
+    draw(
+        "download-running-during-operation",
+        elsewhere,
+        TALL,
+        egui::Theme::Dark,
+    );
+}
+
+#[test]
+fn a_failed_download_is_drawn() {
+    let mut state = download_page(Some(DemoMode::Normal));
+    searched(&mut state);
+    queue(&mut state, download_row(1, FoundKind::Ffu, DEMO_FFU, false));
+    progress(&mut state, 1, false, 631_360_192, 1_503_238_553);
+    ends(
+        &mut state,
+        1,
+        None,
+        DownloadState::Failed(
+            "No connection to LumiaDB (the server did not answer). Check the internet \
+             connection and start the download again: it goes on where it stopped."
+                .to_owned(),
+        ),
+    );
+    queue(
+        &mut state,
+        download_row(2, FoundKind::Ffu, DEMO_OLD_FFU, false),
+    );
+    ends(
+        &mut state,
+        2,
+        None,
+        DownloadState::Failed(format!(
+            "The download is damaged. What arrived of \"{DEMO_OLD_FFU}\" does not match the \
+             checksums in the FFU-image. Try again."
+        )),
+    );
+    queue(
+        &mut state,
+        download_row(3, FoundKind::Emergency, "RM-976.zip", false),
+    );
+    progress(&mut state, 3, false, 2_097_152, 5_452_595);
+    ends(&mut state, 3, None, DownloadState::Stopped);
+    queue(
+        &mut state,
+        download_row(
+            4,
+            FoundKind::Ffu,
+            "RM976_3058.50000.1425.0005_demo.ffupart",
+            true,
+        ),
+    );
+    ends(
+        &mut state,
+        4,
+        Some(27_262_976),
+        DownloadState::Done(
+            "\"RM976_3058.50000.1425.0005_demo.ffupart\" was added to the repository. It holds \
+             the part of the FFU-file that unlocking and Mass Storage mode need."
+                .to_owned(),
+        ),
+    );
+    // Nothing waits or runs any more.
+    assert!(!state.lumiadb.is_active());
+    draw("download-failed", state.clone(), TALL, egui::Theme::Light);
+    draw(
+        "download-failed-narrow",
+        state.clone(),
+        NARROW_TALL,
+        egui::Theme::Dark,
+    );
+
+    let mut harness = harness(state.clone(), TALL, egui::Theme::Light);
+    harness.run_steps(2);
+    // The reason, and what is left of what arrived.
+    harness.get_by_label_contains("No connection to LumiaDB (the server did not answer).");
+    harness.get_by_label_contains("The download is damaged.");
+    harness.get_by_label("Stopped");
+    harness.get_by_label("602.1 MB of 1.3 GB");
+    harness.get_by_label("26 MB");
+    assert!(harness.query_by_label("Stop").is_none());
+    // The two that failed and the one that was stopped can be started again.
+    let again: Vec<_> = harness.get_all_by_label("Start again").collect();
+    assert_eq!(again.len(), 3);
+    again[0].click();
+    harness.run_steps(2);
+    harness.get_by_label("Clear finished").click();
+    harness.run_steps(2);
+    let actions = &harness.state().actions;
+    assert!(
+        actions.contains(&lumiadb_action(LumiadbCommand::Restart(1))),
+        "{actions:?}"
+    );
+    assert!(
+        actions.contains(&lumiadb_action(LumiadbCommand::ClearFinished)),
+        "{actions:?}"
+    );
+
+    // Starting again is asked of the downloader, and clearing empties the list.
+    assert_eq!(
+        lumiadb(&mut state, LumiadbCommand::Restart(1)),
+        Some(Request::Lumiadb(LumiadbRequest::Restart(1)))
+    );
+    assert_eq!(
+        lumiadb(&mut state, LumiadbCommand::ClearFinished),
+        Some(Request::Lumiadb(LumiadbRequest::Forget(vec![1, 2, 3, 4])))
+    );
+    assert!(state.lumiadb.downloads.is_empty());
 }

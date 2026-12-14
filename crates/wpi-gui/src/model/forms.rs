@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use wpi_backup::{FileTargets, Job};
 use wpi_core::Mode;
 
+use super::download::LumiadbCommand;
 use super::event::Severity;
 use super::modes::mode_name;
 use super::operation::Request;
@@ -150,7 +151,8 @@ pub struct CustomFlashForm {
     pub parts: PartFiles,
 }
 
-/// What the Download page holds.
+/// What the repository part of the Download page holds. The firmware
+/// downloads are in [`LumiadbForm`](super::LumiadbForm).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DownloadForm {
     /// The repository, once it was listed.
@@ -237,6 +239,8 @@ pub enum PageCommand {
     ListRepository,
     /// Add to the repository or remove from it.
     ChangeRepository(RepoChange),
+    /// The firmware downloads of the Download page.
+    Lumiadb(LumiadbCommand),
     /// The Test Mode package for label mode, or none.
     ChooseTestModePackage(Option<PathBuf>),
 }
@@ -265,7 +269,8 @@ pub const PROFILE_MISSING: &str = "No profile FFU has been found in the reposito
 /// What the original says when the donor FFU is missing.
 pub const DONOR_MISSING: &str = "The OS version of the selected FFU is not supported. Select a donor-FFU with a supported OS version.";
 
-/// The line that the pages that open the disk of the phone show.
+/// The line that the backup pages show: they only read the disk of the
+/// phone, so a refusal changes nothing.
 pub fn raw_disk_note() -> String {
     format!(
         "The disk of the phone is opened directly in Mass Storage mode. That needs the right to \
@@ -274,6 +279,25 @@ pub fn raw_disk_note() -> String {
     )
 }
 
+/// The line that the pages show whose operations change the phone and open
+/// its disk on the way. The right is checked before the first change, but
+/// the disk itself only shows up after the phone has been changed and
+/// restarted.
+pub fn raw_disk_write_note() -> String {
+    format!(
+        "The disk of the phone is opened directly in Mass Storage mode. That needs the right to \
+         open disks: {}. Without it the operation does not start. When the disk does not show up \
+         later, you are asked to try again.",
+        wpi_storage::access_hint()
+    )
+}
+
+/// What the unlock confirmation says about the point after which the phone
+/// is not simply as it was.
+pub const NO_EASY_RETURN: &str = "After the first step the boot configuration of the phone is \
+     changed. If a later step fails, the phone may not start Windows until the bootloader is \
+     restored or its stock FFU image is flashed in flash mode.";
+
 /// The line about where the volumes of the phone are reached.
 fn volumes_line(mounted: &Option<PathBuf>) -> String {
     match mounted {
@@ -281,7 +305,7 @@ fn volumes_line(mounted: &Option<PathBuf>) -> String {
             "The volumes of the phone are reached where the system mounted them: {}",
             root.display()
         ),
-        None => raw_disk_note(),
+        None => raw_disk_write_note(),
     }
 }
 
@@ -708,6 +732,7 @@ impl AppState {
                 self.can_start()
                     .then_some(Request::ChangeRepository(change))
             }
+            PageCommand::Lumiadb(command) => self.lumiadb_command(command),
             PageCommand::ChooseTestModePackage(path) => {
                 self.test_mode_package = path;
                 None
@@ -775,6 +800,14 @@ impl AppState {
         lines.push(
             "The phone restarts several times; keep it connected until this ends.".to_owned(),
         );
+        lines.push(NO_EASY_RETURN.to_owned());
+        let chosen_complete = |check: &Option<FfuCheck>| check.as_ref().is_some_and(|c| c.complete);
+        if !facts.recovery_ffu
+            && !chosen_complete(&self.unlock.profile_check)
+            && !chosen_complete(&self.unlock.donor_check)
+        {
+            lines.push(format!("Warning: {}", wpi_unlock::recovery_warning()));
+        }
         let plan = UnlockPlan {
             spec_b: facts.spec_b,
             profile_ffu: profile,
@@ -1015,6 +1048,8 @@ pub enum FileChoice {
     RepositorySecWim,
     /// A folder to import emergency files from.
     RepositoryEmergency,
+    /// The folder for the firmware downloads.
+    DownloadFolder,
     /// The Test Mode package for label mode.
     TestModePackage,
 }
@@ -1104,6 +1139,11 @@ impl FileChoice {
             FileChoice::RepositoryFfu => (Open, "Add existing FFU-file", FFU),
             FileChoice::RepositorySecWim => (Open, "Add existing Secure WIM-file", SECWIM),
             FileChoice::RepositoryEmergency => (Folder, "Import emergency files from folder", None),
+            FileChoice::DownloadFolder => (
+                Folder,
+                "Select the destination location for the downloaded files",
+                None,
+            ),
             FileChoice::TestModePackage => (
                 Open,
                 "Select the Test Mode package (Secure WIM) for this phone",
@@ -1140,6 +1180,7 @@ impl FileChoice {
             FileChoice::RepositoryEmergency => {
                 PageCommand::ChangeRepository(RepoChange::ImportEmergency(path))
             }
+            FileChoice::DownloadFolder => PageCommand::Lumiadb(LumiadbCommand::ChooseFolder(path)),
             FileChoice::TestModePackage => PageCommand::ChooseTestModePackage(Some(path)),
         }
     }

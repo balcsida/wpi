@@ -5,16 +5,18 @@ use std::path::PathBuf;
 
 use egui::{RichText, Ui};
 use wpi_core::Mode;
+use wpi_lumiadb::search::FoundKind;
 
 use super::Action;
 use super::screens::{card, title, wrapped};
 use crate::content;
-use crate::model::forms::raw_disk_note;
+use crate::model::ffu::human_size;
+use crate::model::forms::{raw_disk_note, raw_disk_write_note};
 use crate::model::info::mode_title;
 use crate::model::state::CONNECT_FIRST;
 use crate::model::{
-    AppState, BackupKind, Command, FileChoice, ImageCard, ImageFile, PageCommand, Part, Readiness,
-    RepoChange, RepositoryFile,
+    AppState, BackupKind, Command, DownloadRow, DownloadState, FileChoice, ImageCard, ImageFile,
+    LumiadbCommand, PageCommand, Part, Readiness, RepoChange, RepositoryFile,
 };
 
 fn page(actions: &mut Vec<Action>, command: PageCommand) {
@@ -418,7 +420,7 @@ fn root_readiness(state: &AppState) -> Readiness {
         readiness.blockers.push(CONNECT_FIRST.to_owned());
     }
     if state.unlock.mounted.is_none() {
-        readiness.notes.push(raw_disk_note());
+        readiness.notes.push(raw_disk_write_note());
     }
     readiness
 }
@@ -671,13 +673,9 @@ pub fn custom_flashes(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) 
 
 /// Platform → Download.
 pub fn download(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
-    card(ui, |ui| {
-        title(ui, "Download");
-        wrapped(
-            ui,
-            RichText::new(crate::model::Planned::Download.description()).strong(),
-        );
-    });
+    download_search(ui, state, actions);
+    download_results(ui, state, actions);
+    download_list(ui, state, actions);
     card(ui, |ui| {
         title(ui, "Repository");
         wrapped(ui, content::REPOSITORY);
@@ -788,6 +786,230 @@ fn repository_list(
             format!("{} (file is missing)", file.about)
         };
         wrapped(ui, RichText::new(about).weak());
+    }
+}
+
+fn lumiadb(actions: &mut Vec<Action>, command: LumiadbCommand) {
+    page(actions, PageCommand::Lumiadb(command));
+}
+
+/// A row of the grid with a name and a text field. The text lives in the
+/// state: the field shows a copy, and what was typed into it is returned.
+fn download_field(ui: &mut Ui, name: &str, example: &str, text: &str) -> Option<String> {
+    let label = ui.label(name);
+    let mut typed = text.to_owned();
+    let field = egui::TextEdit::singleline(&mut typed)
+        .hint_text(example)
+        .desired_width(150.0);
+    let changed = ui.add(field).labelled_by(label.id).changed();
+    ui.end_row();
+    changed.then_some(typed)
+}
+
+/// The phone to look up, how and where to download, and the two buttons.
+/// None of it waits for the phone: a download runs next to an operation.
+fn download_search(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
+    let form = &state.lumiadb;
+    card(ui, |ui| {
+        title(ui, "Download");
+        wrapped(ui, content::DOWNLOAD);
+        ui.add_space(6.0);
+        // A grid keeps the two fields under each other in a narrow window.
+        egui::Grid::new("download phone")
+            .num_columns(2)
+            .show(ui, |ui| {
+                if let Some(typed) =
+                    download_field(ui, "Product type", "RM-1077", &form.product_type)
+                {
+                    lumiadb(actions, LumiadbCommand::SetProductType(typed));
+                }
+                if let Some(typed) =
+                    download_field(ui, "Product code", "059X159", &form.product_code)
+                {
+                    lumiadb(actions, LumiadbCommand::SetProductCode(typed));
+                }
+            });
+        wrapped(ui, RichText::new(content::DOWNLOAD_FIELDS).weak());
+
+        ui.add_space(8.0);
+        let mut partial = form.partial;
+        if ui
+            .checkbox(&mut partial, "Download only the needed part of an FFU-file")
+            .changed()
+        {
+            lumiadb(actions, LumiadbCommand::SetPartial(partial));
+        }
+        wrapped(ui, RichText::new(content::DOWNLOAD_PARTIAL).weak());
+
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Download folder:");
+            if let Some(folder) = &form.folder {
+                monospace(ui, folder);
+            }
+            if ui.button("Choose another folder...").clicked() {
+                actions.push(Action::Pick(FileChoice::DownloadFolder));
+            }
+        });
+
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(!form.searching, egui::Button::new("Search"))
+                .clicked()
+            {
+                lumiadb(actions, LumiadbCommand::Search);
+            }
+            let all = egui::Button::new(RichText::new("Download all").strong());
+            if ui.add_enabled(!form.searching, all).clicked() {
+                lumiadb(actions, LumiadbCommand::DownloadAll);
+            }
+        });
+        if let Some(status) = &form.status {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if form.searching {
+                    ui.spinner();
+                }
+                ui.label(status.as_str());
+            });
+        }
+    });
+}
+
+/// What the last search found, to tick and download.
+fn download_results(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
+    let form = &state.lumiadb;
+    if form.found.is_empty() {
+        return;
+    }
+    card(ui, |ui| {
+        title(ui, "Search results");
+        for (kind, heading) in [
+            (FoundKind::Ffu, "FFU-files, newest first"),
+            (FoundKind::Emergency, "Emergency files"),
+            (FoundKind::Sbl3, "Engineering SBL3"),
+        ] {
+            let mut rows = form
+                .found
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.file.kind == kind)
+                .peekable();
+            if rows.peek().is_none() {
+                continue;
+            }
+            ui.label(RichText::new(heading).strong());
+            for (index, row) in rows {
+                ui.horizontal_wrapped(|ui| {
+                    let mut selected = row.selected;
+                    if ui.checkbox(&mut selected, row.file.name.as_str()).changed() {
+                        lumiadb(actions, LumiadbCommand::Select(index, selected));
+                    }
+                    if let Some(size) = row.size {
+                        // In one piece: a narrow window broke it between
+                        // the number and the unit.
+                        ui.add(egui::Label::new(RichText::new(human_size(size)).weak()).extend());
+                    }
+                });
+            }
+            ui.add_space(6.0);
+        }
+        let selected = egui::Button::new(RichText::new("Download selected").strong());
+        if ui.add_enabled(form.any_selected(), selected).clicked() {
+            lumiadb(actions, LumiadbCommand::DownloadSelected);
+        }
+    });
+}
+
+/// The downloads: those that wait or run, and those that have ended.
+fn download_list(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
+    let form = &state.lumiadb;
+    if form.downloads.is_empty() {
+        return;
+    }
+    card(ui, |ui| {
+        title(ui, "Downloads");
+        wrapped(
+            ui,
+            RichText::new(
+                "The files are downloaded one after the other, also while you look at another \
+                 page. A download that was stopped or that failed goes on where it was when it \
+                 is started again.",
+            )
+            .weak(),
+        );
+        for row in &form.downloads {
+            ui.add_space(8.0);
+            download_row(ui, row, actions);
+        }
+        if form.any_finished() {
+            ui.add_space(8.0);
+            if ui.button("Clear finished").clicked() {
+                lumiadb(actions, LumiadbCommand::ClearFinished);
+            }
+        }
+    });
+}
+
+fn download_row(ui: &mut Ui, row: &DownloadRow, actions: &mut Vec<Action>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.add(egui::Label::new(RichText::new(row.name.as_str()).strong()).wrap());
+        if row.partial {
+            ui.label(RichText::new("(needed part only)").weak());
+        }
+    });
+    if row.state.is_active()
+        && let Some(fraction) = row.fraction()
+    {
+        ui.add(egui::ProgressBar::new(fraction).show_percentage());
+    }
+    ui.horizontal_wrapped(|ui| {
+        let progress = row.progress_text();
+        match &row.state {
+            DownloadState::Done(_) => {
+                ui.label(RichText::new("Done").strong());
+            }
+            DownloadState::Failed(_) => {
+                ui.label(
+                    RichText::new("Failed")
+                        .strong()
+                        .color(ui.visuals().error_fg_color),
+                );
+            }
+            state => {
+                // Without a total there is no bar to show that it runs.
+                if state.is_active() && *state != DownloadState::Waiting && row.total == 0 {
+                    ui.spinner();
+                }
+                ui.label(RichText::new(state.name()).strong());
+            }
+        }
+        if !progress.is_empty() {
+            ui.label(progress);
+        }
+        if row.state.is_active() {
+            let text = if row.stopping { "Stopping..." } else { "Stop" };
+            if ui
+                .add_enabled(!row.stopping, egui::Button::new(text).small())
+                .clicked()
+            {
+                lumiadb(actions, LumiadbCommand::Stop(row.id));
+            }
+        } else if matches!(row.state, DownloadState::Failed(_) | DownloadState::Stopped)
+            && ui.small_button("Start again").clicked()
+        {
+            lumiadb(actions, LumiadbCommand::Restart(row.id));
+        }
+    });
+    match &row.state {
+        DownloadState::Done(said) => wrapped(ui, RichText::new(said.as_str()).weak()),
+        DownloadState::Failed(reason) => wrapped(ui, reason.as_str()),
+        DownloadState::Stopped => wrapped(
+            ui,
+            RichText::new("What arrived is kept in the download folder.").weak(),
+        ),
+        _ => {}
     }
 }
 

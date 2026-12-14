@@ -107,6 +107,12 @@ pub struct InfoPage {
     pub platform_id: Option<String>,
     /// The firmware version on the phone, when the mode tells it.
     pub firmware: Option<String>,
+    /// The product type, such as `RM-976`, when the mode tells it (normal
+    /// and label mode and the phone info application do). The Download page
+    /// looks the phone up by it.
+    pub product_type: Option<String>,
+    /// The product code, such as `059V1R8`, when the mode tells it.
+    pub product_code: Option<String>,
     /// Whether the security flags of the phone forbid mass storage mode, when
     /// the mode tells it. The original shows this on its mode screen.
     pub bootloader_security: Option<bool>,
@@ -128,6 +134,8 @@ impl InfoPage {
             sections: Vec::new(),
             platform_id: None,
             firmware: None,
+            product_type: None,
+            product_code: None,
             bootloader_security: None,
             looks_unlocked: false,
             log_files: Vec::new(),
@@ -276,6 +284,13 @@ fn general(mode: Mode) -> Section {
 
 const BACK_TO_WINDOWS: &str = "To let the phone go back to Windows, boot to Normal mode.";
 
+/// The product type in a manufacturer model name: `RM-976_eu_euro1_212`
+/// starts with it. `None` for a name that starts with nothing.
+fn type_of_model(model: &str) -> Option<String> {
+    let product_type = model.split('_').next().unwrap_or_default().trim();
+    (!product_type.is_empty()).then(|| product_type.to_owned())
+}
+
 fn normal<L: Transport>(suite: &mut NokiaCareSuite<L>, probe: &mut Probe<'_>, page: &mut InfoPage) {
     let operator = probe.ask(|| suite.operator_name());
     probe.note(format!("Operator: {}", operator.as_deref().unwrap_or("")));
@@ -364,6 +379,13 @@ fn normal<L: Transport>(suite: &mut NokiaCareSuite<L>, probe: &mut Probe<'_>, pa
             },
         },
     );
+    // The original takes the product type from the model name, and so does
+    // this; the type designator is asked for when the name has none.
+    page.product_type = model
+        .as_deref()
+        .and_then(type_of_model)
+        .or_else(|| product_type.clone());
+    page.product_code = product_code.clone();
     section.optional("Product code", product_code);
     section.optional("Operator", operator);
     section.optional("Firmware version", firmware.clone());
@@ -496,6 +518,8 @@ fn label<L: Transport>(suite: &mut NokiaCareSuite<L>, probe: &mut Probe<'_>, pag
             },
         },
     );
+    page.product_type = model.as_deref().and_then(type_of_model);
+    page.product_code = product_code.clone();
     section.optional("Product code", product_code);
     section.optional("Firmware version", firmware.clone());
     page.sections.push(section);
@@ -923,6 +947,8 @@ fn phone_info<L: Transport>(app: &mut PhoneInfoApp<L>, probe: &mut Probe<'_>, pa
             "ProductType: {}",
             info.phone_type.as_deref().unwrap_or("")
         ));
+        page.product_type = info.phone_type.clone();
+        page.product_code = info.product_code.clone();
         section.optional("Product Type", info.phone_type);
         section.optional("Product Code", info.product_code);
         section.optional("Hardware version", hardware);

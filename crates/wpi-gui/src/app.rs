@@ -127,8 +127,8 @@ impl<B: Bus + Send + 'static> eframe::App for App<B> {
         for action in view::show(ui, &self.state, &mut self.view) {
             self.act(&ctx, action);
         }
-        if self.state.is_busy() {
-            // The spinner and the progress bar move on their own.
+        if self.state.is_busy() || self.state.lumiadb.is_active() {
+            // The spinner and the progress bars move on their own.
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }

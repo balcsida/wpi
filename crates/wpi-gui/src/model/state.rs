@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use wpi_core::{BusDevice, Mode};
 
+use super::download::LumiadbForm;
 use super::event::{Event, Outcome, Severity};
 use super::ffu::{self, FfuSummary, Fit};
 use super::forms::{
@@ -363,8 +364,10 @@ pub struct AppState {
     pub root_images: ImageForm,
     /// The custom flashes of the Flash screen.
     pub custom_flash: CustomFlashForm,
-    /// The Download screen.
+    /// The repository of the Download screen.
     pub download: DownloadForm,
+    /// The firmware downloads of the Download screen.
+    pub lumiadb: LumiadbForm,
     /// The Test Mode package for label mode, chosen on Manual mode.
     pub test_mode_package: Option<PathBuf>,
     /// The question before an operation, while it is open.
@@ -422,6 +425,7 @@ impl AppState {
             root_images: ImageForm::default(),
             custom_flash: CustomFlashForm::default(),
             download: DownloadForm::default(),
+            lumiadb: LumiadbForm::default(),
             test_mode_package: None,
             confirmation: None,
             now: Duration::ZERO,
@@ -520,6 +524,13 @@ impl AppState {
             }
             Event::Info(page) => {
                 if self.mode() == Some(page.mode) {
+                    // The Download page looks the phone up by these. It
+                    // takes them from here and never switches the phone to
+                    // another mode to learn them.
+                    self.lumiadb.fill_from_phone(
+                        page.product_type.as_deref(),
+                        page.product_code.as_deref(),
+                    );
                     self.info = Some(*page);
                 }
             }
@@ -600,6 +611,7 @@ impl AppState {
             }
             Event::UnlockFfu(check) => self.take_ffu_check(*check),
             Event::Repository(list) => self.download.list = Some(*list),
+            Event::Lumiadb(event) => self.lumiadb.apply(event),
         }
     }
 

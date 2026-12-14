@@ -12,7 +12,10 @@
 //! - [`Operation`] is where further operations plug in.
 //! - [`Environment`] is what the operations get besides the phone: the
 //!   disks of the computer and the settings with the repository.
+//! - [`Downloader`] downloads firmware from LumiaDB on threads of its own,
+//!   next to whatever the phone is doing.
 
+pub mod download;
 pub mod engine;
 pub mod env;
 pub mod event;
@@ -26,8 +29,14 @@ pub mod state;
 pub mod unlock;
 pub mod worker;
 
+pub use download::{
+    DownloadRow, DownloadState, Downloader, Downloads, FoundRow, LumiadbCommand, LumiadbEvent,
+    LumiadbForm, LumiadbRequest,
+};
 pub use engine::Engine;
-pub use env::{AnyDisk, Disks, Environment, MEMORY_DISK, MemoryDisks, Settings, SharedImage};
+pub use env::{
+    AnyDisk, DiskRetry, Disks, Environment, MEMORY_DISK, MemoryDisks, Settings, SharedImage,
+};
 pub use event::{Event, Outcome, Severity};
 pub use ffu::{FfuPartition, FfuSummary, Fit};
 pub use forms::{
@@ -37,7 +46,7 @@ pub use forms::{
 };
 pub use info::{InfoPage, Row, Section, Tone};
 pub use modes::{Choice, ModeScreen, PowerAction, Target};
-pub use operation::{Context, Operation, Planned, Request, Sink};
+pub use operation::{Context, Operation, Request, Sink};
 pub use platform::{PartitionPlan, RepoChange, RepositoryFile, RepositoryList};
 pub use state::{
     Activity, AppState, BackupForm, Busy, Command, Connection, DumpForm, FfuChoice, FlashCheck,

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use wpi_core::{BusDevice, Mode};
 
+use super::download::LumiadbEvent;
 use super::ffu::FfuSummary;
 use super::info::InfoPage;
 use super::platform::RepositoryList;
@@ -133,4 +134,6 @@ pub enum Event {
     UnlockFfu(Box<FfuCheck>),
     /// What the repository holds.
     Repository(Box<RepositoryList>),
+    /// What a search on LumiaDB found, or how far a download is.
+    Lumiadb(LumiadbEvent),
 }

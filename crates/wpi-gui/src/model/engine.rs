@@ -242,6 +242,9 @@ impl<B: Bus> Engine<B> {
             // Nothing runs while a request is answered; while an operation
             // runs, the worker raises the flag without queueing the request.
             Request::Cancel => {}
+            // The worker hands these to its downloader. An engine without a
+            // worker has none: downloads do not belong on the phone thread.
+            Request::Lumiadb(_) => {}
             other => {
                 if let Some(operation) = operation::built_in::<B>(other) {
                     self.run(operation);
@@ -266,6 +269,9 @@ impl<B: Bus> Engine<B> {
             self.emit(Event::Cancellable);
         }
         let environment = self.environment.clone();
+        // The operation may write its copy of the settings back at its end;
+        // a download waits with its change to the repository until then.
+        let turn = environment.settings_turn();
         let page = self.page.clone();
         let sink = Arc::clone(&self.sink);
         let lumia = &mut self.lumia;
@@ -283,6 +289,7 @@ impl<B: Bus> Engine<B> {
             Outcome::failure("The operation stopped because of an error in this program")
                 .with_detail(reason)
         });
+        drop(turn);
         self.emit(Event::Finished(outcome));
         self.reconnect_quietly();
         self.announce();

@@ -25,6 +25,7 @@ ms-simpleio.workspace = true
 ms-ufp.workspace = true
 wpi-backup.workspace = true
 wpi-imagepatch.workspace = true
+wpi-lumiadb.workspace = true
 wpi-patch.workspace = true
 wpi-repo.workspace = true
 wpi-storage.workspace = true

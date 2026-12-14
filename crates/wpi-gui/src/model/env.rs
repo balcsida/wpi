@@ -1,11 +1,12 @@
 //! What the operations need besides the phone: the disks of the computer,
 //! the settings file with the repository, the diagnostic channel of a phone
-//! in mass storage mode, and the flag that cancels an operation.
+//! in mass storage mode, and the flag that cancels an operation. The
+//! firmware downloads find here where their files come from.
 //!
 //! The program on the USB bus gets [`Environment::system`]. The demo and the
 //! tests get [`Environment::simulated`] or [`Environment::default`]: their
-//! disks are images in memory and their settings never touch the settings
-//! file of the computer.
+//! disks are images in memory, their settings never touch the settings
+//! file of the computer, and they have no network.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,7 @@ use wpi_repo::{Change, Config};
 use wpi_storage::{Access, Candidate, DiskOpener, SectorDisk, SystemDisks};
 use wpi_unlock::ConfigStore;
 
+use super::download::Downloads;
 use super::event::{Event, Severity};
 use super::operation::Sink;
 
@@ -63,6 +65,18 @@ where
 
     fn mounted_volumes(&self, candidate: &Candidate) -> io::Result<Vec<String>> {
         self.0.mounted_volumes(candidate)
+    }
+
+    fn unmount_command(&self, candidate: &Candidate) -> Option<String> {
+        self.0.unmount_command(candidate)
+    }
+
+    fn unmount_volumes(&self, candidate: &Candidate) -> io::Result<()> {
+        self.0.unmount_volumes(candidate)
+    }
+
+    fn check_raw_access(&self) -> wpi_storage::Result<()> {
+        self.0.check_raw_access()
     }
 }
 
@@ -250,6 +264,18 @@ impl DiskOpener for Disks {
     fn mounted_volumes(&self, candidate: &Candidate) -> io::Result<Vec<String>> {
         self.0.mounted_volumes(candidate)
     }
+
+    fn unmount_command(&self, candidate: &Candidate) -> Option<String> {
+        self.0.unmount_command(candidate)
+    }
+
+    fn unmount_volumes(&self, candidate: &Candidate) -> io::Result<()> {
+        self.0.unmount_volumes(candidate)
+    }
+
+    fn check_raw_access(&self) -> wpi_storage::Result<()> {
+        self.0.check_raw_access()
+    }
 }
 
 /// The settings with the repository and the flashing profiles, and the file
@@ -356,35 +382,65 @@ pub struct Environment {
     pub disks: Disks,
     /// The settings with the repository.
     pub settings: Arc<Settings>,
+    /// Where the firmware downloads come from and where they go.
+    pub downloads: Downloads,
     diagnostic: Diagnostic,
     cancel: Arc<AtomicBool>,
+    disk_retry: DiskRetry,
+    /// See [`Environment::settings_turn`].
+    turn: Arc<Mutex<()>>,
+}
+
+/// How often and after how long the flows look for the disk of the phone
+/// again when they cannot open it (see [`Environment::with_disk_retry`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DiskRetry {
+    /// How many more looks; none gives up at once, as the original does.
+    pub tries: u32,
+    /// How long the user has to fix the cause, or to cancel, before each.
+    pub wait: std::time::Duration,
+}
+
+impl DiskRetry {
+    /// What the program on the USB bus does: the user gets half a minute,
+    /// ten times, to unmount the volumes or grant the right, and can cancel
+    /// meanwhile.
+    pub const SYSTEM: DiskRetry = DiskRetry {
+        tries: 10,
+        wait: std::time::Duration::from_secs(30),
+    };
 }
 
 impl Default for Environment {
-    /// No disks, empty settings in memory, and no diagnostic channel: what
-    /// the tests of the screens need.
+    /// No disks, empty settings in memory, no diagnostic channel and no
+    /// network: what the tests of the screens need.
     fn default() -> Self {
         Environment {
             disks: Disks::none(),
             settings: Arc::new(Settings::in_memory(Config::default())),
+            downloads: Downloads::offline(),
             diagnostic: Arc::new(|| {
                 Box::new(|_: &wpi_core::BusDevice, _: &[u8]| {
                     Err("this program has no diagnostic channel here".into())
                 })
             }),
             cancel: Arc::default(),
+            disk_retry: DiskRetry::default(),
+            turn: Arc::default(),
         }
     }
 }
 
 impl Environment {
     /// The computer this program runs on: its disks, the settings file of
-    /// the app (see [`wpi_repo::Locations`]), and the diagnostic channel on
-    /// the USB bus. Nothing is opened until an operation needs it.
+    /// the app (see [`wpi_repo::Locations`]), the diagnostic channel on the
+    /// USB bus, and LumiaDB over the internet. Nothing is opened or
+    /// requested until an operation or a download needs it.
     pub fn system(settings: Settings) -> Self {
         Environment {
             disks: Disks::new(SystemDisks::new()),
             settings: Arc::new(settings),
+            downloads: Downloads::system(),
             diagnostic: Arc::new(|| {
                 let mut channel = MassStorageDiagnostic::new(UsbBus::new());
                 Box::new(move |device: &wpi_core::BusDevice, packet: &[u8]| {
@@ -392,11 +448,14 @@ impl Environment {
                 })
             }),
             cancel: Arc::default(),
+            disk_retry: DiskRetry::SYSTEM,
+            turn: Arc::default(),
         }
     }
 
     /// A simulated computer: the diagnostic channel goes over a copy of
-    /// `bus`, the disks are those of `disks`.
+    /// `bus`, the disks are those of `disks`, and there is no network
+    /// unless [`Environment::with_downloads`] gives it one.
     pub fn simulated<B>(bus: &B, disks: Disks, settings: Settings) -> Self
     where
         B: Bus + Clone + Send + Sync + 'static,
@@ -405,6 +464,7 @@ impl Environment {
         Environment {
             disks,
             settings: Arc::new(settings),
+            downloads: Downloads::offline(),
             diagnostic: Arc::new(move || {
                 let mut channel = MassStorageDiagnostic::new(bus.clone());
                 Box::new(move |device: &wpi_core::BusDevice, packet: &[u8]| {
@@ -412,7 +472,42 @@ impl Environment {
                 })
             }),
             cancel: Arc::default(),
+            disk_retry: DiskRetry::default(),
+            turn: Arc::default(),
         }
+    }
+
+    /// The same computer, with another [`DiskRetry`].
+    pub fn with_disk_retry(mut self, retry: DiskRetry) -> Self {
+        self.disk_retry = retry;
+        self
+    }
+
+    /// The same computer, with other firmware downloads: those of the demo
+    /// or of a test.
+    pub fn with_downloads(mut self, downloads: Downloads) -> Self {
+        self.downloads = downloads;
+        self
+    }
+
+    /// Waits for the turn to change the settings over a longer time, and
+    /// keeps it until the guard is dropped.
+    ///
+    /// An operation on the phone works on a copy of the settings and writes
+    /// the copy back when it ends (see [`Settings::store`]). What a
+    /// download added to the repository in the meantime would be lost, so
+    /// the engine holds the turn while an operation runs and a download
+    /// takes it before it changes the repository.
+    pub(crate) fn settings_turn(&self) -> MutexGuard<'_, ()> {
+        // The lock guards no data, so a panic while it was held broke nothing.
+        self.turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// How the flows look for the disk of the phone again.
+    pub fn disk_retry(&self) -> DiskRetry {
+        self.disk_retry
     }
 
     /// A new sender on the diagnostic channel.

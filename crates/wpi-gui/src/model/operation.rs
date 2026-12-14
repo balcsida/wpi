@@ -33,6 +33,7 @@ use wpi_ffu::{Ffu, FileSource, SECTOR_SIZE};
 use wpi_gpt::Gpt;
 use wpi_unlock::{Flasher, SwitchHooks};
 
+use super::download::LumiadbRequest;
 use super::env::{Environment, SinkHost};
 use super::event::{Event, Outcome, Severity};
 use super::ffu::{self, Fit};
@@ -134,28 +135,10 @@ pub enum Request {
     ListRepository,
     /// Add to the repository or remove from it.
     ChangeRepository(RepoChange),
-}
-
-/// What is left of the original that this program does not do. It has its
-/// place in the navigation, with a note that says so.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Planned {
-    /// Download firmware and emergency files.
-    Download,
-}
-
-impl Planned {
-    /// What the original does there, and why it is not here.
-    pub fn description(self) -> &'static str {
-        match self {
-            Planned::Download => {
-                "Downloading ROM images (FFU files) and emergency files is not available in this \
-                 version: the service the original downloads from is gone, and this program \
-                 makes no network requests. Files you already have can be added to the \
-                 repository below."
-            }
-        }
-    }
+    /// Look a phone up on LumiaDB or download its firmware. This does not
+    /// go to the phone thread: the [`Worker`](super::Worker) hands it to
+    /// its [`Downloader`](super::Downloader).
+    Lumiadb(LumiadbRequest),
 }
 
 /// What an [`Operation`] works with.
@@ -237,11 +220,24 @@ impl<'a, B: Bus> Context<'a, B> {
     ) -> T {
         let mut host = SinkHost::new(self.sink);
         let mut store = self.environment.settings.store();
+        let environment = self.environment;
+        let sink = self.sink;
         let result = {
             let mut hooks =
                 SwitchHooks::with_diagnostic(&mut host, &mut store, self.environment.diagnostic());
             if let Some(package) = test_mode_package {
                 hooks = hooks.with_test_mode_package_choice(move |_, _| Some(package.clone()));
+            }
+            let retry = environment.disk_retry();
+            if retry.tries > 0 {
+                let mut left = retry.tries;
+                hooks = hooks.with_disk_retry(move |error| {
+                    if left == 0 {
+                        return false;
+                    }
+                    left -= 1;
+                    ask_disk_retry(sink, environment, retry.wait, error)
+                });
             }
             action(&mut hooks, self.lumia)
         };
@@ -317,6 +313,34 @@ impl<'a, B: Bus> Context<'a, B> {
     }
 }
 
+/// Shows on the busy screen why the disk of the phone could not be opened,
+/// gives the user `wait` to fix it, and looks again unless the user
+/// cancels meanwhile. A dialog that waits for an answer would need the
+/// screen thread; the cancel button of the busy screen is already there.
+fn ask_disk_retry(
+    sink: &Sink,
+    environment: &Environment,
+    wait: std::time::Duration,
+    error: &wpi_unlock::Error,
+) -> bool {
+    sink(Event::ManualReset(format!(
+        "The disk of the phone could not be opened: {error}. The phone waits in Mass Storage \
+         mode: fix that now. The disk is looked for again in {} seconds; cancel to give up.",
+        wait.as_secs()
+    )));
+    sink(Event::Cancellable);
+    let step = std::time::Duration::from_millis(100);
+    let mut waited = std::time::Duration::ZERO;
+    while waited < wait {
+        if environment.cancelled() {
+            return false;
+        }
+        std::thread::sleep(step);
+        waited += step;
+    }
+    !environment.cancelled()
+}
+
 /// Something that takes a while and runs on the background thread.
 ///
 /// This is the seam for further operations: see the
@@ -385,7 +409,8 @@ pub fn built_in<B: Bus>(request: Request) -> Option<Box<dyn Operation<B>>> {
         | Request::Cancel
         | Request::InspectFfu(_)
         | Request::CheckUnlockFfu { .. }
-        | Request::ListRepository => return None,
+        | Request::ListRepository
+        | Request::Lumiadb(_) => return None,
     })
 }
 

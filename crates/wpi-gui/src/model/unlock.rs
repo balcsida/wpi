@@ -16,6 +16,7 @@ use wpi_unlock::{Generation, ProfileStore};
 use super::env::Environment;
 use super::event::{Event, Outcome, Severity};
 use super::operation::{Context, Operation, flow_failure, flow_success};
+use super::platform::{RepoChange, change_repository};
 
 /// What the unlock and the restore of the boot loader know of the phone, as
 /// the "General info" of the original shows it, with the files that the
@@ -43,6 +44,9 @@ pub struct UnlockFacts {
     pub donor_ffu: Option<PathBuf>,
     /// The emergency programmer of the repository for this phone.
     pub programmer: Option<PathBuf>,
+    /// The repository has a complete FFU image of this phone, which can
+    /// bring it back when an unlock stops halfway.
+    pub recovery_ffu: bool,
 }
 
 /// What an FFU image chosen for an unlock or a restore is good for.
@@ -54,6 +58,9 @@ pub struct FfuCheck {
     pub fits: Result<bool, String>,
     /// Whether the unlock supports the OS version of the image.
     pub supported: Result<bool, String>,
+    /// The image is a complete one (no partial download) of the phone, which
+    /// can bring it back when an unlock stops halfway.
+    pub complete: bool,
 }
 
 /// Looks at an FFU image for an unlock or a restore. Reads the file only.
@@ -69,6 +76,8 @@ pub fn check_ffu(path: &Path, platform_id: Option<&str>, spec_b: bool) -> FfuChe
         fits,
         supported: wpi_unlock::ffu_supported_for_unlock(path, spec_b)
             .map_err(|error| error.to_string()),
+        complete: platform_id
+            .is_some_and(|platform| wpi_unlock::is_complete_ffu_of(path, platform)),
     }
 }
 
@@ -171,6 +180,12 @@ fn repository_files(environment: &Environment, facts: &mut UnlockFacts, rkh: Opt
         facts.donor_ffu = wpi_unlock::find_donor_ffu(&mut store, facts.spec_b).ok();
     }
     facts.programmer = store.programmer(rkh, None);
+    if let Some(platform) = &facts.platform_id {
+        facts.recovery_ffu = store
+            .ffus_for(platform)
+            .iter()
+            .any(|path| wpi_unlock::is_complete_ffu_of(path, platform));
+    }
 }
 
 /// Brings the phone to flash mode and looks at it ([`wpi_unlock::inspect`]).
@@ -201,6 +216,7 @@ impl<B: Bus> Operation<B> for ReadFacts {
             profile_supported: None,
             donor_ffu: None,
             programmer: None,
+            recovery_ffu: false,
         };
         repository_files(
             context.environment(),
@@ -210,6 +226,82 @@ impl<B: Bus> Operation<B> for ReadFacts {
         (context.sink())(Event::UnlockFacts(Box::new(facts)));
         Outcome::success("The phone was read.").quietly()
     }
+}
+
+/// Adds the FFU images that the user chose to the repository before a flow
+/// starts, as the unlock page of the original does (`StorePaths`); the
+/// switch to mass storage mode then finds them. Images that the repository
+/// lists already are left alone. What cannot be added is logged; the checks
+/// before the flow tell whether it is needed.
+fn add_to_repository<'p, B: Bus>(
+    context: &Context<'_, B>,
+    ffus: impl IntoIterator<Item = &'p PathBuf>,
+) {
+    let settings = &context.environment().settings;
+    for ffu in ffus {
+        let listed = settings.config().ffu_repository.iter().any(|entry| {
+            entry
+                .path
+                .as_deref()
+                .is_some_and(|path| Path::new(path) == ffu.as_path())
+        });
+        if listed {
+            continue;
+        }
+        match change_repository(settings, &RepoChange::AddFfu(ffu.clone())) {
+            Ok(lines) => {
+                for line in lines {
+                    context.log(Severity::Info, line);
+                }
+            }
+            Err(error) => context.log(Severity::Warning, error),
+        }
+    }
+}
+
+/// Runs the checks of [`wpi_unlock::preflight`] before the first change:
+/// `mass_storage` when the flow opens the disk of the phone itself. Returns
+/// the warnings, or the outcome that tells every problem.
+fn check_before_start<B: Bus>(
+    context: &Context<'_, B>,
+    disks: &super::env::Disks,
+    profile: &Path,
+    donor: Option<&Path>,
+    mass_storage: bool,
+    recovery_warning: bool,
+) -> Result<Vec<wpi_unlock::Finding>, Outcome> {
+    let platform = wpi_ffu::Ffu::<wpi_ffu::FileSource>::open(profile)
+        .ok()
+        .map(|ffu| ffu.platform_id().to_owned());
+    let mut store = context.environment().settings.store();
+    let given: Vec<&Path> = std::iter::once(profile).chain(donor).collect();
+    let found = wpi_unlock::preflight(
+        &mut store,
+        disks,
+        &wpi_unlock::PreflightPlan {
+            platform_id: platform.as_deref(),
+            mass_storage,
+            // Whether the switch to mass storage mode needs the FFU of the
+            // repository depends on the boot loader, which only the flow
+            // reads; the unlock checks that before its first step.
+            reference_ffu: false,
+            profile_ffu: Some(profile),
+            donor_ffu: donor,
+            given_ffus: given,
+            recovery_warning,
+            ..wpi_unlock::PreflightPlan::default()
+        },
+    );
+    if found.is_clear() {
+        return Ok(found.warnings);
+    }
+    let detail = found
+        .problems
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    Err(Outcome::failure("Nothing was changed on the phone").with_detail(detail))
 }
 
 /// Unlocks the boot loader.
@@ -223,6 +315,22 @@ impl<B: Bus> Operation<B> for Unlock {
     fn run(self: Box<Self>, context: &mut Context<'_, B>) -> Outcome {
         let plan = self.0;
         let disks = context.environment().disks.clone();
+        let given = [Some(&plan.profile_ffu), plan.donor_ffu.as_ref()];
+        add_to_repository(context, given.into_iter().flatten());
+        let warnings = match check_before_start(
+            context,
+            &disks,
+            &plan.profile_ffu,
+            plan.donor_ffu.as_deref(),
+            plan.mounted.is_none() && (plan.spec_b || plan.sbl3.is_some()),
+            true,
+        ) {
+            Ok(warnings) => warnings,
+            Err(outcome) => return outcome,
+        };
+        for warning in warnings {
+            context.log(Severity::Warning, warning.to_string());
+        }
         let done = context.run_flow(None, |hooks, session, phone| {
             let phone = to_flash_mode(hooks, session, phone)?;
             if plan.spec_b {
@@ -262,6 +370,17 @@ impl<B: Bus> Operation<B> for Relock {
     fn run(self: Box<Self>, context: &mut Context<'_, B>) -> Outcome {
         let plan = self.0;
         let disks = context.environment().disks.clone();
+        add_to_repository(context, std::iter::once(&plan.profile_ffu));
+        if let Err(outcome) = check_before_start(
+            context,
+            &disks,
+            &plan.profile_ffu,
+            None,
+            plan.spec_b && plan.mounted.is_none(),
+            false,
+        ) {
+            return outcome;
+        }
         let done = context.run_flow(None, |hooks, session, phone| {
             let phone = to_flash_mode(hooks, session, phone)?;
             if plan.spec_b {

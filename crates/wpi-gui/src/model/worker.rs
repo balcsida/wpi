@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use wpi_core::Bus;
 
+use super::download::Downloader;
 use super::engine::Engine;
 use super::env::Environment;
 use super::event::Event;
@@ -35,6 +36,9 @@ pub struct Worker<B: Bus> {
     events: Receiver<Event>,
     thread: Option<JoinHandle<()>>,
     environment: Environment,
+    /// The firmware downloads. They have threads of their own, so that a
+    /// download and an operation on the phone do not wait for each other.
+    downloader: Downloader,
 }
 
 impl<B> Worker<B>
@@ -62,6 +66,7 @@ where
             let _ = event_sender.send(event);
             notify();
         });
+        let downloader = Downloader::new(&environment, Arc::clone(&sink));
         let engine_environment = environment.clone();
         let thread = thread::Builder::new()
             .name("phone".to_owned())
@@ -84,6 +89,7 @@ where
             events,
             thread: Some(thread),
             environment,
+            downloader,
         }
     }
 }
@@ -93,12 +99,14 @@ impl<B: Bus> Worker<B> {
     ///
     /// [`Request::Cancel`] is not queued: the operation that runs would hold
     /// it up. It raises the flag that the operation looks at.
+    /// [`Request::Lumiadb`] goes to the downloader, which never waits for
+    /// the phone either.
     pub fn send(&self, request: Request) {
-        if request == Request::Cancel {
-            self.environment.cancel();
-            return;
+        match request {
+            Request::Cancel => self.environment.cancel(),
+            Request::Lumiadb(request) => self.downloader.handle(request),
+            request => self.dispatch(Dispatch::Request(request)),
         }
-        self.dispatch(Dispatch::Request(request));
     }
 
     /// Asks the background thread to run an operation.

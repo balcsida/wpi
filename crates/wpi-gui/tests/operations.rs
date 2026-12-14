@@ -21,8 +21,8 @@ use wpi_core::sim::{EndlessWait, SimBus};
 use wpi_core::{Bus, Mode};
 use wpi_gui::demo::{self, DemoConfig, DemoLumia, DemoMode};
 use wpi_gui::model::{
-    Disks, Engine, Environment, Event, ImagePlan, MemoryDisks, Outcome, PartitionPlan, PowerAction,
-    RelockPlan, RepoChange, Request, Settings, Sink, Target, UnlockPlan,
+    DiskRetry, Disks, Engine, Environment, Event, ImagePlan, MemoryDisks, Outcome, PartitionPlan,
+    PowerAction, RelockPlan, RepoChange, Request, Settings, Sink, Target, UnlockPlan,
 };
 use wpi_repo::{Config, FfuEntry};
 use wpi_storage::{Access, Candidate, DiskOpener, StreamDisk};
@@ -284,6 +284,45 @@ fn an_unlock_with_an_ffu_that_cannot_be_read_is_refused_by_the_library() {
 }
 
 #[test]
+fn an_unlock_is_checked_before_the_phone_is_touched() {
+    let folder = tempfile::tempdir().unwrap();
+    let junk = folder.path().join("junk.ffu");
+    std::fs::write(&junk, b"not an image").unwrap();
+    let bus = bus();
+    bus.plug("1", demo_phone(DemoMode::Flash, false));
+    let (environment, disks) = environment(&bus, Config::default());
+    let settings = Arc::clone(&environment.settings);
+    let disk_before = disks.image();
+    let (mut engine, log) = start_engine(&bus, environment);
+    take(&log);
+
+    engine.handle(Request::UnlockBootloader(unlock_plan(junk.clone())));
+    let events = take(&log);
+    // The file the user chose goes to the repository first, as in the
+    // original; this one cannot.
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::Log(_, line) if line.contains("junk.ffu\" was not added")
+        )),
+        "{events:?}"
+    );
+    assert!(settings.config().ffu_repository.is_empty());
+    let outcome = finished(&events);
+    assert!(!outcome.success);
+    assert_eq!(outcome.message, "Nothing was changed on the phone");
+    let detail = outcome.detail.as_deref().unwrap_or("");
+    assert!(detail.contains("cannot be read"), "{detail}");
+    // No step of the flow ran.
+    assert!(
+        !events.iter().any(|event| matches!(event, Event::Step(_))),
+        "{events:?}"
+    );
+    assert_eq!(disks.image(), disk_before);
+    assert_eq!(connected_mode(&engine), Some(Mode::Flash));
+}
+
+#[test]
 fn a_phone_that_leaves_during_an_unlock_ends_it() {
     let folder = tempfile::tempdir().unwrap();
     let ffu = common::ffu_file(folder.path(), 2);
@@ -378,6 +417,41 @@ fn a_disk_that_may_not_be_opened_is_reported_with_the_hint() {
         outcome.detail.as_deref().unwrap_or("")
     );
     assert!(said.contains(wpi_storage::access_hint()), "{said}");
+}
+
+#[test]
+fn a_disk_that_may_not_be_opened_is_looked_for_again() {
+    let bus = bus();
+    bus.plug("1", demo_phone(DemoMode::MassStorage, true));
+    let environment = Environment::simulated(
+        &bus,
+        Disks::new(Refused),
+        Settings::in_memory(Config::default()),
+    )
+    .with_disk_retry(DiskRetry {
+        tries: 2,
+        wait: std::time::Duration::ZERO,
+    });
+    let (mut engine, log) = start_engine(&bus, environment);
+    take(&log);
+    engine.handle(Request::RootAccess {
+        enable: true,
+        mounted: None,
+    });
+    let events = take(&log);
+    let asked = events
+        .iter()
+        .filter(|event| {
+            matches!(event, Event::ManualReset(text) if text.contains("could not be opened"))
+        })
+        .count();
+    assert_eq!(asked, 2, "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Cancellable))
+    );
+    assert!(!finished(&events).success);
 }
 
 #[test]

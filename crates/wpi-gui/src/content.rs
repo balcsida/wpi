@@ -69,7 +69,7 @@ pub const GETTING_STARTED: Doc = &[
         Block::Para(&[
             Bold("NOTE: "),
             Text(
-                "This is the Rust port of Windows Phone Internals. It reads the phone in every mode, switches modes, flashes original FFU images, dumps FFU images and saves the partition table. Unlocking the bootloader, root access, custom flashing and downloads are not ported yet; their pages say so.",
+                "This is the Rust port of Windows Phone Internals. It reads the phone in every mode, switches modes, flashes original FFU images, dumps FFU images, saves the partition table and downloads firmware from LumiaDB. Unlocking the bootloader, root access and custom flashing are not ported yet; their pages say so.",
             ),
         ]),
     ],
@@ -875,6 +875,25 @@ pub const FLASH_SEPARATE: &str = "To flash separate partitions, your bootloader 
     partition or custom ROM as often as you want. Remember that the MainOS partition and Data \
     partition are tied together, so you need to flash both partitions together. When these \
     partitions are flashed, all apps, data and settings are removed from the phone!";
+
+/// What the Download page of the original says about its downloads.
+pub const DOWNLOAD: &str = "Files provided by LumiaDB (lumiadb.com), a community archive of the \
+    Lumia firmware that Microsoft no longer hosts. When you choose \"Download all\", Windows \
+    Phone Internals will download the newest FFU-file for the product code and the emergency \
+    files for your phone, and add them to the repository. Use \"Search\" to choose another \
+    FFU-file yourself.";
+
+/// Where the product type and the product code of the Download page come
+/// from. The original restarts the phone to read them; this program does not.
+pub const DOWNLOAD_FIELDS: &str = "Both are filled in from the connected phone when it has told \
+    them (see Info); the phone is not switched to another mode for it. You can always type \
+    them: they are on the label of the phone. Without a product code the search lists every \
+    FFU-file that is known for the product type.";
+
+/// What a partial download of an FFU image is.
+pub const DOWNLOAD_PARTIAL: &str = "Only the roughly 20 to 30 MB that unlocking and Mass \
+    Storage mode need are downloaded, not the whole image of more than a GB. That is not enough \
+    to restore the phone.";
 
 /// What the Download page says about the repository.
 pub const REPOSITORY: &str = "The repository is the list of files that this program knows: FFU \
