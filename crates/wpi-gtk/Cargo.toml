@@ -1,0 +1,40 @@
+[package]
+name = "wpi-gtk"
+description = "The Linux interface of the Rust port of WPinternals, with GTK 4 and libadwaita"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "wpi-gtk"
+path = "src/main.rs"
+
+# The screen without any toolkit: the same data that wpi-gui draws.
+[dependencies]
+wpi-app.workspace = true
+
+# Only Linux has GTK. Everywhere else the binary is a stub, so that
+# `cargo build --workspace` works on Windows and macOS.
+[target.'cfg(target_os = "linux")'.dependencies]
+# GTK 4.14 and libadwaita 1.5 are what Ubuntu 24.04 ships. Nothing newer
+# may be needed, so no feature above these is switched on.
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
+# Carries the wake-up of the background threads to the main loop.
+async-channel = "2"
+
+# The widget tests open windows, so they have their own main and run only
+# under a display (`xvfb-run -a cargo test -p wpi-gtk`).
+[[test]]
+name = "windows"
+path = "tests/windows.rs"
+harness = false
+
+[dev-dependencies]
+# The fixtures of wpi-app are JSON frames.
+serde_json.workspace = true
+
+[lints]
+workspace = true

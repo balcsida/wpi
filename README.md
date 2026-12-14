@@ -26,6 +26,7 @@ What I know is missing or untested:
 
 - `wpi`, a command line tool with the commands of the original: `flash-ffu`, `unlock-bootloader`, `relock-phone`, `enable-root-access`, `backup`, `switch-mode` and so on. `wpi --help` lists all of them. The original names work as aliases, e.g. `flashffu`.
 - `wpi-gui`, a graphical interface built with [egui](https://github.com/emilk/egui).
+- `wpi-gtk`, a Linux interface built with GTK 4 and libadwaita. It draws the same screens as `wpi-gui` with the controls of GNOME.
 - The libraries below, one crate each.
 
 | Crate | What it does |
@@ -55,6 +56,7 @@ What I know is missing or untested:
 | `wpi-test-oracle` | Test support for the reference data, see below |
 | `wpi-cli` | The `wpi` command line tool |
 | `wpi-gui` | The graphical interface |
+| `wpi-gtk` | The Linux interface, with GTK 4 and libadwaita |
 
 ## Download
 
@@ -80,7 +82,7 @@ Without `--product-type` the commands ask the phone that is plugged in. A downlo
 
 ## Building
 
-You need Rust 1.89 or newer.
+You need Rust 1.92 or newer.
 
 ```
 cargo build --release
@@ -96,6 +98,15 @@ wpi show-ffu <image.ffu>
 ```
 
 `wpi-gui --demo` starts the interface with a simulated Lumia and a disk in memory, so you can look around without touching anything. Without `--demo` it talks to the phone that is plugged in.
+
+Linux app: `wpi-gtk` needs the development packages of GTK 4.14 and libadwaita 1.5 or newer. On Ubuntu 24.04 and Debian:
+
+```
+sudo apt install libgtk-4-dev libadwaita-1-dev
+cargo run -p wpi-gtk -- --demo
+```
+
+Without `--demo` it talks to the phone that is plugged in. `packaging/linux/` has the desktop file and the AppStream file for it. On Windows and macOS `wpi-gtk` builds as a stub that says it is for Linux.
 
 ## Drivers and access
 

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.balcsida.wpi</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Windows Phone Internals</name>
+  <summary>Unlock, flash and back up Nokia and Microsoft Lumia phones</summary>
+  <description>
+    <p>A Rust port of Windows Phone Internals. It unlocks the boot loader of Lumia phones, flashes firmware images, backs up the partitions and enables root access.</p>
+    <p>This is an early alpha. Nothing that writes to a phone has been run on real hardware yet, and a bug can brick the phone. Do not use it on a phone you care about.</p>
+  </description>
+  <launchable type="desktop-id">io.github.balcsida.wpi.desktop</launchable>
+  <url type="homepage">https://github.com/balcsida/wpi</url>
+  <url type="bugtracker">https://github.com/balcsida/wpi/issues</url>
+  <provides>
+    <binary>wpi-gtk</binary>
+  </provides>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <content_rating type="oars-1.1"/>
+</component>

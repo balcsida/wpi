@@ -35,7 +35,7 @@ jobs:
       - name: Install Linux packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libegl1-mesa-dev
+          sudo apt-get install -y pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgtk-4-dev libadwaita-1-dev xvfb
 
       - uses: Swatinem/rust-cache@v2
 
@@ -65,11 +65,22 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libegl1-mesa-dev
+          sudo apt-get install -y pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgtk-4-dev libadwaita-1-dev xvfb
 
       - uses: Swatinem/rust-cache@v2
 
       # No phone is needed. The tests that compare with the original program
       # skip themselves, because the recorded data is not in the repository.
       - name: Test
-        run: cargo test --workspace --locked --no-fail-fast
+        run: cargo test --workspace --exclude wpi-gtk --locked --no-fail-fast
+
+      # The windows of wpi-gtk need a display. Xvfb gives one, with the
+      # settings that make GTK draw without a graphics card.
+      - name: Test the Linux app
+        if: runner.os == 'Linux'
+        env:
+          GDK_BACKEND: x11
+          GSK_RENDERER: cairo
+          GTK_A11Y: none
+          WPI_GTK_NO_SCREENSHOTS: 1
+        run: xvfb-run -a cargo test -p wpi-gtk --locked --no-fail-fast

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Windows Phone Internals
+GenericName=Lumia boot loader and firmware tool
+Comment=Unlock, flash and back up Nokia and Microsoft Lumia phones
+Exec=wpi-gtk
+Icon=io.github.balcsida.wpi
+Terminal=false
+Categories=System;
+Keywords=Lumia;Nokia;Windows Phone;FFU;flash;unlock;
+StartupNotify=true
