@@ -6,18 +6,20 @@ The goal is to have it running on Windows, Linux and macOS, with its parts usabl
 
 ## This is very-very alpha at the moment
 
-Nothing that writes to a phone has been run on real hardware yet. The only thing tried on a real phone so far is reading its info, and even that is not confirmed to work. Everything else was tested on simulated phones and on firmware image files only.
+Nothing that writes to a phone has been run on real hardware yet. The only thing that worked on a real phone so far is reading its info (a Lumia 640 in normal mode, on macOS). Everything else was tested on simulated phones and on firmware image files only.
 
 The tool writes to the bootloader and to the partitions of a phone, so a bug can brick it. Please don't use it on a phone you care about. For real work use the original Windows Phone Internals for now.
 
 What I know is missing or untested:
 
-- No test on real hardware, apart from reading the info of a Lumia 640 in normal mode on macOS. The first try failed, because the tool talked to the wrong USB interface of the phone.
+- No test on real hardware, apart from reading the info of a Lumia 640 in normal mode on macOS. That works since 0.1.0-alpha.2.
 - On Linux and macOS the tests pass, but they don't use USB. Real USB access was only tried on macOS so far, and not at all on Linux and Windows.
 - Unlock and relock of the older phones (Bootloader Spec A) never ran from start to end, I had no firmware image for them.
 - The unlock, relock, root access and mode switching flows are ported from the source and tested on simulated phones. Only the parts under them (payloads, image patching, flashing, backup) were compared with what the original program produces.
-- Downloading firmware and flashing MMOS are not ported. The Patcher is not ported either.
-- Sharing flashing profiles is not wired up, there is no HTTP client in it yet.
+- The firmware download from LumiaDB is new and was only tested against a local test server, not against the real one.
+- On macOS the unlock needs the disk of the phone in mass storage mode. That part never ran on a Mac. The tool checks that it can open raw disks before it writes anything, so run it with `sudo` there.
+- Flashing MMOS is not ported. The Patcher is not ported either.
+- Sharing flashing profiles is not wired up.
 - A backup archive can't be flashed back as a custom ROM. The original has the same problem.
 
 ## What is in it
@@ -47,6 +49,7 @@ What I know is missing or untested:
 | `wpi-unlock` | Custom flash, partition flashing, unlock, relock and root access flows |
 | `wpi-backup` | Backs up the partitions of a phone to image files and archives |
 | `wpi-repo` | The settings file, the repository of firmware and emergency files, the flashing profiles |
+| `wpi-lumiadb` | Finds and downloads firmware on LumiaDB: complete images with resume, or only the part that unlocking needs |
 | `wpi-core` | Follows a phone through its modes and switches between them |
 | `wpi-bytes` | Byte helpers shared by the other crates |
 | `wpi-test-oracle` | Test support for the reference data, see below |
@@ -62,6 +65,18 @@ The macOS binaries are not signed with a developer certificate, so macOS blocks 
 ```
 xattr -dr com.apple.quarantine <folder>
 ```
+
+## Getting firmware
+
+The firmware images come from [LumiaDB](https://lumiadb.com), which keeps the Lumia firmware that Microsoft no longer hosts. In `wpi-gui` this is the Download page. On the command line:
+
+```
+wpi lumiadb-search --product-type RM-1077
+wpi download-ffu --product-type RM-1077 --product-code 059X159
+wpi download-donor-ffu
+```
+
+Without `--product-type` the commands ask the phone that is plugged in. A download that was interrupted goes on where it stopped. `download-ffu --partial` fetches only the 20 to 30 MB of an image that unlocking and mass storage mode need, but you can't restore a phone from that. `download-donor-ffu` gets such a part of an image with an OS version that the unlock patches support, for phones whose own firmware is too old for them.
 
 ## Building
 
@@ -115,3 +130,5 @@ Most crates also have tests that compare the port with the original program. The
 MIT, the same as the original, see [LICENSE](LICENSE).
 
 All credit for the research and for the original tool goes to Rene Lergner (Heathcliff74) and the contributors of Windows Phone Internals.
+
+Thanks to [LumiaDB](https://lumiadb.com) for keeping the firmware available.
