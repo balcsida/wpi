@@ -24,7 +24,8 @@ use crate::model::Downloads;
 
 /// The catalog of the demo, in the shape of the one of LumiaDB. Every entry
 /// is invented. The simulated phone (`RM-976`, product code `059V1R8`) is in
-/// it, with a second phone type that has an engineering SBL3.
+/// it, with a second phone type that has an engineering SBL3 and a third
+/// with Windows 10 Mobile, which the unlock can take as its donor.
 pub const CATALOG: &str = r#"[
   {
     "manufacturer": "Demo",
@@ -53,6 +54,17 @@ pub const CATALOG: &str = r#"[
         "os": "Windows Phone 8.1 Update - 8.10.14234.375", "productCode": "059DEM2",
         "ffuFilename": "RM821_3051.50009.1451.1009_demo.ffu", "emergencyFilename": "RM-821.zip",
         "sbl3": "RM821_demo_ENG_SBL3.bin" }
+    ]
+  },
+  {
+    "manufacturer": "Demo",
+    "hardwareModel": "RM-1104",
+    "phoneModel": "Lumia 950 (simulated)",
+    "variant": "Demo",
+    "firmwares": [
+      { "packageTitle": "RM-1104 VAR EURO DS", "firmware": "01078.00053.16236.35018",
+        "os": "Windows 10 Mobile - 10.0.10586.107", "productCode": "059DEM3",
+        "ffuFilename": "RM1104_01078.00053.16236.35018_demo.ffu" }
     ]
   }
 ]"#;
@@ -909,7 +921,16 @@ mod tests {
     #[test]
     fn the_catalog_has_the_simulated_phone() {
         let devices = catalog::parse_catalog(CATALOG).unwrap();
-        assert_eq!(devices.len(), 2);
+        // The simulated phone, one with an engineering SBL3, and one whose
+        // Windows 10 Mobile makes it the donor of the unlock.
+        assert_eq!(devices.len(), 3);
+        assert_eq!(
+            wpi_lumiadb::donor::candidates(&devices)
+                .iter()
+                .map(|(device, _)| device.hardware_model.as_str())
+                .collect::<Vec<_>>(),
+            ["RM-1104"]
+        );
         let hosts = hosts();
         let found = find_files(
             &devices,

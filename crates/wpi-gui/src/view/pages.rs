@@ -8,15 +8,17 @@ use wpi_core::Mode;
 use wpi_lumiadb::search::FoundKind;
 
 use super::Action;
+use super::guide;
 use super::screens::{card, title, wrapped};
 use crate::content;
+use crate::model::assistant::{ASSISTANT_LINK, ASSISTANT_NOTE};
 use crate::model::ffu::human_size;
 use crate::model::forms::{raw_disk_note, raw_disk_write_note};
 use crate::model::info::mode_title;
 use crate::model::state::CONNECT_FIRST;
 use crate::model::{
     AppState, BackupKind, Command, DownloadRow, DownloadState, FileChoice, ImageCard, ImageFile,
-    LumiadbCommand, PageCommand, Part, Readiness, RepoChange, RepositoryFile,
+    LumiadbCommand, PageCommand, Part, Readiness, RepoChange, RepositoryFile, Task,
 };
 
 fn page(actions: &mut Vec<Action>, command: PageCommand) {
@@ -187,7 +189,8 @@ fn general_info(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
     });
 }
 
-/// Where the FFU image for the phone comes from.
+/// Where the FFU image for the phone comes from, and the link that
+/// downloads it.
 fn profile_row(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, button: &str) {
     let from_repository = state.unlock.profile.is_none() && state.profile_ffu().is_some();
     file_row(
@@ -202,6 +205,18 @@ fn profile_row(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, button:
     if from_repository {
         wrapped(ui, RichText::new("Taken from the repository.").weak());
     }
+    guide::firmware_link(ui, &state.firmware_link(false), actions);
+}
+
+/// The link to the assistant, on the pages it stands for.
+fn assistant_link(ui: &mut Ui, task: Task, actions: &mut Vec<Action>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(ASSISTANT_NOTE).weak());
+        if ui.link(ASSISTANT_LINK).clicked() {
+            actions.push(Action::Command(Command::Navigate(task.screen())));
+        }
+    });
+    ui.add_space(6.0);
 }
 
 fn mounted_row(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
@@ -225,6 +240,7 @@ fn mounted_row(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
 
 /// Unlock → Unlock bootloader.
 pub fn unlock_bootloader(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
+    assistant_link(ui, Task::Unlock, actions);
     general_info(ui, state, actions);
     if let Some(facts) = &state.unlock.facts {
         card(ui, |ui| {
@@ -253,6 +269,7 @@ pub fn unlock_bootloader(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action
                     FileChoice::Donor,
                     None,
                 );
+                guide::firmware_link(ui, &state.firmware_link(true), actions);
             }
             ui.add_space(6.0);
             if facts.spec_b {
@@ -309,6 +326,7 @@ pub fn unlock_bootloader(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action
 
 /// Unlock → Restore bootloader.
 pub fn restore_bootloader(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
+    assistant_link(ui, Task::Restore, actions);
     general_info(ui, state, actions);
     let Some(facts) = &state.unlock.facts else {
         return;

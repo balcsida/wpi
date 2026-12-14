@@ -188,12 +188,39 @@ fn repository_files(environment: &Environment, facts: &mut UnlockFacts, rkh: Opt
     }
 }
 
+/// Looks up the files of the repository again for a phone that was read
+/// before, as [`ReadFacts`] does, without asking the phone. The facts about
+/// the phone stay as they are; the files are found anew.
+pub(crate) fn find_files(environment: &Environment, facts: &mut UnlockFacts) {
+    facts.profile_ffu = None;
+    facts.profile_supported = None;
+    facts.donor_ffu = None;
+    facts.programmer = None;
+    facts.recovery_ffu = false;
+    let rkh = facts.root_key_hash.as_deref().and_then(unhex);
+    repository_files(environment, facts, rkh.as_deref());
+}
+
+/// The bytes of hexadecimal digits, as [`hex`] writes them.
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
+        .collect()
+}
+
+/// What the busy screen says while the phone is read for an unlock.
+pub const READING_TITLE: &str = "Reading the phone...";
+
 /// Brings the phone to flash mode and looks at it ([`wpi_unlock::inspect`]).
 pub(crate) struct ReadFacts;
 
 impl<B: Bus> Operation<B> for ReadFacts {
     fn title(&self) -> String {
-        "Reading the phone...".to_owned()
+        READING_TITLE.to_owned()
     }
 
     fn run(self: Box<Self>, context: &mut Context<'_, B>) -> Outcome {
@@ -532,5 +559,18 @@ fn image_failure(error: &wpi_imagepatch::Error) -> Outcome {
             sub_message,
         } => Outcome::failure(*message).with_detail(*sub_message),
         other => Outcome::failure("Failed to patch the images").with_detail(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hash_of_the_root_key_goes_back_to_bytes() {
+        let bytes = [0x9C, 0xFA, 0x00, 0x1D];
+        assert_eq!(unhex(&hex(&bytes)), Some(bytes.to_vec()));
+        assert_eq!(unhex("9CF"), None);
+        assert_eq!(unhex("ZZ"), None);
     }
 }

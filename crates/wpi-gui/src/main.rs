@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use wpi_gui::app::App;
 use wpi_gui::demo::{self, DemoBus, DemoConfig};
-use wpi_gui::model::{Environment, Settings};
+use wpi_gui::model::{Environment, PreferencesFile, Settings};
 
 /// What the program works with.
 enum Run {
@@ -73,13 +73,21 @@ fn main() -> ExitCode {
                         ..DemoConfig::default()
                     });
                     let environment = demo::environment(&bus);
-                    Box::new(App::new(context, bus, environment, true))
+                    // The demo starts as a first start does, every time.
+                    Box::new(App::new(
+                        context,
+                        bus,
+                        environment,
+                        true,
+                        PreferencesFile::in_memory(),
+                    ))
                 }
                 Run::Usb => Box::new(App::new(
                     context,
                     wpi_core::UsbBus::new(),
                     Environment::system(system_settings()),
                     false,
+                    PreferencesFile::system(),
                 )),
             };
             Ok(app)

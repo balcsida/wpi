@@ -239,6 +239,20 @@ impl<B: Bus> Engine<B> {
                 let list = platform::list_repository(&self.environment.settings);
                 self.emit(Event::Repository(Box::new(list)));
             }
+            Request::FindUnlockFiles(facts) => {
+                let mut facts = *facts;
+                unlock::find_files(&self.environment, &mut facts);
+                self.emit(Event::UnlockFiles(Box::new(facts)));
+            }
+            Request::CheckRawAccess => {
+                use wpi_storage::DiskOpener;
+                let result = self
+                    .environment
+                    .disks
+                    .check_raw_access()
+                    .map_err(|error| error.to_string());
+                self.emit(Event::RawAccess(result));
+            }
             // Nothing runs while a request is answered; while an operation
             // runs, the worker raises the flag without queueing the request.
             Request::Cancel => {}

@@ -6,14 +6,17 @@
 //! window, and are carried out by [`crate::app`].
 
 mod doc;
+mod guide;
 mod pages;
 mod screens;
 
 use egui::{Color32, RichText, Ui};
 
 use crate::content;
-use crate::model::state::NAVIGATION;
-use crate::model::{Activity, AppState, Command, Connection, FileChoice, Severity};
+use crate::model::guide::navigation as nav_groups;
+use crate::model::{
+    Activity, AppState, Command, Connection, FileChoice, Severity, Stage, Task, UiMode,
+};
 
 /// Something the user did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +39,8 @@ pub enum Action {
     OpenUrl(&'static str),
     /// Show the disclaimer again. The view handles this itself.
     ShowDisclaimer,
+    /// Copy the whole log to the clipboard. The view handles this itself.
+    CopyLog,
     /// Close the program.
     Exit,
 }
@@ -47,8 +52,6 @@ pub struct ViewState {
     pub show_disclaimer: bool,
     /// Whether the program runs on the simulated phone.
     pub demo: bool,
-    /// Whether the log pane is shown.
-    pub hide_log: bool,
 }
 
 /// The width below which the navigation moves to a list at the top.
@@ -87,7 +90,7 @@ pub fn show(ui: &mut Ui, state: &AppState, view: &mut ViewState) -> Vec<Action> 
 
     egui::Panel::top("header").show(ui, |ui| header(ui, state, view, narrow, &mut actions));
 
-    if !view.hide_log {
+    if state.preferences.show_log {
         egui::Panel::bottom("log")
             .resizable(true)
             .default_size(150.0)
@@ -116,12 +119,24 @@ pub fn show(ui: &mut Ui, state: &AppState, view: &mut ViewState) -> Vec<Action> 
     flash_confirmation(ui, state, &mut actions);
     confirmation(ui, state, &mut actions);
     result(ui, state, &mut actions);
-    actions.retain(|action| {
-        let show = *action == Action::ShowDisclaimer;
-        view.show_disclaimer |= show;
-        !show
+    actions.retain(|action| match action {
+        Action::ShowDisclaimer => {
+            view.show_disclaimer = true;
+            false
+        }
+        Action::CopyLog => {
+            ui.ctx().copy_text(state.log_text());
+            false
+        }
+        _ => true,
     });
     actions
+}
+
+/// Whether the page shows an assistant whose operation runs: it shows the
+/// progress itself.
+fn assistant_works(state: &AppState) -> bool {
+    Task::of(state.screen) == Some(state.assistant.task) && state.assistant.stage == Stage::Working
 }
 
 fn disclaimer(ui: &mut Ui, state: &AppState, view: &mut ViewState, actions: &mut Vec<Action>) {
@@ -174,12 +189,17 @@ fn header(
             ui.separator();
             phone_line(ui, state);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                log_toggle(ui, view);
+                log_toggle(ui, state, actions);
+                mode_switch(ui, state, actions);
             });
         }
     });
     if narrow {
         ui.horizontal_wrapped(|ui| phone_line(ui, state));
+        ui.horizontal_wrapped(|ui| {
+            mode_switch(ui, state, actions);
+            log_toggle(ui, state, actions);
+        });
     }
     if let Some(error) = &state.bus_error {
         ui.colored_label(
@@ -211,27 +231,49 @@ fn header(
     if narrow {
         ui.horizontal(|ui| {
             let label = ui.label("Page:");
+            let mode = state.preferences.mode;
+            let shown =
+                crate::model::guide::nav_label(mode, state.screen).unwrap_or(state.screen.title());
             egui::ComboBox::from_id_salt("page")
-                .selected_text(state.screen.title())
+                .selected_text(shown)
                 .show_ui(ui, |ui| {
-                    for (group, screens) in NAVIGATION {
-                        ui.label(RichText::new(group).weak());
-                        for screen in screens {
+                    for group in nav_groups(mode) {
+                        if let Some(title) = group.title {
+                            ui.label(RichText::new(title).weak());
+                        }
+                        for entry in group.entries {
                             if ui
-                                .selectable_label(state.screen == *screen, screen.title())
+                                .selectable_label(state.screen == entry.screen, entry.label)
                                 .clicked()
                             {
-                                actions.push(Action::Command(Command::Navigate(*screen)));
+                                actions.push(Action::Command(Command::Navigate(entry.screen)));
                             }
                         }
                     }
                 })
                 .response
                 .labelled_by(label.id);
-            log_toggle(ui, view);
         });
     }
     ui.add_space(2.0);
+}
+
+fn mode_switch(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
+    // Drawn right to left in the wide header, so the order is turned there.
+    let mut modes = UiMode::ALL.to_vec();
+    if ui.layout().main_dir() == egui::Direction::RightToLeft {
+        modes.reverse();
+    }
+    for mode in modes {
+        let selected = state.preferences.mode == mode;
+        let clicked = ui
+            .add(egui::Button::selectable(selected, mode.title()))
+            .on_hover_text(mode.explanation())
+            .clicked();
+        if clicked && !selected {
+            actions.push(Action::Command(Command::SetMode(mode)));
+        }
+    }
 }
 
 fn phone_line(ui: &mut Ui, state: &AppState) {
@@ -244,14 +286,14 @@ fn phone_line(ui: &mut Ui, state: &AppState) {
     }
 }
 
-fn log_toggle(ui: &mut Ui, view: &mut ViewState) {
-    let text = if view.hide_log {
-        "Show log"
+fn log_toggle(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
+    let (text, show) = if state.preferences.show_log {
+        ("Hide log", false)
     } else {
-        "Hide log"
+        ("Show log", true)
     };
     if ui.button(text).clicked() {
-        view.hide_log = !view.hide_log;
+        actions.push(Action::Command(Command::SetShowLog(show)));
     }
 }
 
@@ -263,15 +305,19 @@ fn navigation(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
             ui.add_space(6.0);
             // Full-width entries with their text on the left, like a list.
             ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
-                for (group, screens) in NAVIGATION {
-                    ui.label(RichText::new(group).strong());
-                    for screen in screens {
+                for group in navigation_of(state) {
+                    if let Some(title) = group.title {
+                        ui.label(RichText::new(title).strong());
+                    }
+                    for entry in group.entries {
+                        // An assistant is part of its task in the list.
+                        let selected = state.screen == entry.screen;
                         let response = ui.add(
-                            egui::Button::selectable(state.screen == *screen, screen.title())
+                            egui::Button::selectable(selected, entry.label)
                                 .min_size(egui::vec2(0.0, 24.0)),
                         );
                         if response.clicked() {
-                            actions.push(Action::Command(Command::Navigate(*screen)));
+                            actions.push(Action::Command(Command::Navigate(entry.screen)));
                         }
                     }
                     ui.add_space(8.0);
@@ -280,10 +326,17 @@ fn navigation(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
         });
 }
 
+fn navigation_of(state: &AppState) -> Vec<crate::model::NavGroup> {
+    nav_groups(state.preferences.mode)
+}
+
 fn activity(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
     let Activity::Busy(busy) = &state.activity else {
         return;
     };
+    if assistant_works(state) {
+        return;
+    }
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -434,7 +487,7 @@ fn log(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
             .on_hover_text("Copy the whole log to the clipboard")
             .clicked()
         {
-            ui.ctx().copy_text(log_text(&state.log));
+            actions.push(Action::CopyLog);
         }
     });
     egui::ScrollArea::vertical()
@@ -452,15 +505,6 @@ fn log(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
                 ui.add(egui::Label::new(text).wrap());
             }
         });
-}
-
-/// The log as plain text, as the pane shows it: the time and the text of
-/// each line.
-fn log_text(lines: &[crate::model::LogLine]) -> String {
-    lines
-        .iter()
-        .map(|line| format!("{}  {}\n", line.time(), line.text))
-        .collect()
 }
 
 /// Puts the keyboard focus on a button when nothing else has it, so that a
@@ -481,7 +525,8 @@ mod tests {
 
     #[test]
     fn the_copied_log_has_the_time_and_text_of_every_line() {
-        let lines = [
+        let mut state = AppState::new(true);
+        state.log = vec![
             LogLine {
                 at: Duration::from_secs(5),
                 severity: Severity::Info,
@@ -494,7 +539,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            log_text(&lines),
+            state.log_text(),
             "00:05  Connected device: Lumia\n01:15  the answer of the phone is not JSON\n"
         );
     }

@@ -132,6 +132,12 @@ pub enum Event {
     UnlockFacts(Box<UnlockFacts>),
     /// An FFU image chosen for an unlock or a restore was looked at.
     UnlockFfu(Box<FfuCheck>),
+    /// The files of the repository for the phone that was read, looked up
+    /// again after the repository changed. The phone was not asked.
+    UnlockFiles(Box<UnlockFacts>),
+    /// Whether this program may open the disk of the phone in mass storage
+    /// mode, or why not.
+    RawAccess(Result<(), String>),
     /// What the repository holds.
     Repository(Box<RepositoryList>),
     /// What a search on LumiaDB found, or how far a download is.

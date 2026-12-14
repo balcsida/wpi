@@ -14,24 +14,36 @@
 //!   disks of the computer and the settings with the repository.
 //! - [`Downloader`] downloads firmware from LumiaDB on threads of its own,
 //!   next to whatever the phone is doing.
+//! - [`guide`] and [`assistant`] are the pages for a novice: Home, Help and
+//!   the assistants for the unlock and the restore of the boot loader. Every
+//!   text and every decision of them is plain data here; the view only
+//!   draws it. [`prefs`] remembers Simple or Advanced.
 
+pub mod assistant;
 pub mod download;
 pub mod engine;
 pub mod env;
 pub mod event;
 pub mod ffu;
 pub mod forms;
+pub mod glossary;
+pub mod guide;
 pub mod info;
 pub mod modes;
 pub mod operation;
 pub mod platform;
+pub mod prefs;
 pub mod state;
 pub mod unlock;
 pub mod worker;
 
+pub use assistant::{
+    AssistantBody, AssistantCommand, AssistantPage, AssistantState, CheckItem, CheckLine,
+    LineState, RawAccess, Stage, Task,
+};
 pub use download::{
-    DownloadRow, DownloadState, Downloader, Downloads, FoundRow, LumiadbCommand, LumiadbEvent,
-    LumiadbForm, LumiadbRequest,
+    DonorSearch, DownloadRow, DownloadState, Downloader, Downloads, FoundRow, LumiadbCommand,
+    LumiadbEvent, LumiadbForm, LumiadbRequest,
 };
 pub use engine::Engine;
 pub use env::{
@@ -44,10 +56,13 @@ pub use forms::{
     FileChoice, ImageCard, ImageFile, ImageForm, PageCommand, Part, PartFiles, Readiness,
     UnlockForm,
 };
+pub use glossary::Term;
+pub use guide::{Button, Does, FirmwareLink, HelpPage, HomePage, NavEntry, NavGroup};
 pub use info::{InfoPage, Row, Section, Tone};
 pub use modes::{Choice, ModeScreen, PowerAction, Target};
 pub use operation::{Context, Operation, Request, Sink};
 pub use platform::{PartitionPlan, RepoChange, RepositoryFile, RepositoryList};
+pub use prefs::{Preferences, PreferencesFile, UiMode};
 pub use state::{
     Activity, AppState, BackupForm, Busy, Command, Connection, DumpForm, FfuChoice, FlashCheck,
     FlashForm, LogLine, Screen,

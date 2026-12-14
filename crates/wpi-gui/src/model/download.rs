@@ -33,7 +33,7 @@ use wpi_lumiadb::catalog::{self, CatalogCache, Hosts};
 use wpi_lumiadb::download::{self, Options, Outcome, Phase};
 use wpi_lumiadb::http::{self, ByteRange, Head, HttpClient, Limits, Response, UreqClient};
 use wpi_lumiadb::search::{self, FoundFile, FoundKind, Search};
-use wpi_lumiadb::{Error, partial, store};
+use wpi_lumiadb::{Error, donor, partial, store};
 use wpi_repo::emergency::EmergencyImport;
 use wpi_repo::settings::{FileSettings, MemorySettings, SettingsStore};
 
@@ -156,6 +156,65 @@ impl DownloadRow {
     }
 }
 
+/// How far the search for a donor FFU on LumiaDB is (see
+/// [`wpi_lumiadb::donor`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum DonorSearch {
+    /// None was asked for.
+    #[default]
+    Idle,
+    /// The list of LumiaDB is read and the images are put in order.
+    Looking,
+    /// The needed part of an image is fetched, to read its OS version.
+    Downloading {
+        /// The name of the image.
+        name: String,
+        /// Bytes that are there.
+        done: u64,
+        /// Bytes in all; 0 while that is not known.
+        total: u64,
+    },
+    /// An image with a supported OS version is there and in the repository.
+    Found(PathBuf),
+    /// None was found, or the search failed: why, and what to do.
+    Failed(String),
+}
+
+impl DonorSearch {
+    /// Whether the search runs.
+    pub fn is_active(&self) -> bool {
+        matches!(self, DonorSearch::Looking | DonorSearch::Downloading { .. })
+    }
+
+    /// How much of the image that is fetched is there, from 0 to 1.
+    pub fn fraction(&self) -> Option<f32> {
+        match self {
+            DonorSearch::Downloading { done, total, .. } if *total > 0 => {
+                Some((*done as f64 / *total as f64).clamp(0.0, 1.0) as f32)
+            }
+            _ => None,
+        }
+    }
+
+    /// What the page writes about the search, as the original does; `None`
+    /// before one was asked for.
+    pub fn text(&self) -> Option<String> {
+        match self {
+            DonorSearch::Idle => None,
+            DonorSearch::Looking => Some(donor::Report::Looking.to_string()),
+            DonorSearch::Downloading { name, done, total } => Some(
+                donor::Report::Downloading {
+                    name,
+                    progress: (*total > 0).then_some((*done, *total)),
+                }
+                .to_string(),
+            ),
+            DonorSearch::Found(path) => Some(store::ffu_added_text(path)),
+            DonorSearch::Failed(text) => Some(text.clone()),
+        }
+    }
+}
+
 /// What the firmware part of the Download page holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LumiadbForm {
@@ -177,6 +236,8 @@ pub struct LumiadbForm {
     pub found: Vec<FoundRow>,
     /// The downloads, oldest first.
     pub downloads: Vec<DownloadRow>,
+    /// The search for a donor FFU.
+    pub donor: DonorSearch,
     /// The product type that `found` belongs to, which names its folder.
     found_type: Option<String>,
     /// The user typed the product type, so the phone does not overwrite it.
@@ -199,6 +260,7 @@ impl Default for LumiadbForm {
             status: None,
             found: Vec::new(),
             downloads: Vec::new(),
+            donor: DonorSearch::Idle,
             found_type: None,
             typed_type: false,
             typed_code: false,
@@ -211,7 +273,29 @@ impl LumiadbForm {
     /// Whether a search or a download waits or runs, so that the window
     /// keeps drawing.
     pub fn is_active(&self) -> bool {
-        self.searching || self.downloads.iter().any(|row| row.state.is_active())
+        self.searching
+            || self.donor.is_active()
+            || self.downloads.iter().any(|row| row.state.is_active())
+    }
+
+    /// The first download of this kind that waits or runs.
+    pub fn active_download(&self, kind: FoundKind) -> Option<&DownloadRow> {
+        self.downloads
+            .iter()
+            .find(|row| row.kind == kind && row.state.is_active())
+    }
+
+    /// The last download of this kind that failed, while none of the kind
+    /// waits or runs.
+    pub fn failed_download(&self, kind: FoundKind) -> Option<&DownloadRow> {
+        if self.active_download(kind).is_some() {
+            return None;
+        }
+        self.downloads
+            .iter()
+            .rev()
+            .find(|row| row.kind == kind)
+            .filter(|row| matches!(row.state, DownloadState::Failed(_)))
     }
 
     /// Whether a found file is ticked.
@@ -254,6 +338,7 @@ impl LumiadbForm {
     pub(crate) fn apply(&mut self, event: LumiadbEvent) {
         match event {
             LumiadbEvent::Folder(folder) => self.folder = Some(folder),
+            LumiadbEvent::Donor(search) => self.donor = search,
             LumiadbEvent::Found {
                 serial,
                 search,
@@ -368,6 +453,13 @@ pub enum LumiadbCommand {
     Restart(u64),
     /// Take the downloads that have ended off the list.
     ClearFinished,
+    /// What "Download all" does, with only the needed part of the FFU
+    /// image: for the unlock and the restore, which need no more.
+    DownloadForUnlock,
+    /// Look on LumiaDB for a donor FFU whose OS version the unlock of a
+    /// phone with (`true`) or without Bootloader Spec B supports, and
+    /// download the needed part of it.
+    FindDonor(bool),
 }
 
 /// What the page asks the [`Downloader`] for.
@@ -410,6 +502,12 @@ pub enum LumiadbRequest {
     Forget(Vec<u64>),
     /// Use another download folder from now on.
     SetFolder(PathBuf),
+    /// Find a donor FFU and add it to the repository.
+    Donor {
+        /// Whether the phone has Bootloader Spec B, which decides the OS
+        /// versions that fit.
+        spec_b: bool,
+    },
 }
 
 /// What the [`Downloader`] reports.
@@ -464,6 +562,8 @@ pub enum LumiadbEvent {
         /// Bytes per second, once it can be told.
         speed: Option<u64>,
     },
+    /// How far the search for a donor FFU is.
+    Donor(DonorSearch),
     /// The file of a download is there. What is done with it comes next.
     Saved {
         /// The download.
@@ -501,7 +601,9 @@ impl AppState {
                 }
                 return None;
             }
-            command @ (LumiadbCommand::Search | LumiadbCommand::DownloadAll) => {
+            command @ (LumiadbCommand::Search
+            | LumiadbCommand::DownloadAll
+            | LumiadbCommand::DownloadForUnlock) => {
                 form.found.clear();
                 form.found_type = None;
                 if form.product_type.trim().is_empty() && form.product_code.trim().is_empty() {
@@ -519,19 +621,18 @@ impl AppState {
                     form.product_type.clone(),
                     form.product_code.clone(),
                 );
-                if command == LumiadbCommand::Search {
-                    LumiadbRequest::Search {
+                match command {
+                    LumiadbCommand::Search => LumiadbRequest::Search {
                         serial,
                         product_type,
                         product_code,
-                    }
-                } else {
-                    LumiadbRequest::All {
+                    },
+                    _ => LumiadbRequest::All {
                         serial,
                         product_type,
                         product_code,
-                        partial: form.partial,
-                    }
+                        partial: form.partial || command == LumiadbCommand::DownloadForUnlock,
+                    },
                 }
             }
             LumiadbCommand::DownloadSelected => {
@@ -557,6 +658,13 @@ impl AppState {
                 }
             }
             LumiadbCommand::ChooseFolder(folder) => LumiadbRequest::SetFolder(folder),
+            LumiadbCommand::FindDonor(spec_b) => {
+                if form.donor.is_active() {
+                    return None;
+                }
+                form.donor = DonorSearch::Looking;
+                LumiadbRequest::Donor { spec_b }
+            }
             LumiadbCommand::Stop(id) => {
                 let row = form.row(id).filter(|row| row.state.is_active())?;
                 row.stopping = true;
@@ -913,6 +1021,17 @@ impl Downloader {
                 .list
                 .retain(|(job, stage)| !(*stage == Stage::Idle && ids.contains(&job.id))),
             LumiadbRequest::SetFolder(folder) => self.shared.set_folder(&folder),
+            LumiadbRequest::Donor { spec_b } => {
+                let shared = Arc::clone(&self.shared);
+                let spawned = thread::Builder::new()
+                    .name("lumiadb donor".to_owned())
+                    .spawn(move || shared.find_donor(spec_b));
+                if let Err(error) = spawned {
+                    self.shared.emit(LumiadbEvent::Donor(DonorSearch::Failed(
+                        donor::failed_text(&error),
+                    )));
+                }
+            }
         }
     }
 
@@ -1040,6 +1159,84 @@ impl Shared {
         });
         for file in &all.files {
             self.enqueue(file, &folder_of, partial, queue);
+        }
+    }
+
+    /// Looks for a donor FFU as `wpi download-donor-ffu` does, and adds the
+    /// one it finds to the repository, as the original does.
+    fn find_donor(&self, spec_b: bool) {
+        let emit = |search: DonorSearch| self.emit(LumiadbEvent::Donor(search));
+        let downloads = &self.environment.downloads;
+        let devices = match downloads.catalog.get(downloads.client(), &downloads.hosts) {
+            Ok(devices) => devices,
+            Err(error) => {
+                let text = catalog_failure_text(&error);
+                self.log(Severity::Error, text.clone());
+                return emit(DonorSearch::Failed(text));
+            }
+        };
+        let engine = match wpi_imagepatch::default_engine() {
+            Ok(engine) => engine,
+            Err(error) => return emit(DonorSearch::Failed(donor::failed_text(&error))),
+        };
+        // The patch that the unlock of this phone puts on EFIESP decides
+        // which OS versions fit, as in the original.
+        let definition = wpi_imagepatch::unlock_definition(spec_b);
+        let is_supported = |version: &str| {
+            wpi_imagepatch::supports_os_version(&engine, definition, version).unwrap_or(false)
+        };
+        let reported = Mutex::new(None::<Instant>);
+        let report = |report: donor::Report<'_>| match report {
+            donor::Report::Looking => emit(DonorSearch::Looking),
+            donor::Report::Downloading { name, progress } => {
+                let (done, total) = progress.unwrap_or((0, 0));
+                let now = Instant::now();
+                let mut last = reported
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // The library reports at every read.
+                if done > 0
+                    && done < total
+                    && last.is_some_and(|at| now.duration_since(at) < REPORT_EVERY)
+                {
+                    return;
+                }
+                *last = Some(now);
+                emit(DonorSearch::Downloading {
+                    name: name.to_owned(),
+                    done,
+                    total,
+                });
+            }
+            other => self.log(Severity::Info, other.to_string()),
+        };
+        let found = donor::find(
+            downloads.client(),
+            &downloads.hosts,
+            &devices,
+            &is_supported,
+            &downloads.folder(),
+            &report,
+            None,
+        );
+        match found {
+            Ok(Some(path)) => match self.ffu_downloaded(&path) {
+                DownloadState::Failed(text) => {
+                    self.log(Severity::Error, text.clone());
+                    emit(DonorSearch::Failed(text));
+                }
+                _ => emit(DonorSearch::Found(path)),
+            },
+            Ok(None) => {
+                let text = donor::NONE_FOUND_TEXT.to_owned();
+                self.log(Severity::Warning, text.clone());
+                emit(DonorSearch::Failed(text));
+            }
+            Err(error) => {
+                let text = donor::failed_text(&error);
+                self.log(Severity::Error, text.clone());
+                emit(DonorSearch::Failed(text));
+            }
         }
     }
 

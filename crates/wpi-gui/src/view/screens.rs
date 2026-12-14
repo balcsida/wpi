@@ -2,18 +2,22 @@
 
 use egui::{RichText, Ui};
 
-use super::{Action, doc, pages, tone_color};
+use super::{Action, doc, guide, pages, tone_color};
 use crate::content;
 use crate::model::ffu::human_size;
 use crate::model::info::mode_title;
 use crate::model::state::CONNECT_FIRST;
 use crate::model::{
-    AppState, Command, Connection, FfuChoice, FfuSummary, Fit, Screen, Section, Target,
+    AppState, Command, Connection, FfuChoice, FfuSummary, Fit, Screen, Section, Target, Task,
 };
 
 /// Draws the page of the screen that is chosen.
 pub fn show(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
     match state.screen {
+        Screen::Home => guide::home(ui, state, actions),
+        Screen::Help => guide::help(ui, actions),
+        Screen::UnlockAssistant => guide::assistant(ui, state, Task::Unlock, actions),
+        Screen::RestoreAssistant => guide::assistant(ui, state, Task::Restore, actions),
         Screen::GettingStarted => doc::cards(ui, content::GETTING_STARTED, actions),
         Screen::About => about(ui, actions),
         Screen::Info => info(ui, state, actions),

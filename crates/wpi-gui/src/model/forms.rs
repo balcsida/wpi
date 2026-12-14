@@ -243,6 +243,13 @@ pub enum PageCommand {
     Lumiadb(LumiadbCommand),
     /// The Test Mode package for label mode, or none.
     ChooseTestModePackage(Option<PathBuf>),
+    /// Unlock and Restore: download the needed part of the stock FFU image
+    /// of the phone and its emergency files from LumiaDB, by the product
+    /// type and code that the phone told.
+    DownloadStockFfu,
+    /// Unlock: find a donor FFU on LumiaDB for the phone that was read, and
+    /// download the needed part of it.
+    FindDonor,
 }
 
 /// What a page says about whether its operation can start.
@@ -366,7 +373,7 @@ impl AppState {
 
     /// Whether the unlock supports the OS of the profile FFU: `None` while
     /// that is not known.
-    fn profile_supported(&self) -> Option<bool> {
+    pub fn profile_supported(&self) -> Option<bool> {
         match &self.unlock.profile {
             Some(path) => self
                 .unlock
@@ -737,6 +744,13 @@ impl AppState {
                 self.test_mode_package = path;
                 None
             }
+            PageCommand::DownloadStockFfu => {
+                self.lumiadb_command(LumiadbCommand::DownloadForUnlock)
+            }
+            PageCommand::FindDonor => {
+                let spec_b = self.unlock.facts.as_ref()?.spec_b;
+                self.lumiadb_command(LumiadbCommand::FindDonor(spec_b))
+            }
         }
     }
 
@@ -750,12 +764,30 @@ impl AppState {
     }
 
     fn ask_unlock(&mut self) {
+        if let Some(question) = self.unlock_question()
+            && self.can_start()
+        {
+            self.confirmation = Some(question);
+        }
+    }
+
+    fn ask_restore(&mut self) {
+        if let Some(question) = self.restore_question()
+            && self.can_start()
+        {
+            self.confirmation = Some(question);
+        }
+    }
+
+    /// What the Unlock button asks, with the request that the answer "go
+    /// on" sends; `None` while the unlock is not ready.
+    pub fn unlock_question(&self) -> Option<Confirmation> {
         if !self.unlock_readiness(false).ready() {
-            return;
+            return None;
         }
         let (Some(facts), Some(profile)) = (self.unlock.facts.clone(), self.profile_ffu().cloned())
         else {
-            return;
+            return None;
         };
         let donor = self
             .needs_donor()
@@ -818,21 +850,23 @@ impl AppState {
             re_unlock: facts.already_unlocked,
             mounted: self.unlock.mounted.clone(),
         };
-        self.ask(
-            "Unlock the bootloader?",
-            "Unlock",
+        Some(Confirmation {
+            title: "Unlock the bootloader?".to_owned(),
             lines,
-            Request::UnlockBootloader(plan),
-        );
+            button: "Unlock".to_owned(),
+            request: Request::UnlockBootloader(plan),
+        })
     }
 
-    fn ask_restore(&mut self) {
+    /// What the Continue button of the restore asks, with its request;
+    /// `None` while the restore is not ready.
+    pub fn restore_question(&self) -> Option<Confirmation> {
         if !self.unlock_readiness(true).ready() {
-            return;
+            return None;
         }
         let (Some(facts), Some(profile)) = (self.unlock.facts.clone(), self.profile_ffu().cloned())
         else {
-            return;
+            return None;
         };
         let mut lines = vec![
             "The patched files of EFIESP and MainOS are put back in Mass Storage mode.".to_owned(),
@@ -860,12 +894,12 @@ impl AppState {
             loaders: self.unlock.loaders.clone(),
             mounted: self.unlock.mounted.clone(),
         };
-        self.ask(
-            "Restore the bootloader?",
-            "Continue",
+        Some(Confirmation {
+            title: "Restore the bootloader?".to_owned(),
             lines,
-            Request::RestoreBootloader(plan),
-        );
+            button: "Continue".to_owned(),
+            request: Request::RestoreBootloader(plan),
+        })
     }
 
     fn ask_images(&mut self, card: ImageCard) {

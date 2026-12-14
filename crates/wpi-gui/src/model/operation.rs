@@ -111,6 +111,12 @@ pub enum Request {
         /// Whether the phone has Bootloader Spec B.
         spec_b: bool,
     },
+    /// Look up the files of the repository for a phone that was read
+    /// before, after the repository changed. The phone is not asked.
+    FindUnlockFiles(Box<unlock::UnlockFacts>),
+    /// Check whether this program may open the disk of the phone in mass
+    /// storage mode. Nothing is written and no phone is asked.
+    CheckRawAccess,
     /// Unlock the boot loader.
     UnlockBootloader(UnlockPlan),
     /// Restore the boot loader.
@@ -409,6 +415,8 @@ pub fn built_in<B: Bus>(request: Request) -> Option<Box<dyn Operation<B>>> {
         | Request::Cancel
         | Request::InspectFfu(_)
         | Request::CheckUnlockFfu { .. }
+        | Request::FindUnlockFiles(_)
+        | Request::CheckRawAccess
         | Request::ListRepository
         | Request::Lumiadb(_) => return None,
     })

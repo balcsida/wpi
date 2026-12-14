@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use wpi_core::{BusDevice, Mode};
 
+use super::assistant::{AssistantCommand, AssistantState, RawAccess, Task};
 use super::download::LumiadbForm;
 use super::event::{Event, Outcome, Severity};
 use super::ffu::{self, FfuSummary, Fit};
@@ -20,11 +21,20 @@ use super::forms::{
 use super::info::{InfoPage, mode_title};
 use super::modes::{self, ModeScreen, Target};
 use super::operation::{Request, UNLOCKED_WARNING};
+use super::prefs::{Preferences, UiMode};
 
 /// A page of the program, as the navigation lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Screen {
-    /// General → Getting started.
+    /// Home: the phone and the tasks. The first page in both modes.
+    Home,
+    /// The assistant for the unlock of the boot loader.
+    UnlockAssistant,
+    /// The assistant for the restore of the boot loader.
+    RestoreAssistant,
+    /// Help: where to read more, and the glossary.
+    Help,
+    /// Help → Getting started.
     GettingStarted,
     /// Phone → Info.
     Info,
@@ -50,34 +60,10 @@ pub enum Screen {
     About,
 }
 
-/// The navigation: groups of screens with the names of the original.
-pub const NAVIGATION: [(&str, &[Screen]); 5] = [
-    ("General", &[Screen::GettingStarted]),
-    ("Phone", &[Screen::Info, Screen::ManualMode]),
-    (
-        "Unlock",
-        &[
-            Screen::UnlockBootloader,
-            Screen::RestoreBootloader,
-            Screen::EnableRootAccess,
-            Screen::DisableRootAccess,
-        ],
-    ),
-    (
-        "Platform",
-        &[
-            Screen::Backup,
-            Screen::Flash,
-            Screen::Dump,
-            Screen::Download,
-        ],
-    ),
-    ("Help", &[Screen::About]),
-];
-
 impl Screen {
-    /// Every screen, in the order of the navigation.
-    pub const ALL: [Screen; 12] = [
+    /// Every screen: those of the original in the order of its navigation,
+    /// then those for a novice.
+    pub const ALL: [Screen; 16] = [
         Screen::GettingStarted,
         Screen::Info,
         Screen::ManualMode,
@@ -90,11 +76,19 @@ impl Screen {
         Screen::Dump,
         Screen::Download,
         Screen::About,
+        Screen::Home,
+        Screen::UnlockAssistant,
+        Screen::RestoreAssistant,
+        Screen::Help,
     ];
 
-    /// The name in the navigation.
+    /// The name of the page, as the Advanced navigation lists it.
     pub fn title(self) -> &'static str {
         match self {
+            Screen::Home => "Home",
+            Screen::UnlockAssistant => "Unlock assistant",
+            Screen::RestoreAssistant => "Restore assistant",
+            Screen::Help => "Help",
             Screen::GettingStarted => "Getting started",
             Screen::Info => "Info",
             Screen::ManualMode => "Manual mode",
@@ -329,6 +323,15 @@ pub enum Command {
     DismissResult,
     /// Empty the log pane.
     ClearLog,
+    /// Use the program in Simple or Advanced mode. The log is shown or
+    /// hidden as the mode has it.
+    SetMode(UiMode),
+    /// Show or hide the log.
+    SetShowLog(bool),
+    /// Check whether this program may open the disk of the phone.
+    CheckDiskAccess,
+    /// A command of an assistant.
+    Assistant(AssistantCommand),
 }
 
 /// What the program knows and what the screens show.
@@ -374,6 +377,16 @@ pub struct AppState {
     pub confirmation: Option<Confirmation>,
     /// The time of the program, for the log. Set by the caller.
     pub now: Duration,
+    /// Simple or Advanced, and whether the log is shown.
+    pub preferences: Preferences,
+    /// The assistants for the unlock and the restore.
+    pub assistant: AssistantState,
+    /// Whether this program may open the disk of the phone.
+    pub raw_access: RawAccess,
+    /// The preferences changed and are not saved yet.
+    preferences_changed: bool,
+    /// Requests that events gave rise to, for the caller to send.
+    pending: Vec<Request>,
 }
 
 impl Default for AppState {
@@ -401,15 +414,18 @@ pub struct FlashCheck {
 pub const CONNECT_FIRST: &str = "You have to connect your phone before you can continue.";
 
 impl AppState {
-    /// The state at the start of the program. `disclaimer_accepted` comes
-    /// from what was stored the last time.
+    /// The state at the start of the program, in the mode of a first start
+    /// (Simple). `disclaimer_accepted` comes from what was stored the last
+    /// time.
     pub fn new(disclaimer_accepted: bool) -> Self {
+        Self::with_preferences(disclaimer_accepted, Preferences::default())
+    }
+
+    /// The state at the start of the program, with the preferences that
+    /// were saved the last time.
+    pub fn with_preferences(disclaimer_accepted: bool, preferences: Preferences) -> Self {
         AppState {
-            screen: if disclaimer_accepted {
-                Screen::Info
-            } else {
-                Screen::GettingStarted
-            },
+            screen: Screen::Home,
             disclaimer_accepted,
             devices: Vec::new(),
             connection: Connection::NoPhone,
@@ -429,6 +445,38 @@ impl AppState {
             test_mode_package: None,
             confirmation: None,
             now: Duration::ZERO,
+            preferences,
+            assistant: AssistantState::default(),
+            raw_access: RawAccess::Unknown,
+            preferences_changed: false,
+            pending: Vec::new(),
+        }
+    }
+
+    /// The preferences, once after each change, for the caller to save.
+    pub fn take_preferences_change(&mut self) -> Option<Preferences> {
+        std::mem::take(&mut self.preferences_changed).then_some(self.preferences)
+    }
+
+    /// Requests that events gave rise to, such as looking up the files of
+    /// the repository again after a download added one. The caller sends
+    /// them to the background thread.
+    pub fn take_requests(&mut self) -> Vec<Request> {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// The log as plain text: the time and the text of each line.
+    pub fn log_text(&self) -> String {
+        self.log
+            .iter()
+            .map(|line| format!("{}  {}\n", line.time(), line.text))
+            .collect()
+    }
+
+    fn set_preferences(&mut self, preferences: Preferences) {
+        if self.preferences != preferences {
+            self.preferences = preferences;
+            self.preferences_changed = true;
         }
     }
 
@@ -465,6 +513,18 @@ impl AppState {
 
     /// Takes in what the background thread reports.
     pub fn apply(&mut self, event: Event) {
+        let followed = matches!(
+            event,
+            Event::Started { .. } | Event::Step(_) | Event::Finished(_)
+        )
+        .then(|| event.clone());
+        self.take_event(event);
+        if let Some(event) = followed {
+            self.assistant_follows(&event);
+        }
+    }
+
+    fn take_event(&mut self, event: Event) {
         match event {
             Event::Bus(devices) => {
                 self.bus_error = None;
@@ -610,7 +670,37 @@ impl AppState {
                 self.unlock.donor_check = None;
             }
             Event::UnlockFfu(check) => self.take_ffu_check(*check),
-            Event::Repository(list) => self.download.list = Some(*list),
+            Event::UnlockFiles(found) => {
+                // Files found for a phone that was read before; a phone that
+                // was read since keeps its own.
+                if let Some(facts) = &mut self.unlock.facts
+                    && facts.platform_id == found.platform_id
+                    && facts.root_key_hash == found.root_key_hash
+                {
+                    facts.profile_ffu = found.profile_ffu;
+                    facts.profile_supported = found.profile_supported;
+                    facts.donor_ffu = found.donor_ffu;
+                    facts.programmer = found.programmer;
+                    facts.recovery_ffu = found.recovery_ffu;
+                }
+            }
+            Event::RawAccess(result) => {
+                self.raw_access = match result {
+                    Ok(()) => RawAccess::Allowed,
+                    Err(error) => RawAccess::Refused(error),
+                };
+            }
+            Event::Repository(list) => {
+                self.download.list = Some(*list);
+                // A download or a change may have brought a file that the
+                // unlock was missing.
+                if let Some(facts) = &self.unlock.facts {
+                    let request = Request::FindUnlockFiles(Box::new(facts.clone()));
+                    if !self.pending.contains(&request) {
+                        self.pending.push(request);
+                    }
+                }
+            }
             Event::Lumiadb(event) => self.lumiadb.apply(event),
         }
     }
@@ -622,9 +712,38 @@ impl AppState {
         match command {
             Command::Navigate(screen) => {
                 self.screen = screen;
+                if let Some(task) = Task::of(screen) {
+                    return self.open_assistant(task);
+                }
                 // The repository may have changed on another page.
                 (screen == Screen::Download).then_some(Request::ListRepository)
             }
+            Command::SetMode(mode) => {
+                self.set_preferences(Preferences {
+                    mode,
+                    show_log: if mode == self.preferences.mode {
+                        self.preferences.show_log
+                    } else {
+                        mode.shows_log()
+                    },
+                });
+                None
+            }
+            Command::SetShowLog(show_log) => {
+                self.set_preferences(Preferences {
+                    show_log,
+                    ..self.preferences
+                });
+                None
+            }
+            Command::CheckDiskAccess => {
+                if self.raw_access == RawAccess::Checking {
+                    return None;
+                }
+                self.raw_access = RawAccess::Checking;
+                Some(Request::CheckRawAccess)
+            }
+            Command::Assistant(command) => self.assistant_command(command),
             Command::AcceptDisclaimer => {
                 self.disclaimer_accepted = true;
                 None

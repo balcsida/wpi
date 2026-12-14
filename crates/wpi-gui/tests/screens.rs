@@ -14,6 +14,7 @@ use wpi_core::sim::{EndlessWait, SimBus};
 use wpi_gui::demo::{DemoConfig, DemoLumia, DemoMode};
 use wpi_gui::model::{
     Activity, AppState, Busy, Command, Engine, Event, Outcome, Request, Screen, Severity, Sink,
+    UiMode,
 };
 use wpi_gui::view::{self, Action, ViewState};
 
@@ -87,8 +88,16 @@ fn sim_bus() -> SimBus {
     bus
 }
 
+/// A state in Advanced mode, with the log: the pages of the original, as
+/// they were drawn before Simple mode came.
+fn advanced() -> AppState {
+    let mut state = AppState::new(true);
+    state.command(Command::SetMode(UiMode::Advanced));
+    state
+}
+
 /// The state that the screens show for a demo phone in `start` mode, built
-/// from what the engine really reports about it.
+/// from what the engine really reports about it, in Advanced mode.
 fn with_phone(start: Option<DemoMode>, screen: Screen) -> (AppState, SimBus) {
     let bus = sim_bus();
     if let Some(start) = start {
@@ -105,7 +114,7 @@ fn with_phone(start: Option<DemoMode>, screen: Screen) -> (AppState, SimBus) {
     let sink: Sink = Arc::new(move |event| record.lock().unwrap().push(event));
     let mut engine = Engine::new(bus.clone(), sink);
     engine.poll();
-    let mut state = AppState::new(true);
+    let mut state = advanced();
     for event in events.lock().unwrap().drain(..) {
         state.apply(event);
     }
@@ -235,10 +244,12 @@ fn the_info_screen_offers_a_choice_of_two_phones_and_a_retry() {
     let sink: Sink = Arc::new(move |event| record.lock().unwrap().push(event));
     let mut engine = Engine::new(bus.clone(), sink);
     engine.poll();
-    let mut state = AppState::new(true);
+    let mut state = advanced();
     for event in events.lock().unwrap().drain(..) {
         state.apply(event);
     }
+    // The start page is Home now; the list of phones is on Info.
+    state.command(Command::Navigate(Screen::Info));
     let actions = draw("info-two-phones", state.clone(), WIDE, egui::Theme::Light);
     assert!(actions.is_empty());
 
@@ -413,7 +424,7 @@ fn the_flash_screen_is_drawn_in_every_state() {
     let sink: Sink = Arc::new(move |event| record.lock().unwrap().push(event));
     let mut engine = Engine::new(bus, sink);
     engine.poll();
-    let mut other = AppState::new(true);
+    let mut other = advanced();
     for event in events.lock().unwrap().drain(..) {
         other.apply(event);
     }
@@ -454,20 +465,56 @@ fn the_dump_and_backup_screens_are_drawn() {
 
 #[test]
 fn every_screen_can_be_reached_from_the_navigation() {
-    let state = no_phone(Screen::GettingStarted);
-    for screen in Screen::ALL {
-        let mut harness = harness(state.clone(), WIDE, egui::Theme::Light);
-        harness.run_steps(2);
-        harness
-            .get_by_role_and_label(egui::accesskit::Role::Button, screen.title())
-            .click();
-        harness.run_steps(2);
-        assert!(
+    let mut reached = Vec::new();
+    for mode in UiMode::ALL {
+        let mut state = no_phone(Screen::GettingStarted);
+        state.command(Command::SetMode(mode));
+        for entry in wpi_gui::model::guide::navigation(mode)
+            .into_iter()
+            .flat_map(|group| group.entries)
+        {
+            let mut harness = harness(state.clone(), WIDE, egui::Theme::Light);
+            harness.run_steps(2);
+            // The list on the left comes first; a page may have a button
+            // with the same words.
             harness
-                .state()
-                .actions
-                .contains(&Action::Command(Command::Navigate(screen))),
-            "{screen:?}"
+                .get_all_by_role_and_label(egui::accesskit::Role::Button, entry.label)
+                .next()
+                .unwrap_or_else(|| panic!("no {:?} in {mode:?}", entry.label))
+                .click();
+            harness.run_steps(2);
+            assert!(
+                harness
+                    .state()
+                    .actions
+                    .contains(&Action::Command(Command::Navigate(entry.screen))),
+                "{mode:?} {:?}",
+                entry.screen
+            );
+            reached.push(entry.screen);
+        }
+    }
+    // Nothing is out of reach in both modes together.
+    for screen in Screen::ALL {
+        assert!(reached.contains(&screen), "{screen:?}");
+    }
+}
+
+#[test]
+fn the_mode_switch_and_the_log_button_are_in_the_header() {
+    for size in [WIDE, NARROW] {
+        let mut harness = harness(AppState::new(true), size, egui::Theme::Light);
+        harness.run_steps(2);
+        harness.get_by_label("Advanced").click();
+        harness.run_steps(2);
+        harness.get_by_label("Show log").click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().actions,
+            [
+                Action::Command(Command::SetMode(UiMode::Advanced)),
+                Action::Command(Command::SetShowLog(true))
+            ]
         );
     }
 }
@@ -1576,4 +1623,245 @@ fn a_failed_download_is_drawn() {
         Some(Request::Lumiadb(LumiadbRequest::Forget(vec![1, 2, 3, 4])))
     );
     assert!(state.lumiadb.downloads.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Simple mode: Home, Help and the assistants
+// ---------------------------------------------------------------------------
+
+use wpi_gui::model::{AssistantCommand, DonorSearch, Stage};
+
+fn simple(mut state: AppState) -> AppState {
+    state.command(Command::SetMode(UiMode::Simple));
+    state
+}
+
+/// Wide and narrow, with the narrow window tall enough for the whole page.
+fn draw_both(name: &str, state: &AppState) {
+    draw(name, state.clone(), TALL, egui::Theme::Light);
+    draw(
+        &format!("{name}-narrow"),
+        state.clone(),
+        NARROW_TALL,
+        egui::Theme::Dark,
+    );
+}
+
+#[test]
+fn home_is_drawn_with_and_without_a_phone() {
+    // A first start: Simple, no log.
+    let first = AppState::new(true);
+    assert_eq!(first.screen, Screen::Home);
+    draw(
+        "home-simple-no-phone",
+        first.clone(),
+        WIDE,
+        egui::Theme::Light,
+    );
+    draw(
+        "home-simple-no-phone-narrow",
+        first,
+        NARROW,
+        egui::Theme::Dark,
+    );
+    let normal = simple(phone_state(DemoMode::Normal, Screen::Home));
+    draw(
+        "home-simple-phone",
+        normal.clone(),
+        WIDE,
+        egui::Theme::Light,
+    );
+    draw(
+        "home-simple-phone-narrow",
+        normal,
+        NARROW,
+        egui::Theme::Dark,
+    );
+    let flash = simple(read(DemoMode::Flash, Screen::Home, facts(true, true)));
+    draw("home-simple-flash", flash, WIDE, egui::Theme::Light);
+
+    draw(
+        "home-advanced-no-phone",
+        no_phone(Screen::Home),
+        WIDE,
+        egui::Theme::Light,
+    );
+    let advanced = phone_state(DemoMode::Normal, Screen::Home);
+    draw(
+        "home-advanced-phone",
+        advanced.clone(),
+        WIDE,
+        egui::Theme::Dark,
+    );
+    draw(
+        "home-advanced-phone-narrow",
+        advanced,
+        NARROW,
+        egui::Theme::Light,
+    );
+
+    // The card of the unlock opens the assistant.
+    let mut harness = harness(
+        simple(phone_state(DemoMode::Normal, Screen::Home)),
+        WIDE,
+        egui::Theme::Light,
+    );
+    harness.run_steps(2);
+    harness.get_by_label("Unlock...").click();
+    harness.run_steps(2);
+    assert_eq!(
+        harness.state().actions,
+        [Action::Command(Command::Navigate(Screen::UnlockAssistant))]
+    );
+}
+
+#[test]
+fn help_lists_the_glossary() {
+    let help = simple(no_phone(Screen::Help));
+    draw_both("help", &help);
+    let mut harness = harness(help, WIDE, egui::Theme::Light);
+    harness.run_steps(2);
+    harness.get_by_label("Getting started");
+}
+
+fn in_assistant(mut state: AppState, screen: Screen) -> AppState {
+    state.command(Command::Navigate(screen));
+    state
+}
+
+#[test]
+fn the_unlock_assistant_is_drawn_at_every_step() {
+    // Nothing yet: no phone, the disk being checked.
+    let empty = in_assistant(simple(AppState::new(true)), Screen::UnlockAssistant);
+    draw_both("assistant-check-no-phone", &empty);
+
+    // A phone in flash mode that was read, with nothing in the repository,
+    // a stock FFU being downloaded and the donor search failed.
+    let mut missing = simple(read(DemoMode::Flash, Screen::Home, facts(true, false)));
+    missing = in_assistant(missing, Screen::UnlockAssistant);
+    missing.apply(Event::RawAccess(Err("Access is denied.".to_owned())));
+    missing.apply(Event::Lumiadb(LumiadbEvent::Donor(
+        DonorSearch::Downloading {
+            name: "RM1104_01078.00053.16236.35018_demo.ffu".to_owned(),
+            done: 3 << 20,
+            total: 8 << 20,
+        },
+    )));
+    draw_both("assistant-check-missing", &missing);
+
+    // Everything there.
+    let mut ready = simple(read(DemoMode::Flash, Screen::Home, facts(true, true)));
+    ready = in_assistant(ready, Screen::UnlockAssistant);
+    ready.apply(Event::RawAccess(Ok(())));
+    draw_both("assistant-check-ready", &ready);
+
+    // Advanced mode links to the page of the original.
+    let advanced = in_assistant(
+        read(DemoMode::Flash, Screen::Home, facts(true, true)),
+        Screen::UnlockAssistant,
+    );
+    draw(
+        "assistant-check-advanced",
+        advanced,
+        TALL,
+        egui::Theme::Dark,
+    );
+
+    let mut confirm = ready.clone();
+    confirm.command(Command::Assistant(AssistantCommand::Continue));
+    assert_eq!(confirm.assistant.stage, Stage::Confirm);
+    draw_both("assistant-confirm", &confirm);
+
+    // The tick is a checkbox the user can reach.
+    let mut harness = harness(confirm.clone(), TALL, egui::Theme::Light);
+    harness.run_steps(2);
+    harness.get_by_label("I have read this").click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .state()
+            .actions
+            .contains(&Action::Command(Command::Assistant(
+                AssistantCommand::SetRead(true)
+            )))
+    );
+
+    let mut working = confirm;
+    working.command(Command::Assistant(AssistantCommand::SetRead(true)));
+    working
+        .command(Command::Assistant(AssistantCommand::Start))
+        .expect("it starts");
+    working.apply(Event::Started {
+        title: "Unlocking bootloader...".to_owned(),
+    });
+    working.apply(Event::Step("Enabling Test Signing".to_owned()));
+    working.apply(Event::Progress { done: 3, total: 10 });
+    draw_both("assistant-working", &working);
+
+    let mut done = working.clone();
+    done.apply(Event::Finished(Outcome::success("Bootloader unlocked!")));
+    draw_both("assistant-done", &done);
+
+    let mut failed = working;
+    failed.apply(Event::Step("Create backup partition...".to_owned()));
+    failed.apply(Event::Finished(
+        Outcome::failure("Failed to unlock the bootloader")
+            .with_detail("The phone did not answer."),
+    ));
+    draw_both("assistant-failed", &failed);
+}
+
+#[test]
+fn the_restore_assistant_is_drawn() {
+    let mut ready = simple(read(DemoMode::Flash, Screen::Home, facts(true, true)));
+    ready = in_assistant(ready, Screen::RestoreAssistant);
+    ready.apply(Event::RawAccess(Ok(())));
+    draw_both("restore-assistant-check", &ready);
+    let mut confirm = ready;
+    confirm.command(Command::Assistant(AssistantCommand::Continue));
+    draw(
+        "restore-assistant-confirm",
+        confirm,
+        TALL,
+        egui::Theme::Dark,
+    );
+}
+
+#[test]
+fn the_unlock_page_links_to_lumiadb_and_the_assistant() {
+    // A stock FFU with Windows Phone 8.1: the donor field shows, with a
+    // search on LumiaDB that runs.
+    let mut state = read(
+        DemoMode::Flash,
+        Screen::UnlockBootloader,
+        UnlockFacts {
+            profile_supported: Some(false),
+            ..facts(true, true)
+        },
+    );
+    assert!(page(&mut state, PageCommand::FindDonor).is_some());
+    state.apply(Event::Lumiadb(LumiadbEvent::Donor(
+        DonorSearch::Downloading {
+            name: "RM1104_01078.00053.16236.35018_demo.ffu".to_owned(),
+            done: 3 << 20,
+            total: 8 << 20,
+        },
+    )));
+    draw("unlock-links", state.clone(), TALL, egui::Theme::Light);
+    draw(
+        "unlock-links-narrow",
+        state.clone(),
+        NARROW_TALL,
+        egui::Theme::Dark,
+    );
+    let mut harness = harness(state, TALL, egui::Theme::Light);
+    harness.run_steps(2);
+    harness
+        .get_by_label("Open the step-by-step assistant")
+        .click();
+    harness.run_steps(2);
+    assert_eq!(
+        harness.state().actions,
+        [Action::Command(Command::Navigate(Screen::UnlockAssistant))]
+    );
 }

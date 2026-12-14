@@ -11,7 +11,9 @@ use std::time::Instant;
 
 use wpi_core::Bus;
 
-use crate::model::{AppState, Command, DialogKind, Environment, FileChoice, Worker};
+use crate::model::{
+    AppState, Command, DialogKind, Environment, FileChoice, PreferencesFile, Worker,
+};
 use crate::view::{self, Action, ViewState};
 
 /// Where the acceptance of the disclaimer is stored.
@@ -23,16 +25,19 @@ pub struct App<B: Bus> {
     view: ViewState,
     worker: Option<Worker<B>>,
     started: Instant,
+    preferences: PreferencesFile,
 }
 
 impl<B: Bus + Send + 'static> App<B> {
     /// Starts the phone thread on `bus`, with the disks and the settings of
-    /// `environment`. `demo` puts a mark in the header.
+    /// `environment`. `demo` puts a mark in the header. Simple or Advanced
+    /// comes from `preferences`, and goes back there when it changes.
     pub fn new(
         context: &eframe::CreationContext<'_>,
         bus: B,
         environment: Environment,
         demo: bool,
+        preferences: PreferencesFile,
     ) -> Self {
         let accepted = context
             .storage
@@ -42,13 +47,33 @@ impl<B: Bus + Send + 'static> App<B> {
         // The phone thread wakes the window when it has news.
         let worker = Worker::spawn_with(bus, environment, move || egui_context.request_repaint());
         App {
-            state: AppState::new(accepted),
+            state: AppState::with_preferences(accepted, preferences.load()),
             view: ViewState {
                 demo,
                 ..ViewState::default()
             },
             worker: Some(worker),
             started: Instant::now(),
+            preferences,
+        }
+    }
+
+    /// Sends what the state asks for after events, and keeps changed
+    /// preferences.
+    fn follow_up(&mut self) {
+        for request in self.state.take_requests() {
+            if let Some(worker) = &self.worker {
+                worker.send(request);
+            }
+        }
+        if let Some(preferences) = self.state.take_preferences_change()
+            && let Err(error) = self.preferences.save(preferences)
+        {
+            // The choice still holds for this run.
+            self.state.note(
+                crate::model::Severity::Warning,
+                format!("The choice of Simple or Advanced could not be saved: {error}"),
+            );
         }
     }
 
@@ -78,6 +103,10 @@ impl<B: Bus + Send + 'static> App<B> {
             }
             Action::ShowDisclaimer => {
                 self.view.show_disclaimer = true;
+                None
+            }
+            Action::CopyLog => {
+                ctx.copy_text(self.state.log_text());
                 None
             }
             Action::Exit => {
@@ -124,9 +153,11 @@ impl<B: Bus + Send + 'static> eframe::App for App<B> {
             }
         }
         let ctx = ui.ctx().clone();
+        self.follow_up();
         for action in view::show(ui, &self.state, &mut self.view) {
             self.act(&ctx, action);
         }
+        self.follow_up();
         if self.state.is_busy() || self.state.lumiadb.is_active() {
             // The spinner and the progress bars move on their own.
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
