@@ -1,9 +1,9 @@
 name: Release
 
-# Builds wpi and wpi-gui for Windows, Linux and macOS (and wpi-gtk for Linux)
-# when a release (or a prerelease) is published, and attaches the archives to
-# it. Started by hand it only builds, and keeps the archives as artifacts of
-# the run.
+# Builds wpi and wpi-gui for Windows, Linux and macOS (and wpi-gtk for Linux,
+# WPInternals.app for macOS) when a release (or a prerelease) is published,
+# and attaches the archives to it. Started by hand it only builds, and keeps
+# the archives as artifacts of the run.
 on:
   release:
     types: [published]
@@ -76,6 +76,9 @@ jobs:
           for target in $TARGETS; do
             if [ "$RUNNER_OS" = Linux ]; then
               cargo build --release --locked -p wpi-cli -p wpi-gui -p wpi-gtk --target "$target"
+            elif [ "$RUNNER_OS" = macOS ]; then
+              # wpi-app has wpi-backend, the program that the macOS app starts.
+              cargo build --release --locked -p wpi-cli -p wpi-gui -p wpi-app --target "$target"
             else
               cargo build --release --locked -p wpi-cli -p wpi-gui --target "$target"
             fi
@@ -103,6 +106,11 @@ jobs:
                 # every program before it runs it.
                 codesign --force --sign - "dist/$name/$binary"
               done
+              # The app, with wpi-backend and wpi inside.
+              lipo -create -output "$RUNNER_TEMP/wpi-backend" \
+                "target/aarch64-apple-darwin/release/wpi-backend" \
+                "target/x86_64-apple-darwin/release/wpi-backend"
+              sh macos/bundle.sh "$RUNNER_TEMP/wpi-backend" "dist/$name/wpi" "dist/$name"
               ;;
           esac
           cp README.md LICENSE "dist/$name/"

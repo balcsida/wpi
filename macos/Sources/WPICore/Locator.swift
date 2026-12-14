@@ -1,0 +1,93 @@
+import Foundation
+
+/// Where the backend was looked for, and whether it is there.
+public struct BackendLocation: Sendable, Equatable {
+    /// The path of the program that is used, or where it should have been.
+    public var path: String
+    /// Whether a file is at that path.
+    public var exists: Bool
+    /// Whether the path comes from `WPI_BACKEND`.
+    public var fromEnvironment: Bool
+
+    /// A sentence for the user about a backend that is not there.
+    public var problem: String {
+        fromEnvironment
+            ? Texts.backendNotAtVariable(path)
+            : Texts.backendMissing(path)
+    }
+}
+
+/// Finds the program `wpi-backend`.
+public enum BackendLocator {
+    /// The environment variable that names the backend to use.
+    public static let environmentVariable = "WPI_BACKEND"
+
+    /// The file name of the backend.
+    public static let fileName = "wpi-backend"
+
+    /// Finds the backend: the path in `WPI_BACKEND` when it is set, else the
+    /// file next to the executable, else the one in `Contents/Helpers` of
+    /// the app bundle. A variable that is set is the only place looked at, so
+    /// that a wrong path is told instead of another program being run.
+    ///
+    /// - Parameters:
+    ///   - environment: the environment of the process.
+    ///   - executable: the path of the running executable.
+    ///   - bundle: the path of the app bundle, when the app runs from one.
+    ///   - exists: whether a file is at a path.
+    public static func find(
+        environment: [String: String],
+        executable: String?,
+        bundle: String?,
+        exists: (String) -> Bool
+    ) -> BackendLocation {
+        if let named = environment[environmentVariable]?.trimmingCharacters(in: .whitespaces), !named.isEmpty {
+            return BackendLocation(path: named, exists: exists(named), fromEnvironment: true)
+        }
+        var places: [String] = []
+        if let executable {
+            let folder = (executable as NSString).deletingLastPathComponent
+            places.append((folder as NSString).appendingPathComponent(fileName))
+        }
+        if let bundle, bundle.hasSuffix(".app") {
+            places.append(bundle + "/Contents/Helpers/" + fileName)
+        }
+        if let found = places.first(where: exists) {
+            return BackendLocation(path: found, exists: true, fromEnvironment: false)
+        }
+        // The place where a release puts it.
+        let expected = places.last ?? fileName
+        return BackendLocation(path: expected, exists: false, fromEnvironment: false)
+    }
+}
+
+/// The arguments of the app.
+public struct AppArguments: Sendable, Equatable {
+    /// What is passed on to the backend: `--demo`, `--demo-unlocked` or
+    /// nothing.
+    public var backendArguments: [String]
+    /// What is wrong with the arguments, if anything.
+    public var problem: String?
+
+    /// Reads the arguments, without the name of the program. macOS passes
+    /// arguments of its own to an app (`-NSDocumentRevisionsDebugMode YES`,
+    /// `-psn_0_1234`); words with a single dash are left to it.
+    public static func parse<Arguments: Sequence>(_ arguments: Arguments) -> AppArguments
+    where Arguments.Element == String {
+        var demo: String?
+        for argument in arguments {
+            switch argument {
+            case "--demo", "--demo-unlocked":
+                if let earlier = demo, earlier != argument {
+                    return AppArguments(backendArguments: [], problem: Texts.twoDemos)
+                }
+                demo = argument
+            default:
+                if argument.hasPrefix("--") {
+                    return AppArguments(backendArguments: [], problem: Texts.unknownArgument(argument))
+                }
+            }
+        }
+        return AppArguments(backendArguments: demo.map { [$0] } ?? [], problem: nil)
+    }
+}

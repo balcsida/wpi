@@ -27,6 +27,7 @@ What I know is missing or untested:
 - `wpi`, a command line tool with the commands of the original: `flash-ffu`, `unlock-bootloader`, `relock-phone`, `enable-root-access`, `backup`, `switch-mode` and so on. `wpi --help` lists all of them. The original names work as aliases, e.g. `flashffu`.
 - `wpi-gui`, a graphical interface built with [egui](https://github.com/emilk/egui).
 - `wpi-gtk`, a Linux interface built with GTK 4 and libadwaita. It draws the same screens as `wpi-gui` with the controls of GNOME.
+- `macos/`, a macOS interface built with SwiftUI. It starts `wpi-backend`, which does the work, and draws what that describes.
 - The libraries below, one crate each.
 
 | Crate | What it does |
@@ -107,6 +108,18 @@ cargo run -p wpi-gtk -- --demo
 ```
 
 Without `--demo` it talks to the phone that is plugged in. `packaging/linux/` has the desktop file and the AppStream file for it. On Windows and macOS `wpi-gtk` builds as a stub that says it is for Linux.
+
+macOS app: `macos/` has an interface built with SwiftUI, for macOS 14 or newer. It was written without a Mac, so it may not build yet. It doesn't talk to the phone itself, it starts `wpi-backend` for that, which it looks for where `WPI_BACKEND` points, next to itself, or in `Contents/Helpers` of the app. The library under it builds on Linux too, and its tests run there. You need Swift 6:
+
+```
+cargo build -p wpi-app -p wpi-cli
+cd macos
+swift build
+swift test
+sh bundle.sh ../target/debug/wpi-backend ../target/debug/wpi ../dist
+```
+
+`bundle.sh` makes `WPInternals.app` with `wpi-backend` and `wpi` inside. Start it with `open ../dist/WPInternals.app --args --demo` to look around without a phone. To unlock, the backend needs to open the disk of the phone; "Use Administrator Rights..." in the File menu starts it again as root, after asking for your password. In the macOS archive of a release the app is next to the command line tools.
 
 ## Drivers and access
 

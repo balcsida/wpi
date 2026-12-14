@@ -1,1 +1,4 @@
 /target
+# What SwiftPM builds of the macOS app.
+/macos/.build/
+/macos/.swiftpm/

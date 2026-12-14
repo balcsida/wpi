@@ -84,3 +84,44 @@ jobs:
           GTK_A11Y: none
           WPI_GTK_NO_SCREENSHOTS: 1
         run: xvfb-run -a cargo test -p wpi-gtk --locked --no-fail-fast
+
+  macos-app:
+    name: macOS app
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The tests talk to wpi-backend in its demo mode, with a simulated
+      # phone. The app bundle holds it and wpi.
+      - name: Build the backend and the command line
+        run: cargo build --locked -p wpi-app -p wpi-cli
+
+      - name: Build
+        working-directory: macos
+        run: swift build
+
+      # The app itself is not started: the tests are those of the library
+      # under it, which need no window.
+      - name: Test
+        working-directory: macos
+        env:
+          WPI_TEST_BACKEND: ${{ github.workspace }}/target/debug/wpi-backend
+        run: swift test
+
+      - name: Bundle
+        run: |
+          sh macos/bundle.sh target/debug/wpi-backend target/debug/wpi dist
+          ditto -c -k --keepParent dist/WPInternals.app dist/WPInternals-macos.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: WPInternals-macos
+          path: dist/WPInternals-macos.zip
+          if-no-files-found: error
