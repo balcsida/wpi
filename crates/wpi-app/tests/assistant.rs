@@ -374,15 +374,45 @@ fn the_disk_line_follows_the_check_and_the_mounted_folder() {
     assert_eq!(state.command(Command::CheckDiskAccess), None);
 
     let mut refused = state.clone();
-    refused.apply(Event::RawAccess(Err("access is denied".to_owned())));
+    refused.apply(Event::RawAccess(Err(
+        "access to /dev/rdisk0 was denied".to_owned()
+    )));
     let disk = line(&refused, Task::Unlock, CheckItem::DiskAccess);
     assert_eq!(disk.state, LineState::Missing);
-    assert!(disk.explanation.contains("access is denied"));
-    assert!(disk.explanation.contains(wpi_storage::access_hint()));
+    // The hint is said once, and the disk of this computer is not named.
+    assert_eq!(
+        disk.explanation,
+        format!(
+            "In mass storage mode the phone shows up as a disk, but this program may not open \
+             disks without administrator rights. Close the program and {}.",
+            wpi_storage::access_hint()
+        )
+    );
+    let labels: Vec<&str> = disk.buttons.iter().map(|b| b.label.as_str()).collect();
+    assert_eq!(labels, ["Check again"]);
     assert_eq!(
         click(&mut refused, button(&disk, "Check again")),
         Some(Request::CheckRawAccess)
     );
+
+    // A front end that can get administrator rights offers them.
+    let mut elevating = state.clone();
+    elevating.can_elevate = true;
+    elevating.apply(Event::RawAccess(Err(
+        "access to /dev/rdisk0 was denied".to_owned()
+    )));
+    let disk = line(&elevating, Task::Unlock, CheckItem::DiskAccess);
+    assert_eq!(disk.state, LineState::Missing);
+    assert_eq!(
+        disk.explanation,
+        "In mass storage mode the phone shows up as a disk, but this program may not open disks \
+         without administrator rights. \"Use administrator rights...\" restarts the part of this \
+         program that talks to the phone with administrator rights."
+    );
+    let labels: Vec<&str> = disk.buttons.iter().map(|b| b.label.as_str()).collect();
+    assert_eq!(labels, ["Use administrator rights...", "Check again"]);
+    assert_eq!(disk.buttons[0].does, Does::UseAdministratorRights);
+    assert!(disk.buttons[0].enabled);
 
     state.apply(Event::RawAccess(Ok(())));
     assert_eq!(

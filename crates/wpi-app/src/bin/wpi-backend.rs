@@ -15,6 +15,9 @@
 //!
 //! `wpi-backend` works with the phones on the USB bus. `wpi-backend --demo`
 //! and `wpi-backend --demo-unlocked` work with a simulated Lumia instead.
+//! A front end that can start the backend again with administrator rights
+//! says so with `--can-elevate`: a disk that may not be opened then gets a
+//! button that asks the front end for that.
 //!
 //! When the input ends, the program accepts nothing new, lets the operation
 //! that runs end, and exits.
@@ -46,15 +49,42 @@ enum News {
     End,
 }
 
+/// The flag of a front end that can start this program again with
+/// administrator rights.
+const CAN_ELEVATE: &str = "--can-elevate";
+
+/// The options that the arguments ask for: those of [`Options`], and
+/// [`CAN_ELEVATE`].
+fn options(arguments: impl IntoIterator<Item = String>) -> Result<Options, ArgumentError> {
+    let mut can_elevate = false;
+    let rest: Vec<String> = arguments
+        .into_iter()
+        .filter(|argument| {
+            let flag = argument == CAN_ELEVATE;
+            can_elevate |= flag;
+            !flag
+        })
+        .collect();
+    let mut options = Options::from_arguments(rest)?;
+    options.can_elevate = can_elevate;
+    Ok(options)
+}
+
+/// The text of `--help`.
+fn help() -> String {
+    format!(
+        "Usage: wpi-backend [--demo | --demo-unlocked] [{CAN_ELEVATE}]\n\nServes the interface \
+         as JSON Lines on standard input and output.\n\n{}\n  {CAN_ELEVATE}    The front end \
+         can start this program again with administrator rights.",
+        Options::help()
+    )
+}
+
 fn main() -> ExitCode {
-    let options = match Options::from_arguments(std::env::args().skip(1)) {
+    let options = match options(std::env::args().skip(1)) {
         Ok(options) => options,
         Err(ArgumentError::Help) => {
-            println!("Usage: wpi-backend [--demo | --demo-unlocked]");
-            println!();
-            println!("Serves the interface as JSON Lines on standard input and output.");
-            println!();
-            println!("{}", Options::help());
+            println!("{}", help());
             return ExitCode::SUCCESS;
         }
         Err(error) => {
@@ -251,5 +281,43 @@ fn send_frame(session: &Session, seq: u64, output: &mut Output) -> Sent {
         revision: session.revision(),
         seq,
         at: Instant::now(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arguments(list: &[&str]) -> Result<Options, ArgumentError> {
+        options(list.iter().map(|argument| (*argument).to_owned()))
+    }
+
+    #[test]
+    fn the_front_end_says_whether_it_can_get_administrator_rights() {
+        let with = arguments(&["--can-elevate", "--demo"]).unwrap();
+        assert!(with.can_elevate);
+        assert!(with.demo.is_some());
+        let after = arguments(&["--demo-unlocked", "--can-elevate"]).unwrap();
+        assert!(after.can_elevate);
+        assert!(after.demo.is_some_and(|demo| demo.unlocked));
+        assert!(!arguments(&["--demo"]).unwrap().can_elevate);
+        assert_eq!(
+            arguments(&["--can-elevate", "--fast"])
+                .unwrap_err()
+                .to_string(),
+            "Unknown argument: --fast. Try --help."
+        );
+        assert_eq!(
+            arguments(&["--can-elevate", "--help"]).unwrap_err(),
+            ArgumentError::Help
+        );
+        // Without --demo it is the real phone: only looked at here.
+        assert!(
+            arguments(&["--can-elevate"])
+                .is_ok_and(|options| options.can_elevate && options.demo.is_none())
+        );
+        let help = help();
+        assert!(help.starts_with("Usage: wpi-backend [--demo | --demo-unlocked] [--can-elevate]"));
+        assert!(help.contains("\n  --can-elevate    The front end can start"));
     }
 }

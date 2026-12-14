@@ -650,6 +650,14 @@ fn the_data_is_tagged_with_plain_names() {
         serde_json::to_string(&Effect::Quit).unwrap(),
         r#"{"kind":"quit"}"#
     );
+    assert_eq!(
+        serde_json::to_string(&Action::UseAdministratorRights).unwrap(),
+        r#"{"kind":"use_administrator_rights"}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&Effect::UseAdministratorRights).unwrap(),
+        r#"{"kind":"use_administrator_rights"}"#
+    );
     let text = super::build::frame(&AppState::new(true));
     let json = serde_json::to_value(&text).unwrap();
     assert_eq!(json["page"]["id"], "home");
@@ -1096,6 +1104,48 @@ fn a_result_stays_until_it_was_seen() {
 // ----------------------------------------------------------------------
 // Home, Help and the texts
 // ----------------------------------------------------------------------
+
+#[test]
+fn a_phone_that_does_not_answer_gets_advice_on_home_and_on_info() {
+    let mut state = given("home-phone");
+    let page = state.info.as_mut().expect("the scene has read the phone");
+    page.incomplete = Some("no answer from the phone".to_owned());
+    page.silent = true;
+
+    let home = super::frame(&state);
+    let phone = card(&home, "phone");
+    assert!(says(
+        &home,
+        "It does not answer when this program asks it about itself."
+    ));
+    let Item::Doc(help) = item(&phone.items, "help") else {
+        panic!("the help is a list");
+    };
+    let Block::Bullets { entries } = &help.blocks[0] else {
+        panic!("the help is a list with bullets");
+    };
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0][0].text, "Unplug the phone and plug it in again.");
+
+    state.command(Command::SetMode(UiMode::Advanced));
+    state.command(Command::Navigate(Screen::Info));
+    let info = super::frame(&state);
+    let incomplete = card(&info, "incomplete");
+    assert!(
+        text_of(&incomplete.items, "advice")
+            .text
+            .starts_with("Unplug the phone and plug it in again.")
+    );
+
+    // Without the flag the page only says that it is not complete.
+    state.info.as_mut().unwrap().silent = false;
+    let info = super::frame(&state);
+    assert!(!has_item(&card(&info, "incomplete").items, "advice"));
+    assert!(!has_item(
+        &card(&super::frame(&given("home-phone")), "phone").items,
+        "help"
+    ));
+}
 
 #[test]
 fn home_tells_about_the_phone_and_lists_the_tasks() {
@@ -2354,13 +2404,36 @@ fn the_assistant_starts_with_a_checklist() {
     assert_eq!(by_id("phone").state, CheckState::Done);
     let disk = by_id("disk-access");
     assert_eq!(disk.state, CheckState::Missing);
-    assert!(disk.explanation.contains("Access is denied"));
+    assert!(
+        !disk.explanation.contains("Access is denied"),
+        "it is in the log"
+    );
+    assert_eq!(disk.buttons.len(), 1);
     assert_eq!(disk.buttons[0].label, "Check again");
     assert_eq!(
         command_of(&disk.buttons[0].action, None),
         Command::CheckDiskAccess
     );
     assert!(disk.help.is_some());
+
+    // A front end that can get administrator rights gets a button for it.
+    let mut state = given("assistant-check-missing");
+    state.can_elevate = true;
+    let elevating = super::frame(&state);
+    let disk = checks(&elevating)
+        .entries
+        .iter()
+        .find(|entry| entry.id == "disk-access")
+        .expect("the line is there")
+        .clone();
+    let labels: Vec<&str> = disk.buttons.iter().map(|b| b.label.as_str()).collect();
+    assert_eq!(labels, ["Use administrator rights...", "Check again"]);
+    assert_eq!(disk.buttons[0].action, Action::UseAdministratorRights);
+    assert_eq!(disk.buttons[0].action.to_command(None), Ok(None));
+    assert!(
+        disk.explanation
+            .contains("\"Use administrator rights...\" restarts")
+    );
     let donor = by_id("donor-ffu");
     assert_eq!(donor.state, CheckState::Checking);
     assert_eq!(donor.fraction, Some(0.375));

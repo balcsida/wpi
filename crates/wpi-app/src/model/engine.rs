@@ -250,7 +250,7 @@ impl<B: Bus> Engine<B> {
                     .environment
                     .disks
                     .check_raw_access()
-                    .map_err(|error| error.to_string());
+                    .map_err(|error| refusal(&error));
                 self.emit(Event::RawAccess(result));
             }
             // Nothing runs while a request is answered; while an operation
@@ -333,6 +333,18 @@ impl<B: Bus> Engine<B> {
     }
 }
 
+/// Why this program may not open raw disks, without what to do about it:
+/// the assistants say that in their own words.
+fn refusal(error: &wpi_storage::Error) -> String {
+    match error {
+        wpi_storage::Error::NoRawDiskAccess { reason, .. } => reason.clone(),
+        wpi_storage::Error::AccessDenied { path, .. } => {
+            format!("access to {} was denied", path.display())
+        }
+        other => other.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -378,5 +390,23 @@ mod tests {
         let events = events.lock().unwrap();
         assert!(events.contains(&Event::Disconnected));
         assert!(engine.connected().is_none());
+    }
+
+    #[test]
+    fn a_refused_disk_is_reported_without_the_hint() {
+        let refused = wpi_storage::Error::NoRawDiskAccess {
+            reason: "access to /dev/rdisk0 was denied".to_owned(),
+            hint: wpi_storage::access_hint(),
+        };
+        assert_eq!(refusal(&refused), "access to /dev/rdisk0 was denied");
+        let denied = wpi_storage::Error::AccessDenied {
+            path: "disk".into(),
+            hint: wpi_storage::access_hint(),
+        };
+        assert_eq!(refusal(&denied), "access to disk was denied");
+        assert_eq!(
+            refusal(&wpi_storage::Error::ReadOnly),
+            "the disk is opened for reading only"
+        );
     }
 }

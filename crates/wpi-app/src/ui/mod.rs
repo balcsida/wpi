@@ -881,6 +881,10 @@ pub enum Action {
     },
     /// Copy the whole log to the clipboard.
     CopyLog,
+    /// Start the part of the program that talks to the phone again with
+    /// administrator rights. Only a front end that said it can do that
+    /// ([`Options::can_elevate`](crate::Options::can_elevate)) gets it.
+    UseAdministratorRights,
     /// Close the program.
     Quit,
 }
@@ -907,6 +911,7 @@ impl Action {
             | Action::PickFile { .. }
             | Action::Copy { .. }
             | Action::CopyLog
+            | Action::UseAdministratorRights
             | Action::Quit => Ok(None),
         }
     }
@@ -935,6 +940,10 @@ pub enum Effect {
         /// The text.
         text: String,
     },
+    /// Get administrator rights: the front end asks the user for them and
+    /// starts the part of the program that talks to the phone again with
+    /// them. Only a front end that said it can do that gets it.
+    UseAdministratorRights,
     /// Close the program. The front end ends the session with
     /// [`Session::finish`](crate::Session::finish), which waits for an
     /// operation that still runs.

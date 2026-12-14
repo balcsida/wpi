@@ -394,6 +394,7 @@ pub(super) fn model_button(id: &str, model: &guide::Button) -> Button {
         Does::Command(command) => Action::command(command.clone()),
         Does::Choose(choice) => pick(*choice),
         Does::CopyLog => Action::CopyLog,
+        Does::UseAdministratorRights => Action::UseAdministratorRights,
     };
     button(id, model.label.as_str(), action).enabled_if(model.enabled)
 }

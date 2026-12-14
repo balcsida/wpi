@@ -9,6 +9,7 @@
 use wpi_core::Mode;
 
 use super::glossary::Term;
+use super::info::SILENT_PHONE_ADVICE;
 use super::prefs::UiMode;
 use super::state::{Activity, AppState, Command, Connection, Screen};
 use super::{FileChoice, PageCommand};
@@ -22,6 +23,9 @@ pub enum Does {
     Choose(FileChoice),
     /// Copies the whole log to the clipboard.
     CopyLog,
+    /// Asks the front end to start the part of the program that talks to
+    /// the phone again with administrator rights.
+    UseAdministratorRights,
 }
 
 /// A button of a page: its text, whether it works now, and what it does.
@@ -60,6 +64,15 @@ impl Button {
             label: "Copy the log".to_owned(),
             enabled: true,
             does: Does::CopyLog,
+        }
+    }
+
+    /// A button that asks the front end for administrator rights.
+    pub fn use_administrator_rights() -> Self {
+        Button {
+            label: "Use administrator rights...".to_owned(),
+            enabled: true,
+            does: Does::UseAdministratorRights,
         }
     }
 
@@ -338,6 +351,13 @@ impl AppState {
                         .lines
                         .push("Reading what the phone tells about itself...".to_owned()),
                     Some(page) => {
+                        if page.silent {
+                            card.lines.push(
+                                "It does not answer when this program asks it about itself."
+                                    .to_owned(),
+                            );
+                            card.help = SILENT_PHONE_ADVICE.map(str::to_owned).to_vec();
+                        }
                         if let Some(firmware) = &page.firmware {
                             card.lines.push(format!("Firmware: {firmware}"));
                         }

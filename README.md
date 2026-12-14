@@ -17,6 +17,7 @@ What I know is missing or untested:
 - Unlock and relock of the older phones (Bootloader Spec A) never ran from start to end, I had no firmware image for them.
 - The unlock, relock, root access and mode switching flows are ported from the source and tested on simulated phones. Only the parts under them (payloads, image patching, flashing, backup) were compared with what the original program produces.
 - The firmware download from LumiaDB is new and was only tested against a local test server, not against the real one.
+- In a virtual machine a phone that runs Windows may not answer. See "When it can't read your phone".
 - On macOS the unlock needs the disk of the phone in mass storage mode. That part never ran on a Mac. The tool checks that it can open raw disks before it writes anything, so run it with `sudo` there.
 - Flashing MMOS is not ported. The Patcher is not ported either.
 - Sharing flashing profiles is not wired up.
@@ -81,7 +82,9 @@ wpi download-ffu --product-type RM-1077 --product-code 059X159
 wpi download-donor-ffu
 ```
 
-Without `--product-type` the commands ask the phone that is plugged in. A download that was interrupted goes on where it stopped. `download-ffu --partial` fetches only the 20 to 30 MB of an image that unlocking and mass storage mode need, but you can't restore a phone from that. `download-donor-ffu` gets such a part of an image with an OS version that the unlock patches support, for phones whose own firmware is too old for them.
+Without `--product-type` the commands ask the phone that is plugged in. A download that was interrupted goes on where it stopped.
+
+The interfaces fill in the product type and code from the phone. A phone tells them while Windows runs, but not in flash mode. For that case they take the type from the name the phone gives over USB, like `Lumia 640 Dual SIM (RM-1077)`, and they remember what a phone told before in `wpi-phones.txt` next to the settings, by its Public ID. The phone is never switched to another mode for it. `download-ffu --partial` fetches only the 20 to 30 MB of an image that unlocking and mass storage mode need, but you can't restore a phone from that. `download-donor-ffu` gets such a part of an image with an OS version that the unlock patches support, for phones whose own firmware is too old for them.
 
 ## Building
 
@@ -119,7 +122,7 @@ cargo run -p wpi-win32 -- --demo
 
 Without `--demo` it talks to the phone that is plugged in. Some tasks open the phone as a disk, which Windows allows only to an administrator: "Restart as administrator" at the bottom of the list of pages starts the program again with those rights, with the same arguments, while no operation runs. On Linux and macOS `wpi-win32` builds as a stub that says it is for Windows.
 
-macOS app: `macos/` has an interface built with SwiftUI, for macOS 14 or newer. It was written without a Mac, so it may not build yet. It doesn't talk to the phone itself, it starts `wpi-backend` for that, which it looks for where `WPI_BACKEND` points, next to itself, or in `Contents/Helpers` of the app. The library under it builds on Linux too, and its tests run there. You need Swift 6:
+macOS app: `macos/` has an interface built with SwiftUI, for macOS 14 or newer. It was written without a Mac. It builds in CI and was tried on a Mac in demo mode. With a real phone only its first pages were seen so far, and no unlock was done with it. It doesn't talk to the phone itself, it starts `wpi-backend` for that, which it looks for where `WPI_BACKEND` points, next to itself, or in `Contents/Helpers` of the app. The library under it builds on Linux too, and its tests run there. You need Swift 6:
 
 ```
 cargo build -p wpi-app -p wpi-cli
@@ -129,7 +132,7 @@ swift test
 sh bundle.sh ../target/debug/wpi-backend ../target/debug/wpi ../dist
 ```
 
-`bundle.sh` makes `WPInternals.app` with `wpi-backend` and `wpi` inside. Start it with `open ../dist/WPInternals.app --args --demo` to look around without a phone. To unlock, the backend needs to open the disk of the phone; "Use Administrator Rights..." in the File menu starts it again as root, after asking for your password. In the macOS archive of a release the app is next to the command line tools.
+`bundle.sh` makes `WPInternals.app` with `wpi-backend` and `wpi` inside. Start it with `open ../dist/WPInternals.app --args --demo` to look around without a phone. To unlock, the backend needs to open the disk of the phone; "Use Administrator Rights..." in the File menu starts it again as root, after asking for your password, and the assistants show a button for the same when the disk may not be opened. That restart was never tried. In the macOS archive of a release the app is next to the command line tools.
 
 ## Drivers and access
 
@@ -148,6 +151,8 @@ A running phone has several USB interfaces and only one of them answers. The too
 ```
 WPI_CARE_INTERFACE=2 wpi phone-info
 ```
+
+A phone that runs Windows can also stop answering altogether: every request then waits 30 seconds and fails with "the phone did not answer in time". I saw this with a Lumia 640 that was passed through to a macOS guest in UTM. MTP still worked, but the interface that the tool uses took no data, also after a restart of the phone. Unplugging the phone and plugging it in again with the virtual machine closed fixed it, so it seems that the phone stops listening when its USB connection is set up a second time, which is what handing it to a virtual machine does. Use the tool outside the virtual machine for a phone that runs Windows. The interfaces say so when it happens.
 
 ## Tests
 

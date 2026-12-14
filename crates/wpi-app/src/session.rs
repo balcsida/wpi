@@ -13,7 +13,8 @@ use wpi_core::Bus;
 
 use crate::demo::{self, DemoBus, DemoConfig};
 use crate::model::{
-    AppState, Environment, Event, PreferencesFile, Request, Settings, Severity, Worker,
+    AppState, Environment, Event, KnownPhonesFile, PreferencesFile, Request, Settings, Severity,
+    Worker,
 };
 use crate::ui::{self, Action, Effect, Frame, Value};
 
@@ -24,11 +25,17 @@ pub struct Options {
     /// that says so.
     pub demo: Option<Demo>,
     /// Where Simple or Advanced and the choice about the log are kept. The
-    /// acceptance of the disclaimer is kept in a file next to it.
+    /// acceptance of the disclaimer and what phones told about themselves
+    /// are kept in files next to it, or in memory when it is.
     pub preferences: PreferencesFile,
     /// Whether the front end knows that the disclaimer was accepted before,
     /// from a place of its own.
     pub disclaimer_accepted: bool,
+    /// Whether the front end can start this program again with
+    /// administrator rights when it asks with
+    /// [`Effect::UseAdministratorRights`]. A disk that may not be opened
+    /// then gets a button for it.
+    pub can_elevate: bool,
 }
 
 /// The simulated phone of a demo.
@@ -58,6 +65,7 @@ impl Options {
             demo: None,
             preferences: PreferencesFile::system(),
             disclaimer_accepted: false,
+            can_elevate: false,
         }
     }
 
@@ -68,6 +76,7 @@ impl Options {
             demo: Some(Demo { unlocked }),
             preferences: PreferencesFile::in_memory(),
             disclaimer_accepted: false,
+            can_elevate: false,
         }
     }
 
@@ -128,6 +137,7 @@ pub struct Session {
     state: AppState,
     worker: Option<Box<dyn Background>>,
     preferences: PreferencesFile,
+    phones: KnownPhonesFile,
     started: Instant,
     frame: Frame,
     revision: u64,
@@ -181,12 +191,16 @@ impl Session {
             || disclaimer_file(&options.preferences).is_some_and(|file| file.exists());
         let mut state = AppState::with_preferences(accepted, options.preferences.load());
         state.demo = options.demo.is_some();
+        state.can_elevate = options.can_elevate;
+        let phones = KnownPhonesFile::next_to(&options.preferences);
+        state.known_phones = phones.load();
         let worker = Worker::spawn_with(bus, environment, wake);
         let frame = ui::frame(&state);
         Session {
             state,
             worker: Some(Box::new(worker)),
             preferences: options.preferences,
+            phones,
             started: Instant::now(),
             frame,
             revision: 0,
@@ -264,6 +278,7 @@ impl Session {
             Action::CopyLog => vec![Effect::Copy {
                 text: self.state.log_text(),
             }],
+            Action::UseAdministratorRights => vec![Effect::UseAdministratorRights],
             Action::Quit => vec![Effect::Quit],
         }
     }
@@ -284,6 +299,15 @@ impl Session {
             self.state.note(
                 Severity::Warning,
                 format!("The choice of Simple or Advanced could not be saved: {error}"),
+            );
+        }
+        if let Some(phones) = self.state.take_known_phones_change()
+            && let Err(error) = self.phones.save(&phones)
+        {
+            // The phone is still known for this run.
+            self.state.note(
+                Severity::Warning,
+                format!("What the phone told about itself could not be saved: {error}"),
             );
         }
         if self.state.disclaimer_accepted

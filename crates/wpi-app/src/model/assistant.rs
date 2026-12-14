@@ -104,7 +104,7 @@ pub enum RawAccess {
     Checking,
     /// It may.
     Allowed,
-    /// It may not, and why.
+    /// It may not, and why, without what to do about it.
     Refused(String),
 }
 
@@ -305,6 +305,14 @@ pub const ASSISTANT_NOTE: &str = "New to this? An assistant checks what is neede
 
 /// The link to the assistant on those pages.
 pub const ASSISTANT_LINK: &str = "Open the step-by-step assistant";
+
+/// What the line about the disk says when this program may not open it.
+pub const DISK_REFUSED: &str = "In mass storage mode the phone shows up as a disk, but this \
+                                program may not open disks without administrator rights.";
+
+/// What follows when the front end can get those rights.
+pub const DISK_ELEVATE: &str = "\"Use administrator rights...\" restarts the part of this program \
+                                that talks to the phone with administrator rights.";
 
 /// The step after which the phone is not simply as it was, counted from 1.
 pub const POINT_OF_NO_EASY_RETURN: usize = 2;
@@ -599,14 +607,20 @@ impl AppState {
                                     program may open it."
                     .to_owned();
             }
-            RawAccess::Refused(error) => {
+            RawAccess::Refused(_) => {
+                // The reason is in the log: it may name a disk of this
+                // computer, which says nothing about the phone.
                 line.state = LineState::Missing;
-                line.explanation = format!(
-                    "In mass storage mode the phone shows up as a disk, but this program may not \
-                     open it ({}). Close the program and {}.",
-                    error.trim_end_matches('.'),
-                    wpi_storage::access_hint()
-                );
+                line.explanation = format!("{DISK_REFUSED} ");
+                if self.can_elevate {
+                    line.explanation.push_str(DISK_ELEVATE);
+                    line.buttons.push(Button::use_administrator_rights());
+                } else {
+                    line.explanation.push_str(&format!(
+                        "Close the program and {}.",
+                        wpi_storage::access_hint()
+                    ));
+                }
                 line.buttons.push(check_again);
             }
         }

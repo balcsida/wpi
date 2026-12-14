@@ -233,6 +233,10 @@ final class LaunchTests: XCTestCase {
     func testTheArgumentsPassTheDemoOnAndLeaveTheSystemsToIt() {
         XCTAssertEqual(AppArguments.parse([]), AppArguments(backendArguments: [], problem: nil))
         XCTAssertEqual(AppArguments.parse(["--demo"]).backendArguments, ["--demo"])
+        // The backend also hears that this front end can get administrator
+        // rights for it.
+        XCTAssertEqual(AppArguments.parse(["--demo"]).launchArguments, ["--demo", "--can-elevate"])
+        XCTAssertEqual(AppArguments.parse([]).launchArguments, ["--can-elevate"])
         XCTAssertEqual(
             AppArguments.parse(["-NSDocumentRevisionsDebugMode", "YES", "--demo-unlocked", "-psn_0_1234"]),
             AppArguments(backendArguments: ["--demo-unlocked"], problem: nil))

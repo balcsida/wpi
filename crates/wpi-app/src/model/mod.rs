@@ -17,7 +17,8 @@
 //! - [`guide`] and [`assistant`] are the pages for a novice: Home, Help and
 //!   the assistants for the unlock and the restore of the boot loader. Every
 //!   text and every decision of them is plain data here; the view only
-//!   draws it. [`prefs`] remembers Simple or Advanced.
+//!   draws it. [`prefs`] remembers Simple or Advanced, and [`phones`] what
+//!   phones told about themselves.
 
 pub mod assistant;
 pub mod download;
@@ -31,6 +32,7 @@ pub mod guide;
 pub mod info;
 pub mod modes;
 pub mod operation;
+pub mod phones;
 pub mod platform;
 pub mod prefs;
 pub mod state;
@@ -61,6 +63,7 @@ pub use guide::{Button, Does, FirmwareLink, HelpPage, HomePage, NavEntry, NavGro
 pub use info::{InfoPage, Row, Section, Tone};
 pub use modes::{Choice, ModeScreen, PowerAction, Target};
 pub use operation::{Context, Operation, Request, Sink};
+pub use phones::{KnownPhone, KnownPhones, KnownPhonesFile};
 pub use platform::{PartitionPlan, RepoChange, RepositoryFile, RepositoryList};
 pub use prefs::{Preferences, PreferencesFile, UiMode};
 pub use state::{

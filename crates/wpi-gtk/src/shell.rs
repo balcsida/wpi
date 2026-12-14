@@ -206,6 +206,9 @@ impl Shell {
                 );
             }
             Effect::Copy { text } => window.clipboard().set_text(&text),
+            // This window runs the session itself and does not offer to
+            // restart it with other rights.
+            Effect::UseAdministratorRights => {}
             Effect::Quit => window.close(),
             Effect::PickFile { dialog, then } => self.pick_file(&dialog, then),
         }

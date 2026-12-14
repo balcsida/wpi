@@ -70,6 +70,7 @@ final class ProtocolTests: XCTestCase {
 
         let effects: [(String, Effect)] = [
             (#"{"kind":"quit"}"#, .quit),
+            (#"{"kind":"use_administrator_rights"}"#, .useAdministratorRights),
             (#"{"kind":"copy","text":"x"}"#, .copy("x")),
             (#"{"kind":"open_url","url":"https://lumiadb.com"}"#, .openURL("https://lumiadb.com")),
         ]

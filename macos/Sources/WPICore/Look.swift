@@ -70,8 +70,13 @@ public enum Symbol {
     public static let phone = "iphone"
     /// The button that shows or hides the log.
     public static let log = "rectangle.bottomthird.inset.filled"
+    /// The button that closes the log.
+    public static let close = "xmark"
     /// The page when the backend stopped or could not start.
     public static let stopped = "exclamationmark.triangle"
+    /// Next to the title of a question before something that changes the
+    /// phone.
+    public static let caution = "exclamationmark.triangle.fill"
     /// A page this version has no symbol for.
     public static let page = "doc.text"
 }
@@ -140,17 +145,6 @@ public enum Look {
         case .unknown: return .secondary
         case .checking: return .primary
         }
-    }
-
-    /// The symbol and colour of a step of an assistant.
-    public static func step(current: Bool, done: Bool) -> (symbol: String, tint: Tint) {
-        if current {
-            return ("arrow.right.circle.fill", .accent)
-        }
-        if done {
-            return ("checkmark.circle.fill", .green)
-        }
-        return ("circle", .secondary)
     }
 
     /// The symbol and colour of a note, and whether its background is

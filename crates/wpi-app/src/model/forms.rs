@@ -282,13 +282,39 @@ pub const PROFILE_MISSING: &str = "No profile FFU has been found in the reposito
 /// What the original says when the donor FFU is missing.
 pub const DONOR_MISSING: &str = "The OS version of the selected FFU is not supported. Select a donor-FFU with a supported OS version.";
 
+/// What a front end that can get administrator rights says in place of
+/// [`wpi_storage::access_hint`].
+pub const ELEVATE_HINT: &str = "choose \"Use administrator rights...\", which restarts the part \
+                                of this program that talks to the phone with administrator rights";
+
+/// What to do when this program may not open disks, as part of a sentence:
+/// [`ELEVATE_HINT`] when the front end can get administrator rights, the
+/// hint for this operating system otherwise.
+pub fn rights_hint(can_elevate: bool) -> &'static str {
+    if can_elevate {
+        ELEVATE_HINT
+    } else {
+        wpi_storage::access_hint()
+    }
+}
+
+/// A text of the program with the hint for this operating system worded
+/// for a front end that can get administrator rights.
+pub(crate) fn with_rights_hint(text: String, can_elevate: bool) -> String {
+    if can_elevate && text.contains(wpi_storage::access_hint()) {
+        text.replace(wpi_storage::access_hint(), ELEVATE_HINT)
+    } else {
+        text
+    }
+}
+
 /// The line that the backup pages show: they only read the disk of the
 /// phone, so a refusal changes nothing.
-pub fn raw_disk_note() -> String {
+pub fn raw_disk_note(can_elevate: bool) -> String {
     format!(
         "The disk of the phone is opened directly in Mass Storage mode. That needs the right to \
          open disks: {}. When it is refused, the error says so and nothing is changed.",
-        wpi_storage::access_hint()
+        rights_hint(can_elevate)
     )
 }
 
@@ -296,12 +322,12 @@ pub fn raw_disk_note() -> String {
 /// its disk on the way. The right is checked before the first change, but
 /// the disk itself only shows up after the phone has been changed and
 /// restarted.
-pub fn raw_disk_write_note() -> String {
+pub fn raw_disk_write_note(can_elevate: bool) -> String {
     format!(
         "The disk of the phone is opened directly in Mass Storage mode. That needs the right to \
          open disks: {}. Without it the operation does not start. When the disk does not show up \
          later, you are asked to try again.",
-        wpi_storage::access_hint()
+        rights_hint(can_elevate)
     )
 }
 
@@ -312,13 +338,13 @@ pub const NO_EASY_RETURN: &str = "After the first step the boot configuration of
      restored or its stock FFU image is flashed in flash mode.";
 
 /// The line about where the volumes of the phone are reached.
-fn volumes_line(mounted: &Option<PathBuf>) -> String {
+fn volumes_line(mounted: &Option<PathBuf>, can_elevate: bool) -> String {
     match mounted {
         Some(root) => format!(
             "The volumes of the phone are reached where the system mounted them: {}",
             root.display()
         ),
-        None => raw_disk_write_note(),
+        None => raw_disk_write_note(can_elevate),
     }
 }
 
@@ -473,7 +499,9 @@ impl AppState {
                 .blockers
                 .push("Select the folder with Lumia Emergency Flash Loaders.".to_owned());
         }
-        readiness.notes.push(volumes_line(&self.unlock.mounted));
+        readiness
+            .notes
+            .push(volumes_line(&self.unlock.mounted, self.can_elevate));
         readiness
     }
 
@@ -625,7 +653,7 @@ impl AppState {
                 } else {
                     lines.push("The files that Root Access patched are put back.".to_owned());
                 }
-                lines.push(volumes_line(&self.unlock.mounted));
+                lines.push(volumes_line(&self.unlock.mounted, self.can_elevate));
                 let request = Request::RootAccess {
                     enable,
                     mounted: self.unlock.mounted.clone(),
@@ -834,7 +862,7 @@ impl AppState {
                 shown(source)
             ));
         }
-        lines.push(volumes_line(&self.unlock.mounted));
+        lines.push(volumes_line(&self.unlock.mounted, self.can_elevate));
         lines.push(
             "The phone restarts several times; keep it connected until this ends.".to_owned(),
         );
@@ -890,7 +918,7 @@ impl AppState {
                 shown(&profile)
             ));
         }
-        lines.push(volumes_line(&self.unlock.mounted));
+        lines.push(volumes_line(&self.unlock.mounted, self.can_elevate));
         lines.push(
             "The phone restarts several times; keep it connected until this ends.".to_owned(),
         );
@@ -1002,7 +1030,7 @@ impl AppState {
                 .to_owned(),
         ];
         lines.extend(what);
-        lines.push(raw_disk_note());
+        lines.push(raw_disk_note(self.can_elevate));
         lines.push("Nothing on the phone is changed. The backup can be cancelled.".to_owned());
         self.ask(
             "Back up the phone?",

@@ -707,6 +707,9 @@ fn act(core: &Core, action: Action, value: Option<Value>) {
                     act(core, then, Some(Value::Path(path)));
                 }
             }
+            // This window runs the session itself and does not offer to
+            // restart it with other rights.
+            Effect::UseAdministratorRights => {}
             Effect::Quit => request_close(core),
         }
     }

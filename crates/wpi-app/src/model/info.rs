@@ -13,12 +13,35 @@ use ms_simpleio::SimpleIo;
 use ms_ufp::Ufp;
 use wpi_bytes::hex;
 use wpi_core::{Mode, Phone};
-use wpi_transport::Transport;
+use wpi_transport::{Transport, TransportError};
 
 use super::event::Severity;
 
 /// What the original shows for a value that the phone does not give.
 pub const NOT_REPORTED: &str = "Not reported";
+
+/// What helps when a phone that runs Windows does not answer in time, one
+/// sentence each. A Lumia stops listening for the questions of this program
+/// when its USB connection is set up a second time without the cable being
+/// pulled, which is what handing it to a virtual machine does. Seen with a
+/// Lumia 640 and a macOS guest: plugging it in again outside the virtual
+/// machine made it answer.
+pub const SILENT_PHONE_ADVICE: [&str; 2] = [
+    "Unplug the phone and plug it in again.",
+    "A phone that runs Windows can stop answering when it is handed to a virtual machine: use \
+     this program outside the virtual machine then.",
+];
+
+/// [`SILENT_PHONE_ADVICE`] as one text.
+pub fn silent_phone_advice() -> String {
+    SILENT_PHONE_ADVICE.join(" ")
+}
+
+/// Whether a text of a failed operation says that the phone did not answer
+/// in time.
+pub(crate) fn says_no_answer_in_time(text: &str) -> bool {
+    text.contains(&TransportError::Timeout.to_string())
+}
 
 /// How a value is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +136,10 @@ pub struct InfoPage {
     pub product_type: Option<String>,
     /// The product code, such as `059V1R8`, when the mode tells it.
     pub product_code: Option<String>,
+    /// The Public ID of the phone, when the mode tells it (normal, label and
+    /// flash mode and the flashing platform do). `None` also when the phone
+    /// gave only zero bytes, which tells nothing.
+    pub public_id: Option<Vec<u8>>,
     /// Whether the security flags of the phone forbid mass storage mode, when
     /// the mode tells it. The original shows this on its mode screen.
     pub bootloader_security: Option<bool>,
@@ -124,6 +151,9 @@ pub struct InfoPage {
     pub log_files: Vec<String>,
     /// Set when reading stopped early because the phone no longer answered.
     pub incomplete: Option<String>,
+    /// Whether a phone that runs Windows did not answer in time.
+    /// [`SILENT_PHONE_ADVICE`] says what helps then.
+    pub silent: bool,
 }
 
 impl InfoPage {
@@ -136,10 +166,12 @@ impl InfoPage {
             firmware: None,
             product_type: None,
             product_code: None,
+            public_id: None,
             bootloader_security: None,
             looks_unlocked: false,
             log_files: Vec::new(),
             incomplete: None,
+            silent: false,
         }
     }
 
@@ -179,11 +211,20 @@ pub fn mode_title(mode: Mode) -> &'static str {
 /// after which the conversation cannot go on.
 trait Lost {
     fn connection_lost(&self) -> bool;
+
+    /// Whether the phone took or gave nothing in the time allowed.
+    fn timed_out(&self) -> bool {
+        false
+    }
 }
 
 impl Lost for lumia_ncsd::Error {
     fn connection_lost(&self) -> bool {
         !self.is_not_reported()
+    }
+
+    fn timed_out(&self) -> bool {
+        matches!(self, Self::BadConnection(TransportError::Timeout))
     }
 }
 
@@ -210,6 +251,8 @@ impl Lost for ms_simpleio::Error {
 struct Probe<'a> {
     log: &'a mut dyn FnMut(Severity, String),
     lost: Option<String>,
+    /// The phone was lost because it did not answer in time.
+    timed_out: bool,
 }
 
 impl Probe<'_> {
@@ -224,6 +267,7 @@ impl Probe<'_> {
             Ok(value) => Some(value),
             Err(error) => {
                 if error.connection_lost() {
+                    self.timed_out = error.timed_out();
                     self.lost = Some(error.to_string());
                 }
                 None
@@ -246,7 +290,11 @@ impl Probe<'_> {
 /// phone that stops answering leaves a page that says so. `log` gets the
 /// lines that the original writes to its log.
 pub fn read<L: Transport>(phone: &mut Phone<L>, log: &mut dyn FnMut(Severity, String)) -> InfoPage {
-    let mut probe = Probe { log, lost: None };
+    let mut probe = Probe {
+        log,
+        lost: None,
+        timed_out: false,
+    };
     let mut page = InfoPage::new(phone.mode());
     match phone {
         Phone::Normal(suite) => normal(suite, &mut probe, &mut page),
@@ -263,6 +311,10 @@ pub fn read<L: Transport>(phone: &mut Phone<L>, log: &mut dyn FnMut(Severity, St
         probe.warn(format!(
             "The phone stopped answering while its info was read: {reason}"
         ));
+        if probe.timed_out && page.mode == Mode::Normal {
+            probe.warn(silent_phone_advice());
+            page.silent = true;
+        }
         page.incomplete = Some(reason);
     }
     page
@@ -386,6 +438,7 @@ fn normal<L: Transport>(suite: &mut NokiaCareSuite<L>, probe: &mut Probe<'_>, pa
         .and_then(type_of_model)
         .or_else(|| product_type.clone());
     page.product_code = product_code.clone();
+    page.public_id = public_id.as_deref().and_then(known_id);
     section.optional("Product code", product_code);
     section.optional("Operator", operator);
     section.optional("Firmware version", firmware.clone());
@@ -520,6 +573,7 @@ fn label<L: Transport>(suite: &mut NokiaCareSuite<L>, probe: &mut Probe<'_>, pag
     );
     page.product_type = model.as_deref().and_then(type_of_model);
     page.product_code = product_code.clone();
+    page.public_id = public_id.as_deref().and_then(known_id);
     section.optional("Product code", product_code);
     section.optional("Firmware version", firmware.clone());
     page.sections.push(section);
@@ -625,6 +679,14 @@ fn public_id_of(value: Option<Vec<u8>>) -> Vec<u8> {
     }
 }
 
+/// A Public ID that tells something: not empty, and not only zero bytes.
+fn known_id(public_id: &[u8]) -> Option<Vec<u8>> {
+    public_id
+        .iter()
+        .any(|byte| *byte != 0)
+        .then(|| public_id.to_vec())
+}
+
 const SAMSUNG_NOTE: &str =
     "Read the Getting started section for important information about Samsung eMMC.";
 
@@ -688,6 +750,7 @@ fn flash_with_short_limit<L: Transport>(
     let mut platform_name = probe.ask(|| app.read_string_param("DPI"));
     let public_id = public_id_of(probe.ask(|| app.read_param("PID")));
     probe.note(format!("Public ID: {}", spaced(&public_id)));
+    page.public_id = known_id(&public_id);
     let mut root_key_hash = probe.ask(|| app.read_param("RRKH"));
 
     let storage_id = probe.ask(|| app.read_param("CID"));
@@ -975,6 +1038,7 @@ fn flashing_platform<L: Transport>(ufp: &mut Ufp<L>, probe: &mut Probe<'_>, page
     let mut platform_name = probe.ask(|| ufp.read_string_param("DPI"));
     let public_id = public_id_of(probe.ask(|| ufp.read_param("PID")));
     probe.note(format!("Public ID: {}", spaced(&public_id)));
+    page.public_id = known_id(&public_id);
     let root_key_hash = probe.ask(|| ufp.read_param("RRKH"));
     if let Some(hash) = &root_key_hash {
         probe.note(format!("Root Key Hash: {}", spaced(hash)));
@@ -1087,6 +1151,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_phone_that_runs_windows_and_does_not_answer_gets_advice() {
+        use wpi_transport::testing::ScriptedTransport;
+
+        let read_with = |phone: &mut Phone<ScriptedTransport>| {
+            let mut lines = Vec::new();
+            let page = read(phone, &mut |_, line| lines.push(line));
+            (page, lines)
+        };
+
+        // No answer at all: the first question runs into its time limit.
+        let silent = NokiaCareSuite::new(ScriptedTransport::default()).unwrap();
+        let (page, lines) = read_with(&mut Phone::Normal(silent));
+        assert!(page.silent);
+        assert!(page.incomplete.is_some());
+        assert_eq!(page.product_code, None);
+        assert_eq!(lines.last(), Some(&silent_phone_advice()));
+        assert!(says_no_answer_in_time(page.incomplete.as_deref().unwrap()));
+
+        // A phone that drops off the bus is another matter.
+        let mut gone = ScriptedTransport::default();
+        gone.disconnect_after_writes(0);
+        let gone = NokiaCareSuite::new(gone).unwrap();
+        let (page, lines) = read_with(&mut Phone::Normal(gone));
+        assert!(!page.silent);
+        assert!(page.incomplete.is_some());
+        assert!(!lines.contains(&silent_phone_advice()));
+
+        // Label mode was not seen to behave like this.
+        let label = NokiaCareSuite::new(ScriptedTransport::default()).unwrap();
+        let (page, _) = read_with(&mut Phone::Label(label));
+        assert!(!page.silent);
+        assert!(page.incomplete.is_some());
+    }
+
+    #[test]
     fn storage_sizes_are_cut_off_after_one_decimal() {
         // 14.56 GB of sectors.
         assert_eq!(storage_size(30_535_680), "14.5 GB");
@@ -1099,6 +1198,13 @@ mod tests {
         assert_eq!(public_id_of(None), vec![0; 20]);
         assert_eq!(public_id_of(Some(vec![1, 2, 3, 4])), vec![0; 20]);
         assert_eq!(public_id_of(Some(vec![1, 2, 3, 4, 5, 6])), vec![5, 6]);
+    }
+
+    #[test]
+    fn a_public_id_of_zero_bytes_is_not_known() {
+        assert_eq!(known_id(&public_id_of(None)), None);
+        assert_eq!(known_id(&[]), None);
+        assert_eq!(known_id(&[0, 0, 7]), Some(vec![0, 0, 7]));
     }
 
     #[test]

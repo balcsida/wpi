@@ -155,6 +155,7 @@ final class SeqRuleTests: XCTestCase {
         XCTAssertEqual(state.take(.effect(.copy("log"))), [.copy("log")])
         XCTAssertEqual(state.take(.effect(.openURL("https://lumiadb.com"))), [.openURL("https://lumiadb.com")])
         XCTAssertEqual(state.take(.effect(.quit)), [.quit])
+        XCTAssertEqual(state.take(.effect(.useAdministratorRights)), [.useAdministratorRights])
         let dialog = FileDialog(
             mode: .open, title: "Select an FFU",
             filters: [FileFilter(name: "FFU", extensions: ["ffu", "FFU"]), FileFilter(name: "Bin", extensions: ["bin"])],

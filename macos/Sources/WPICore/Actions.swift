@@ -146,6 +146,10 @@ public enum Effect: Sendable, Hashable, Codable {
     case copy(String)
     /// Close the window, then end the backend.
     case quit
+    /// Start the backend again with administrator rights, after asking. The
+    /// backend only sends it to a front end that started it with
+    /// `--can-elevate`.
+    case useAdministratorRights
     /// An effect of a kind that this version does not know.
     case unknown(kind: String, json: JSONValue)
 
@@ -167,6 +171,8 @@ public enum Effect: Sendable, Hashable, Codable {
             self = .copy(try container.decode(String.self, forKey: .text))
         case "quit":
             self = .quit
+        case "use_administrator_rights":
+            self = .useAdministratorRights
         default:
             self = .unknown(kind: kind, json: try JSONValue(from: decoder))
         }
@@ -191,6 +197,8 @@ public enum Effect: Sendable, Hashable, Codable {
             try container.encode(text, forKey: .text)
         case .quit:
             try container.encode("quit", forKey: .kind)
+        case .useAdministratorRights:
+            try container.encode("use_administrator_rights", forKey: .kind)
         case .unknown:
             break
         }

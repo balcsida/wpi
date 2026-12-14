@@ -13,15 +13,17 @@ use std::time::Duration;
 use wpi_core::{BusDevice, Mode};
 
 use super::assistant::{AssistantCommand, AssistantState, RawAccess, Task};
-use super::download::LumiadbForm;
+use super::download::{LumiadbForm, product_type_in_name};
 use super::event::{Event, Outcome, Severity};
 use super::ffu::{self, FfuSummary, Fit};
 use super::forms::{
     BackupFiles, Confirmation, CustomFlashForm, DownloadForm, ImageForm, PageCommand, UnlockForm,
+    with_rights_hint,
 };
-use super::info::{InfoPage, mode_title};
+use super::info::{InfoPage, mode_title, says_no_answer_in_time, silent_phone_advice};
 use super::modes::{self, ModeScreen, Target};
 use super::operation::{Request, UNLOCKED_WARNING};
+use super::phones::KnownPhones;
 use super::prefs::{Preferences, UiMode};
 
 /// A page of the program, as the navigation lists them.
@@ -393,8 +395,17 @@ pub struct AppState {
     pub assistant: AssistantState,
     /// Whether this program may open the disk of the phone.
     pub raw_access: RawAccess,
+    /// Whether the front end can start the part of the program that talks
+    /// to the phone again with administrator rights. Set by the caller.
+    pub can_elevate: bool,
+    /// What phones told about themselves before, for the Download page of
+    /// a phone in a mode that does not tell its product type. Set by the
+    /// caller from what was saved.
+    pub known_phones: KnownPhones,
     /// The preferences changed and are not saved yet.
     preferences_changed: bool,
+    /// The known phones changed and are not saved yet.
+    known_phones_changed: bool,
     /// Requests that events gave rise to, for the caller to send.
     pending: Vec<Request>,
 }
@@ -460,7 +471,10 @@ impl AppState {
             preferences,
             assistant: AssistantState::default(),
             raw_access: RawAccess::Unknown,
+            can_elevate: false,
+            known_phones: KnownPhones::default(),
             preferences_changed: false,
+            known_phones_changed: false,
             pending: Vec::new(),
         }
     }
@@ -468,6 +482,48 @@ impl AppState {
     /// The preferences, once after each change, for the caller to save.
     pub fn take_preferences_change(&mut self) -> Option<Preferences> {
         std::mem::take(&mut self.preferences_changed).then_some(self.preferences)
+    }
+
+    /// The known phones, once after each change, for the caller to save.
+    pub fn take_known_phones_change(&mut self) -> Option<KnownPhones> {
+        std::mem::take(&mut self.known_phones_changed).then(|| self.known_phones.clone())
+    }
+
+    /// Remembers the product type and code of a phone by its Public ID, or
+    /// fills them in on the Download page from what the same phone told
+    /// before, when this page does not tell them.
+    fn take_known_phone(&mut self, page: &InfoPage) {
+        let Some(public_id) = &page.public_id else {
+            return;
+        };
+        if let Some(product_type) = &page.product_type {
+            if self
+                .known_phones
+                .remember(public_id, product_type, page.product_code.as_deref())
+            {
+                self.known_phones_changed = true;
+            }
+            return;
+        }
+        let Some(known) = self.known_phones.find(public_id).cloned() else {
+            return;
+        };
+        if self
+            .lumiadb
+            .fill_from_phone(Some(&known.product_type), known.product_code.as_deref())
+        {
+            let code = known
+                .product_code
+                .map(|code| format!(" and product code {code}"))
+                .unwrap_or_default();
+            self.write_log(
+                Severity::Info,
+                format!(
+                    "Product type {}{code} filled in from when this phone was read before.",
+                    known.product_type
+                ),
+            );
+        }
     }
 
     /// Requests that events gave rise to, such as looking up the files of
@@ -525,6 +581,38 @@ impl AppState {
 
     /// Takes in what the background thread reports.
     pub fn apply(&mut self, event: Event) {
+        // A text that says how to get the right to open disks says it the
+        // way this front end can do it.
+        let event = match event {
+            Event::Log(severity, text) => {
+                Event::Log(severity, with_rights_hint(text, self.can_elevate))
+            }
+            Event::Finished(mut outcome) => {
+                outcome.message = with_rights_hint(outcome.message, self.can_elevate);
+                outcome.detail = outcome
+                    .detail
+                    .map(|detail| with_rights_hint(detail, self.can_elevate));
+                // A phone that runs Windows and takes no request: say what
+                // helps, the reason alone does not.
+                if !outcome.success
+                    && self.mode() == Some(Mode::Normal)
+                    && (says_no_answer_in_time(&outcome.message)
+                        || outcome
+                            .detail
+                            .as_deref()
+                            .is_some_and(says_no_answer_in_time))
+                {
+                    let advice = silent_phone_advice();
+                    outcome.detail = Some(match outcome.detail.take() {
+                        Some(detail) if detail.ends_with('.') => format!("{detail} {advice}"),
+                        Some(detail) => format!("{detail}. {advice}"),
+                        None => advice,
+                    });
+                }
+                Event::Finished(outcome)
+            }
+            other => other,
+        };
         let followed = matches!(
             event,
             Event::Started { .. } | Event::Step(_) | Event::Finished(_)
@@ -571,6 +659,12 @@ impl AppState {
             Event::Connected { device, mode } => {
                 self.write_log(Severity::Info, "Connected device: Lumia");
                 self.write_log(Severity::Info, format!("Mode: {}", mode_title(mode)));
+                // The name the phone gives over USB often carries its
+                // product type. What the phone reads out later wins.
+                if let Some(product_type) = device.product.as_deref().and_then(product_type_in_name)
+                {
+                    self.lumiadb.fill_from_phone(Some(&product_type), None);
+                }
                 self.connection = Connection::Connected { device, mode };
                 self.info = None;
             }
@@ -603,6 +697,7 @@ impl AppState {
                         page.product_type.as_deref(),
                         page.product_code.as_deref(),
                     );
+                    self.take_known_phone(&page);
                     self.info = Some(*page);
                 }
             }
@@ -699,7 +794,15 @@ impl AppState {
             Event::RawAccess(result) => {
                 self.raw_access = match result {
                     Ok(()) => RawAccess::Allowed,
-                    Err(error) => RawAccess::Refused(error),
+                    Err(reason) => {
+                        // The line of the assistants does not repeat it:
+                        // it may name a disk of this computer.
+                        self.write_log(
+                            Severity::Warning,
+                            format!("This program may not open disks: {reason}"),
+                        );
+                        RawAccess::Refused(reason)
+                    }
                 };
             }
             Event::Repository(list) => {
@@ -1009,6 +1112,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::LumiadbCommand;
     use crate::model::ffu::FfuPartition;
 
     fn device(socket: &str, product_id: u16) -> BusDevice {
@@ -1138,6 +1242,221 @@ mod tests {
         assert_eq!(state.mode(), Some(Mode::Normal));
         state.apply(Event::Bus(vec![device("1", 0x0661)]));
         assert_eq!(state.connection, Connection::NoPhone);
+    }
+
+    fn named(product: &str, mode: Mode) -> Event {
+        Event::Connected {
+            device: BusDevice {
+                product: Some(product.to_owned()),
+                ..device("1", 0x066E)
+            },
+            mode,
+        }
+    }
+
+    fn told(mode: Mode, public_id: &[u8], product_type: Option<&str>, code: Option<&str>) -> Event {
+        let mut page = InfoPage::new(mode);
+        page.public_id = Some(public_id.to_vec());
+        page.product_type = product_type.map(str::to_owned);
+        page.product_code = code.map(str::to_owned);
+        Event::Info(Box::new(page))
+    }
+
+    const PUBLIC_ID: [u8; 20] = [0x5A; 20];
+
+    #[test]
+    fn a_failure_of_a_phone_that_does_not_answer_says_what_helps() {
+        let no_answer = "no answer from the phone: the phone did not answer in time";
+        let failed = || Outcome::failure("Failed to switch to Flash mode").with_detail(no_answer);
+        let detail_after = |mode, outcome: Outcome| {
+            let mut state = AppState::new(true);
+            state.apply(named("Lumia 640 Dual SIM (RM-1077)", mode));
+            state.apply(Event::Finished(outcome));
+            match &state.activity {
+                Activity::Done(outcome) => outcome.detail.clone(),
+                other => panic!("no result: {other:?}"),
+            }
+        };
+        let advice = silent_phone_advice();
+        assert_eq!(
+            detail_after(Mode::Normal, failed()),
+            Some(format!("{no_answer}. {advice}"))
+        );
+        // Other modes, other reasons and what worked stay as they are.
+        assert_eq!(
+            detail_after(Mode::Flash, failed()).as_deref(),
+            Some(no_answer)
+        );
+        let refused = "the phone refused the transfer";
+        assert_eq!(
+            detail_after(
+                Mode::Normal,
+                Outcome::failure("Flash failed!").with_detail(refused)
+            )
+            .as_deref(),
+            Some(refused)
+        );
+        assert_eq!(
+            detail_after(
+                Mode::Normal,
+                Outcome::success("Done").with_detail(no_answer)
+            )
+            .as_deref(),
+            Some(no_answer)
+        );
+    }
+
+    #[test]
+    fn a_connected_phone_gives_the_product_type_in_its_name() {
+        let mut state = AppState::new(true);
+        state.apply(named("Lumia 640 Dual SIM (RM-1077)", Mode::Flash));
+        assert_eq!(state.lumiadb.product_type, "RM-1077");
+        assert_eq!(state.lumiadb.product_code, "");
+        // What the phone reads out later wins.
+        state.apply(told(Mode::Flash, &[1], Some("RM-1078"), Some("059V1R8")));
+        assert_eq!(state.lumiadb.product_type, "RM-1078");
+
+        let mut plain = AppState::new(true);
+        plain.apply(named("Lumia 630", Mode::Flash));
+        assert_eq!(plain.lumiadb.product_type, "");
+    }
+
+    #[test]
+    fn a_phone_read_before_fills_in_its_type_and_code_in_flash_mode() {
+        let mut state = AppState::new(true);
+        state.apply(named("Lumia 630", Mode::Normal));
+        state.apply(told(
+            Mode::Normal,
+            &PUBLIC_ID,
+            Some("RM-976"),
+            Some("059V1R8"),
+        ));
+        let saved = state
+            .take_known_phones_change()
+            .expect("the phone is remembered");
+        assert_eq!(saved.phones()[0].product_type, "RM-976");
+        assert_eq!(state.take_known_phones_change(), None);
+
+        // The next start, with the phone in flash mode.
+        let mut next = AppState::new(true);
+        next.known_phones = saved;
+        next.apply(named("Lumia 630", Mode::Flash));
+        assert_eq!(next.lumiadb.product_type, "");
+        next.apply(told(Mode::Flash, &PUBLIC_ID, None, None));
+        assert_eq!(next.lumiadb.product_type, "RM-976");
+        assert_eq!(next.lumiadb.product_code, "059V1R8");
+        assert_eq!(
+            next.log.last().map(|line| line.text.as_str()),
+            Some(
+                "Product type RM-976 and product code 059V1R8 filled in from when this phone was \
+                 read before."
+            )
+        );
+        assert_eq!(next.take_known_phones_change(), None);
+
+        // Another phone in flash mode is not filled in.
+        let mut other = AppState::new(true);
+        other.known_phones = next.known_phones.clone();
+        other.apply(named("Lumia 630", Mode::Flash));
+        other.apply(told(Mode::Flash, &[7; 20], None, None));
+        assert_eq!(other.lumiadb.product_type, "");
+    }
+
+    #[test]
+    fn what_was_typed_is_never_overwritten_by_the_phone() {
+        let mut state = AppState::new(true);
+        state
+            .known_phones
+            .remember(&PUBLIC_ID, "RM-976", Some("059V1R8"));
+        state.command(Command::Page(PageCommand::Lumiadb(
+            LumiadbCommand::SetProductType("RM-821".to_owned()),
+        )));
+        state.command(Command::Page(PageCommand::Lumiadb(
+            LumiadbCommand::SetProductCode("CODE".to_owned()),
+        )));
+        state.apply(named("Lumia 640 (RM-1077)", Mode::Flash));
+        state.apply(told(Mode::Flash, &PUBLIC_ID, None, None));
+        assert_eq!(state.lumiadb.product_type, "RM-821");
+        assert_eq!(state.lumiadb.product_code, "CODE");
+        assert!(
+            !state
+                .log
+                .iter()
+                .any(|line| line.text.contains("filled in from")),
+            "nothing was used"
+        );
+    }
+
+    #[test]
+    fn a_public_id_of_zeros_remembers_nothing() {
+        let mut state = AppState::new(true);
+        state.apply(named("Lumia 630", Mode::Normal));
+        state.apply(told(
+            Mode::Normal,
+            &[0; 20],
+            Some("RM-976"),
+            Some("059V1R8"),
+        ));
+        assert_eq!(state.take_known_phones_change(), None);
+        assert_eq!(state.known_phones, KnownPhones::default());
+    }
+
+    #[test]
+    fn a_refused_disk_is_logged_with_its_reason() {
+        let mut state = AppState::new(true);
+        state.apply(Event::RawAccess(Err(
+            "access to /dev/rdisk0 was denied".to_owned()
+        )));
+        assert_eq!(
+            state.raw_access,
+            RawAccess::Refused("access to /dev/rdisk0 was denied".to_owned())
+        );
+        assert_eq!(
+            state.log.last().map(|line| line.text.as_str()),
+            Some("This program may not open disks: access to /dev/rdisk0 was denied")
+        );
+    }
+
+    #[test]
+    fn the_hint_about_disks_is_worded_for_a_front_end_that_can_get_rights() {
+        use crate::model::forms::{ELEVATE_HINT, raw_disk_note, raw_disk_write_note};
+        let hint = wpi_storage::access_hint();
+        for note in [raw_disk_note, raw_disk_write_note] {
+            assert!(note(false).contains(&format!("open disks: {hint}.")));
+            assert!(note(true).contains(&format!("open disks: {ELEVATE_HINT}.")));
+            assert!(!note(true).contains(hint));
+        }
+        assert_eq!(
+            raw_disk_note(true),
+            "The disk of the phone is opened directly in Mass Storage mode. That needs the right \
+             to open disks: choose \"Use administrator rights...\", which restarts the part of \
+             this program that talks to the phone with administrator rights. When it is \
+             refused, the error says so and nothing is changed."
+        );
+
+        let failure = || {
+            let mut outcome = Outcome::failure("Unlock failed");
+            outcome.detail = Some(format!(
+                "this program cannot open raw disks (access to disk was denied); {hint}"
+            ));
+            Event::Finished(outcome)
+        };
+        let mut plain = AppState::new(true);
+        plain.apply(failure());
+        let Activity::Done(outcome) = &plain.activity else {
+            panic!("the result stays");
+        };
+        assert!(outcome.detail.as_deref().unwrap().ends_with(hint));
+
+        let mut elevating = AppState::new(true);
+        elevating.can_elevate = true;
+        elevating.apply(failure());
+        elevating.apply(Event::Log(Severity::Error, format!("no; {hint}")));
+        let Activity::Done(outcome) = &elevating.activity else {
+            panic!("the result stays");
+        };
+        assert!(outcome.detail.as_deref().unwrap().ends_with(ELEVATE_HINT));
+        assert!(elevating.log.iter().all(|line| !line.text.contains(hint)));
     }
 
     #[test]

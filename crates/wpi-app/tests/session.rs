@@ -235,6 +235,14 @@ fn what_only_the_front_end_can_do_comes_back_as_an_effect() {
         .expect("the folder is shown");
     assert_eq!(chosen, "dumps");
 
+    // Administrator rights are only the front end's to get.
+    let revision = run.session.revision();
+    assert_eq!(
+        run.act(Action::UseAdministratorRights),
+        [Effect::UseAdministratorRights]
+    );
+    assert_eq!(run.session.revision(), revision, "nothing changed here");
+
     assert_eq!(run.act(Action::Quit), [Effect::Quit]);
     run.session.finish();
 }
@@ -247,6 +255,7 @@ fn the_mode_and_the_disclaimer_outlast_the_session() {
         demo: Some(Demo::default()),
         preferences: PreferencesFile::at(&file),
         disclaimer_accepted: false,
+        can_elevate: false,
     };
 
     let mut first = run(options());
@@ -257,20 +266,24 @@ fn the_mode_and_the_disclaimer_outlast_the_session() {
     first
         .session
         .act(frame.mode.action.clone(), Some(Value::Index(1)));
+    first.connected();
     first.session.finish();
     assert!(file.exists(), "the mode was written");
-    assert!(
-        folder
-            .path()
-            .join("settings")
-            .join("wpi-disclaimer.txt")
-            .exists()
-    );
+    let settings = folder.path().join("settings");
+    assert!(settings.join("wpi-disclaimer.txt").exists());
+    // What the phone told is kept next to them.
+    let phones =
+        std::fs::read_to_string(settings.join("wpi-phones.txt")).expect("the phone was remembered");
+    assert!(phones.contains("product_type=RM-976\n"), "{phones}");
 
     let second = run(options());
     let frame = second.session.frame();
     assert_eq!(frame.overlay, None, "the disclaimer was accepted before");
     assert_eq!(frame.mode.selected, Some(1));
+    assert_eq!(
+        second.session.state().known_phones.phones()[0].product_type,
+        "RM-976"
+    );
     second.session.finish();
 
     // A front end that keeps the acceptance itself says so.
@@ -279,6 +292,7 @@ fn the_mode_and_the_disclaimer_outlast_the_session() {
         demo: Some(Demo::default()),
         preferences: PreferencesFile::at(other.path().join("wpi-gui.txt")),
         disclaimer_accepted: true,
+        can_elevate: false,
     });
     assert_eq!(told.session.frame().overlay, None);
     told.session.finish();

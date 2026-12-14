@@ -17,7 +17,10 @@
 //!   built, 0 before the first. After every action a frame with at least
 //!   its `seq` comes, also when nothing changed.
 //! - `{"type":"effect","effect":{...}}` is something only the front end can
-//!   do, an [`Effect`]: open a URL, show a file dialog, copy a text, quit.
+//!   do, an [`Effect`]: open a URL, show a file dialog, copy a text, quit,
+//!   or, for a front end started with `--can-elevate`, start the backend
+//!   again with administrator rights
+//!   (`{"type":"effect","effect":{"kind":"use_administrator_rights"}}`).
 //! - `{"type":"error","message":"..."}` answers a line that could not be
 //!   read, or an action whose value is missing or of the wrong kind. The
 //!   line is ignored otherwise.
@@ -160,6 +163,22 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&effect).unwrap(),
             r#"{"type":"effect","effect":{"kind":"quit"}}"#
+        );
+        let rights = FromBackend::Effect {
+            effect: Effect::UseAdministratorRights,
+        };
+        assert_eq!(
+            serde_json::to_string(&rights).unwrap(),
+            r#"{"type":"effect","effect":{"kind":"use_administrator_rights"}}"#
+        );
+        let elevate = r#"{"type":"action","seq":4,"action":{"kind":"use_administrator_rights"}}"#;
+        assert_eq!(
+            serde_json::from_str::<FromFrontEnd>(elevate).unwrap(),
+            FromFrontEnd::Action {
+                seq: 4,
+                action: Action::UseAdministratorRights,
+                value: None,
+            }
         );
 
         let navigate = r#"{"type":"action","seq":1,"action":{"kind":"command","command":{"navigate":"download"}}}"#;

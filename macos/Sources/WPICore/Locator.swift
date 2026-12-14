@@ -69,6 +69,17 @@ public struct AppArguments: Sendable, Equatable {
     /// What is wrong with the arguments, if anything.
     public var problem: String?
 
+    /// The word that tells `wpi-backend` that this front end can start it
+    /// again with administrator rights. A disk that may not be opened then
+    /// gets a button for that.
+    public static let canElevate = "--can-elevate"
+
+    /// What the backend is started with: what was passed on, and
+    /// `canElevate`.
+    public var launchArguments: [String] {
+        backendArguments + [Self.canElevate]
+    }
+
     /// Reads the arguments, without the name of the program. macOS passes
     /// arguments of its own to an app (`-NSDocumentRevisionsDebugMode YES`,
     /// `-psn_0_1234`); words with a single dash are left to it.

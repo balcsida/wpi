@@ -591,3 +591,37 @@ fn the_end_of_the_input_lets_the_running_operation_end() {
         last["phone_line"]
     );
 }
+
+#[test]
+fn the_help_names_the_flag_of_a_front_end_that_can_get_administrator_rights() {
+    // `--help` ends the program before anything is opened.
+    let output = Command::new(env!("CARGO_BIN_EXE_wpi-backend"))
+        .arg("--help")
+        .stdin(Stdio::null())
+        .output()
+        .expect("the backend starts");
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).expect("the help is UTF-8");
+    assert!(
+        text.starts_with("Usage: wpi-backend [--demo | --demo-unlocked] [--can-elevate]"),
+        "{text}"
+    );
+    assert!(text.contains("  --can-elevate    "), "{text}");
+}
+
+#[test]
+fn the_flag_of_a_front_end_that_can_get_administrator_rights_is_taken() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wpi-backend"))
+        .args(["--can-elevate", "--demo"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the backend starts");
+    let mut lines = BufReader::new(child.stdout.take().expect("a pipe")).lines();
+    let hello: Value =
+        serde_json::from_str(&lines.next().expect("a line").expect("UTF-8")).expect("JSON");
+    assert_eq!(hello["type"], "hello");
+    drop(child.stdin.take());
+    assert!(child.wait().expect("the backend ends").success());
+}

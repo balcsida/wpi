@@ -7,9 +7,14 @@ struct ItemList: View {
     let actions: ItemActions
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(items) { item in
-                ItemView(item: item, actions: actions)
+        VStack(alignment: .leading, spacing: Design.itemSpacing) {
+            ForEach(ItemGroup.groups(of: items)) { group in
+                switch group {
+                case .single(let item):
+                    ItemView(item: item, actions: actions)
+                case .form(let rows):
+                    FormRows(items: rows, actions: actions)
+                }
             }
         }
     }
@@ -63,6 +68,7 @@ struct ItemView: View {
 struct ActionButtonView: View {
     let model: ButtonModel
     let press: (ButtonModel) -> Void
+    @Environment(\.quietButtons) private var quiet
 
     var body: some View {
         styled
@@ -74,15 +80,18 @@ struct ActionButtonView: View {
     @ViewBuilder
     private var styled: some View {
         switch model.look {
-        case .prominent:
+        case .prominent where !quiet:
             Button(model.label) { press(model) }
                 .buttonStyle(.borderedProminent)
-        case .bordered:
+        case .prominent, .bordered:
             Button(model.label) { press(model) }
                 .buttonStyle(.bordered)
         case .destructive:
+            // The role alone leaves a bordered button looking like any
+            // other on macOS, so the colour says it.
             Button(model.label, role: .destructive) { press(model) }
-                .buttonStyle(.bordered)
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
         case .link:
             Button(model.label) { press(model) }
                 .buttonStyle(.link)
@@ -120,6 +129,7 @@ struct TermButton: View {
         }
         .buttonStyle(.borderless)
         .help(term.tooltip)
+        .accessibilityLabel(Texts.explains(term.name))
         .popover(isPresented: $shown, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(term.name)
@@ -161,7 +171,7 @@ struct NoteView: View {
             VStack(alignment: .leading, spacing: 2) {
                 if !model.label.isEmpty {
                     Text(model.label)
-                        .fontWeight(.semibold)
+                        .font(.headline)
                         .foregroundStyle(model.tint.color)
                 }
                 Text(model.text)
@@ -171,7 +181,9 @@ struct NoteView: View {
             Spacer(minLength: 0)
         }
         .padding(model.tinted ? 10 : 0)
-        .background(model.tinted ? model.tint.color.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+        .background(
+            model.tinted ? model.tint.color.opacity(Design.tintWash) : Color.clear,
+            in: .rect(cornerRadius: Design.boxCorner))
     }
 }
 
@@ -253,21 +265,24 @@ struct RowsView: View {
     let model: RowsModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        // A grid, so that the values start under each other.
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 6) {
             ForEach(model.rows) { row in
-                LabeledContent(row.label) {
+                GridRow {
+                    Text(row.label)
+                        .foregroundStyle(.secondary)
                     Text(row.value)
                         .font(row.monospace ? Font.body.monospaced() : Font.body)
                         .foregroundStyle(row.tint.color)
                         .textSelection(.enabled)
-                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
     }
 }
 
-/// A text field. It keeps its own copy of the text while the user types,
+/// A text field, without its name. It keeps its own copy of the text while the user types,
 /// sends each change, and takes the frame's text only when that is newer
 /// than the last change (`FieldModel.text` already follows that rule).
 struct FieldView: View {
@@ -282,13 +297,11 @@ struct FieldView: View {
     }
 
     var body: some View {
-        LabeledContent(model.label) {
-            TextField(model.label, text: $text, prompt: model.placeholder.map { Text($0) })
-                .labelsHidden()
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 320)
-        }
-        .disabled(!model.enabled)
+        TextField(model.label, text: $text, prompt: model.placeholder.map { Text($0) })
+            .labelsHidden()
+            .textFieldStyle(.roundedBorder)
+            .frame(maxWidth: Design.fieldWidth)
+            .disabled(!model.enabled)
         .onChange(of: model.text) { _, newText in
             if newText != text {
                 text = newText
@@ -366,26 +379,25 @@ struct ChoiceView: View {
     }
 }
 
-/// A file or folder to choose: the path and the buttons that ask for one.
+/// A file or folder to choose, without its name: the path and the buttons
+/// that ask for one.
 struct FileView: View {
     let model: FileModel
     let press: (ButtonModel) -> Void
 
     var body: some View {
-        LabeledContent(model.label ?? "") {
-            HStack(spacing: 8) {
-                Text(model.pathText)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .foregroundStyle(model.path == nil ? Color.secondary : Color.primary)
-                    .textSelection(.enabled)
-                    .help(model.path ?? "")
-                ForEach(model.buttons) { button in
-                    ActionButtonView(model: button, press: press)
-                }
-                if let clear = model.clear {
-                    ActionButtonView(model: clear, press: press)
-                }
+        HStack(alignment: .firstTextBaseline, spacing: Design.buttonGap) {
+            Text(model.pathText)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .foregroundStyle(model.path == nil ? Color.secondary : Color.primary)
+                .textSelection(.enabled)
+                .help(model.path ?? "")
+            ForEach(model.buttons) { button in
+                ActionButtonView(model: button, press: press)
+            }
+            if let clear = model.clear {
+                ActionButtonView(model: clear, press: press)
             }
         }
     }
@@ -398,7 +410,7 @@ struct ButtonsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
+            HStack(spacing: Design.buttonGap) {
                 ForEach(model.buttons) { button in
                     ActionButtonView(model: button, press: press)
                 }
@@ -447,9 +459,13 @@ struct ChecklistView: View {
     let press: (ButtonModel) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(model.entries) { entry in
+                if entry.id != model.entries.first?.id {
+                    Divider()
+                }
                 CheckEntryView(entry: entry, press: press)
+                    .padding(.vertical, Design.rowPadding)
             }
         }
     }
@@ -460,19 +476,19 @@ struct CheckEntryView: View {
     let press: (ButtonModel) -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
             StateSymbol(symbol: entry.symbol, tint: entry.tint)
-                .frame(width: 20)
+                .font(.title3)
+                .frame(width: Design.markSize)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(entry.label)
-                        .fontWeight(.semibold)
+                        .font(.headline)
                     if let help = entry.help {
                         TermButton(term: help)
                     }
-                    Spacer()
-                    Text(entry.stateLabel)
-                        .foregroundStyle(entry.stateTint.color)
+                    Spacer(minLength: Design.labelGap)
+                    StateTag(text: entry.stateLabel, tint: entry.stateTint)
                 }
                 if !entry.explanation.isEmpty {
                     Text(entry.explanation)
@@ -483,11 +499,12 @@ struct CheckEntryView: View {
                     ProgressItemView(model: progress)
                 }
                 if !entry.buttons.isEmpty {
-                    HStack(spacing: 8) {
+                    HStack(spacing: Design.buttonGap) {
                         ForEach(entry.buttons) { button in
                             ActionButtonView(model: button, press: press)
                         }
                     }
+                    .padding(.top, 2)
                 }
             }
         }
@@ -501,30 +518,14 @@ struct StateSymbol: View {
 
     var body: some View {
         if let symbol {
+            // The state is written out next to it, so a screen reader need
+            // not read the name of the picture.
             Image(systemName: symbol)
                 .foregroundStyle(tint.color)
+                .accessibilityHidden(true)
         } else {
             ProgressView()
                 .controlSize(.small)
-        }
-    }
-}
-
-/// The steps of an assistant, in a row.
-struct StepsView: View {
-    let model: StepsModel
-
-    var body: some View {
-        HStack(spacing: 18) {
-            ForEach(model.steps) { step in
-                Label {
-                    Text(step.label)
-                        .fontWeight(step.current ? .semibold : .regular)
-                } icon: {
-                    Image(systemName: step.symbol)
-                        .foregroundStyle(step.tint.color)
-                }
-            }
         }
     }
 }
@@ -537,18 +538,29 @@ struct ListItemView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(model.rows) { row in
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    ForEach(row.items) { item in
-                        ItemView(item: item, actions: actions)
+                // The texts of a row one under the other and its buttons at
+                // the end. Side by side, each text got a column too narrow
+                // to read.
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(row.items.filter { !$0.isButtons }) { item in
+                            ItemView(item: item, actions: actions)
+                        }
                     }
                     Spacer(minLength: 0)
+                    ForEach(row.items.filter(\.isButtons)) { item in
+                        ItemView(item: item, actions: actions)
+                    }
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, Design.rowPadding)
                 if row.id != model.rows.last?.id {
                     Divider()
                 }
             }
         }
+        // Every row has a main button; drawn in colour they would be a
+        // column of colour that points nowhere.
+        .environment(\.quietButtons, true)
     }
 }
 

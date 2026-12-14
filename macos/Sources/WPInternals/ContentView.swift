@@ -71,7 +71,7 @@ struct DisclaimerView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let title = overlay.title {
                         Text(title)
-                            .font(.title.weight(.semibold))
+                            .font(.title.bold())
                     }
                     ItemList(items: overlay.items, actions: actions)
                 }
@@ -203,6 +203,7 @@ struct WindowToolbar: ToolbarContent {
             if let detail = window.phoneDetail {
                 Image(systemName: Symbol.phone)
                     .help(detail)
+                    .accessibilityLabel(detail)
             }
             Button {
                 store.toggleLog()
@@ -241,18 +242,8 @@ struct BadgeView: View {
     let badge: BadgeModel
 
     var body: some View {
-        HStack(spacing: 4) {
-            if let symbol = badge.symbol {
-                Image(systemName: symbol)
-            }
-            Text(badge.text)
-        }
-        .font(.callout)
-        .foregroundStyle(badge.tint.color)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(badge.tint.color.opacity(0.15), in: Capsule())
-        .help(badge.help ?? badge.text)
+        StateTag(text: badge.text, tint: badge.tint, symbol: badge.symbol)
+            .help(badge.help ?? badge.text)
     }
 }
 
@@ -268,7 +259,7 @@ struct DetailView: View {
                 Divider()
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: Design.cardSpacing) {
                     if !window.status.isEmpty {
                         ItemList(items: window.status, actions: actions)
                     }
@@ -276,17 +267,19 @@ struct DetailView: View {
                         CardView(card: card, actions: actions)
                     }
                 }
-                .padding(20)
-                .frame(maxWidth: 760, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Design.pagePadding)
+                .frame(maxWidth: Design.pageWidth, alignment: .leading)
+                .frame(maxWidth: .infinity)
             }
             .id(window.page.id)
+            .environment(\.quietButtons, window.page.mainButtonCount > 1)
             if window.log.shown {
                 Divider()
                 LogPane(log: window.log, actions: actions)
-                    .frame(height: 180)
+                    .frame(height: Design.logHeight)
             }
         }
+        .frame(minWidth: Design.detailMinWidth)
     }
 }
 
@@ -298,12 +291,13 @@ struct CardView: View {
     var body: some View {
         GroupBox {
             ItemList(items: card.items, actions: actions)
-                .padding(8)
+                .padding(Design.cardPadding)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
             if let title = card.title {
                 Text(title)
-                    .font(.headline)
+                    .font(.title3.bold())
+                    .padding(.bottom, 2)
             }
         }
     }
@@ -328,7 +322,9 @@ struct OperationBand: View {
             }
             ItemList(items: overlay.items, actions: actions)
         }
-        .padding(12)
+        .padding(.horizontal, Design.pagePadding)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(.bar)
     }
 }
@@ -340,15 +336,23 @@ struct SheetView: View {
     var body: some View {
         if let sheet = store.window?.sheet {
             VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     if let symbol = sheet.titleSymbol {
                         Image(systemName: symbol)
                             .font(.title)
                             .foregroundStyle(sheet.titleTint.color)
+                            .accessibilityHidden(true)
+                    } else if sheet.asksForDanger {
+                        // The caution sign of a Mac alert that asks before
+                        // something that cannot be undone.
+                        Image(systemName: Symbol.caution)
+                            .font(.title)
+                            .symbolRenderingMode(.multicolor)
+                            .accessibilityHidden(true)
                     }
                     if let title = sheet.title {
                         Text(title)
-                            .font(.title2.weight(.semibold))
+                            .font(.title2.bold())
                     }
                 }
                 ScrollView {
@@ -384,11 +388,10 @@ struct LogPane: View {
                     ActionButtonView(model: button, press: actions.press)
                         .controlSize(.small)
                 }
-                Button {
+                Button(log.toggle.label, systemImage: Symbol.close) {
                     actions.press(log.toggle)
-                } label: {
-                    Image(systemName: "xmark")
                 }
+                .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .help(log.toggle.label)
             }

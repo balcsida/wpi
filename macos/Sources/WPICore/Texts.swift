@@ -30,6 +30,16 @@ public enum Texts {
     public static let starting = "Starting"
     /// The tooltip of the spinner while an operation runs.
     public static let busy = "An operation is running on the phone."
+    /// What a screen reader calls the "?" next to a term.
+    public static func explains(_ term: String) -> String {
+        "Explain \(term)"
+    }
+    /// What a screen reader says after the step the assistant is at.
+    public static let stepCurrent = "current step"
+    /// What a screen reader says after a step the assistant is past.
+    public static let stepDone = "done"
+    /// What a screen reader says after a step that is still to come.
+    public static let stepToCome = "not yet"
 
     // MARK: Administrator rights
 

@@ -276,12 +276,28 @@ public struct StepModel: Sendable, Equatable, Identifiable {
     public var id: String
     /// Its number and name.
     public var label: String
-    /// The SF Symbol of where it is.
-    public var symbol: String
-    /// The colour of the symbol.
-    public var tint: Tint
     /// Whether the assistant is at it.
     public var current: Bool
+    /// Whether the assistant is past it.
+    public var done: Bool
+
+    /// The number in front of the name, when the label starts with one
+    /// ("1. Check" has 1).
+    public var number: String? {
+        guard let dot = label.firstIndex(of: "."), dot != label.startIndex else {
+            return nil
+        }
+        let digits = label[label.startIndex..<dot]
+        return digits.allSatisfy(\.isNumber) ? String(digits) : nil
+    }
+
+    /// The label without the number in front of it.
+    public var name: String {
+        guard number != nil, let dot = label.firstIndex(of: ".") else {
+            return label
+        }
+        return label[label.index(after: dot)...].trimmingCharacters(in: .whitespaces)
+    }
 }
 
 /// The steps of an assistant.
@@ -403,6 +419,20 @@ public enum ItemModel: Sendable, Equatable, Identifiable {
     /// changes is made anew.
     public var id: String { kind + "/" + itemID }
 
+    /// The buttons of this item itself, not of the items inside it.
+    public var ownButtons: [ButtonModel] {
+        switch self {
+        case .buttons(let row):
+            return row.buttons
+        case .file(let file):
+            return file.buttons + (file.clear.map { [$0] } ?? [])
+        case .checklist(let list):
+            return list.entries.flatMap(\.buttons)
+        default:
+            return []
+        }
+    }
+
     /// This item and every item inside it, depth first.
     public var flattened: [ItemModel] {
         var all: [ItemModel] = [self]
@@ -437,6 +467,12 @@ public struct PageModel: Sendable, Equatable {
     public var title: String
     /// The cards.
     public var cards: [CardModel]
+
+    /// How many main buttons the page has. More than one says nothing
+    /// about what to do next, so the app then draws them like the others.
+    public var mainButtonCount: Int {
+        cards.flatMap(\.items).flatMap(\.flattened).flatMap(\.ownButtons).filter { $0.look == .prominent }.count
+    }
 }
 
 /// A page in the sidebar.
@@ -524,6 +560,12 @@ public struct OverlayModel: Sendable, Equatable, Identifiable {
     public var buttons: [ButtonModel]
     /// What Escape or closing sends, if it can be closed so.
     public var close: FrameAction?
+
+    /// Whether it asks before something that changes the phone: a
+    /// confirmation with a dangerous answer.
+    public var asksForDanger: Bool {
+        kind == .confirmation && buttons.contains { $0.look == .destructive }
+    }
 }
 
 /// A line of the log.

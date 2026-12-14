@@ -64,6 +64,9 @@ impl App {
                         }
                     }
                     Effect::Copy { text } => ctx.copy_text(text),
+                    // This window runs the session itself and does not offer
+                    // to restart it with other rights.
+                    Effect::UseAdministratorRights => {}
                     Effect::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 }
             }

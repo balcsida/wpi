@@ -122,7 +122,7 @@ final class AppStore {
             return
         }
         do {
-            let started = try Backend.start(executable: location.path, arguments: arguments.backendArguments)
+            let started = try Backend.start(executable: location.path, arguments: arguments.launchArguments)
             adopt(started, administrator: false)
         } catch {
             phase = .stopped(
@@ -222,6 +222,8 @@ final class AppStore {
             }
         case .quit:
             NSApp.terminate(nil)
+        case .useAdministratorRights:
+            useAdministratorRights()
         case .showAbout(let credits):
             Platform.showAbout(credits)
         case .report(let message):
@@ -375,6 +377,7 @@ final class AppStore {
     }
 
     private func launchAsAdministrator(_ path: String) {
+        // Without the word about administrator rights: this backend has them.
         let backendArguments = arguments.backendArguments
         let home = NSHomeDirectory()
         Task { [weak self] in

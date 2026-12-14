@@ -249,9 +249,7 @@ public struct Presenter: Sendable {
                 StepsModel(
                     id: steps.id,
                     steps: steps.steps.map { step in
-                        let look = Look.step(current: step.current, done: step.done)
-                        return StepModel(
-                            id: step.id, label: step.label, symbol: look.symbol, tint: look.tint, current: step.current)
+                        StepModel(id: step.id, label: step.label, current: step.current, done: step.done)
                     }))
         case .list(let list):
             return .list(

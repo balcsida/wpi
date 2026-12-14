@@ -43,6 +43,8 @@ public enum Chore: Sendable, Equatable {
     case pickFile(FilePanelPlan, then: FrameAction)
     /// Close the window and quit, after the backend ended.
     case quit
+    /// Ask the user, then start the backend again with administrator rights.
+    case useAdministratorRights
     /// Show the About panel.
     case showAbout(Credits)
     /// Tell a developer something, in the system log.
@@ -123,6 +125,8 @@ public struct ClientState: Sendable {
                 return [.copy(text)]
             case .quit:
                 return [.quit]
+            case .useAdministratorRights:
+                return [.useAdministratorRights]
             case .unknown(let kind, _):
                 return [report(Texts.unknownEffect(kind))]
             }

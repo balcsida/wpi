@@ -51,6 +51,19 @@ pub const SEARCHING: &str = "Searching LumiaDB...";
 /// What the page says when "Download selected" has nothing to download.
 pub const NOTHING_SELECTED: &str = "Tick the files to download first.";
 
+/// The product type in the name a phone gives over USB, such as `RM-1077`
+/// in `Lumia 640 Dual SIM (RM-1077)`: text in brackets that is `RM-`
+/// followed by three or four digits. `None` for a name without one.
+pub fn product_type_in_name(name: &str) -> Option<String> {
+    name.split('(').skip(1).find_map(|rest| {
+        let (inside, _) = rest.split_once(')')?;
+        let product_type = catalog::normalize_product_type(inside)?;
+        let digits = product_type.strip_prefix("RM-")?;
+        ((3..=4).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit()))
+            .then_some(product_type)
+    })
+}
+
 /// A file that a search found, as the page lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundRow {
@@ -310,18 +323,24 @@ impl LumiadbForm {
     }
 
     /// Takes the product type and code that the phone reported, unless the
-    /// user typed their own.
+    /// user typed their own. A code that an earlier phone of another type
+    /// reported is taken out: it is not the code of this phone. `true`
+    /// when a field changed by it.
     pub(crate) fn fill_from_phone(
         &mut self,
         product_type: Option<&str>,
         product_code: Option<&str>,
-    ) {
+    ) -> bool {
         fn given(text: Option<&str>) -> Option<&str> {
             text.map(str::trim).filter(|text| !text.is_empty())
         }
+        let before = (self.product_type.clone(), self.product_code.clone());
         if !self.typed_type
             && let Some(product_type) = given(product_type)
         {
+            if self.product_type != product_type && !self.typed_code {
+                self.product_code.clear();
+            }
             self.product_type = product_type.to_owned();
         }
         if !self.typed_code
@@ -329,6 +348,7 @@ impl LumiadbForm {
         {
             self.product_code = product_code.to_owned();
         }
+        before.0 != self.product_type || before.1 != self.product_code
     }
 
     fn row(&mut self, id: u64) -> Option<&mut DownloadRow> {
@@ -1718,6 +1738,81 @@ mod tests {
         assert_eq!(row(downloading.clone(), 1, 4, None).fraction(), Some(0.25));
         assert_eq!(row(downloading.clone(), 9, 4, None).fraction(), Some(1.0));
         assert_eq!(row(downloading, 9, 0, None).fraction(), None);
+    }
+
+    #[test]
+    fn the_product_type_is_found_in_a_usb_name_in_brackets() {
+        let found = |name| product_type_in_name(name);
+        assert_eq!(
+            found("Lumia 640 Dual SIM (RM-1077)").as_deref(),
+            Some("RM-1077")
+        );
+        assert_eq!(found("Lumia 630 (rm-976)").as_deref(), Some("RM-976"));
+        assert_eq!(found("Lumia 950 (RM1104)").as_deref(), Some("RM-1104"));
+        assert_eq!(
+            found("Lumia (Dual SIM) ( RM-1085 )").as_deref(),
+            Some("RM-1085")
+        );
+        for name in [
+            "Lumia 630",
+            "RM-976",
+            "",
+            "Lumia 630 (RM-976",
+            "Lumia (RM)",
+            "Lumia (RM-12)",
+            "Lumia (RM-12345)",
+            "Lumia (RM-97a)",
+            "Lumia (RX-976)",
+            "Lumia (976)",
+            "Lumia (RM 976)",
+        ] {
+            assert_eq!(found(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_code_of_a_phone_of_another_type_does_not_stay() {
+        let mut state = AppState::new(true);
+        state
+            .lumiadb
+            .fill_from_phone(Some("RM-976"), Some("059V1R8"));
+        // The same phone in another mode tells its type only: the code stays.
+        assert!(!state.lumiadb.fill_from_phone(Some("RM-976"), None));
+        assert_eq!(state.lumiadb.product_code, "059V1R8");
+        // Another phone: its type, and no code until it tells one.
+        assert!(state.lumiadb.fill_from_phone(Some("RM-1077"), None));
+        assert_eq!(state.lumiadb.product_type, "RM-1077");
+        assert_eq!(state.lumiadb.product_code, "");
+        // A code that was typed is the user's and stays.
+        state.lumiadb_command(LumiadbCommand::SetProductCode("059X159".to_owned()));
+        state.lumiadb.fill_from_phone(Some("RM-976"), None);
+        assert_eq!(state.lumiadb.product_type, "RM-976");
+        assert_eq!(state.lumiadb.product_code, "059X159");
+    }
+
+    #[test]
+    fn what_the_phone_tells_never_overwrites_what_was_typed() {
+        let mut state = AppState::new(true);
+        assert!(state.lumiadb.fill_from_phone(Some("RM-976"), None));
+        assert!(!state.lumiadb.fill_from_phone(Some(" RM-976 "), Some(" ")));
+        assert_eq!(state.lumiadb.product_type, "RM-976");
+        assert_eq!(state.lumiadb.product_code, "");
+        state.lumiadb_command(LumiadbCommand::SetProductType("RM-821".to_owned()));
+        assert!(
+            state
+                .lumiadb
+                .fill_from_phone(Some("RM-976"), Some("059V1R8"))
+        );
+        assert_eq!(state.lumiadb.product_type, "RM-821");
+        assert_eq!(state.lumiadb.product_code, "059V1R8");
+        state.lumiadb_command(LumiadbCommand::SetProductCode("X".to_owned()));
+        assert!(
+            !state
+                .lumiadb
+                .fill_from_phone(Some("RM-976"), Some("059V1R8"))
+        );
+        assert_eq!(state.lumiadb.product_type, "RM-821");
+        assert_eq!(state.lumiadb.product_code, "X");
     }
 
     #[test]

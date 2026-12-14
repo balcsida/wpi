@@ -102,8 +102,14 @@ final class PresenterTests: XCTestCase {
                 return nil
             }.first)
         XCTAssertEqual(steps.steps.map(\.label), ["1. Check", "2. Confirm", "3. Working", "4. Done"])
-        XCTAssertEqual(steps.steps.map(\.symbol), ["arrow.right.circle.fill", "circle", "circle", "circle"])
-        XCTAssertEqual(Look.step(current: false, done: true).symbol, "checkmark.circle.fill")
+        // The number goes into the circle of the step and the name next to it.
+        XCTAssertEqual(steps.steps.map(\.number), ["1", "2", "3", "4"])
+        XCTAssertEqual(steps.steps.map(\.name), ["Check", "Confirm", "Working", "Done"])
+        XCTAssertEqual(steps.steps.map(\.current), [true, false, false, false])
+        XCTAssertEqual(steps.steps.map(\.done), [false, false, false, false])
+        let plain = StepModel(id: "x", label: "v1.2 of it", current: false, done: true)
+        XCTAssertNil(plain.number, "only a number in front counts")
+        XCTAssertEqual(plain.name, "v1.2 of it")
 
         guard case .text(let intro)? = window.card("assistant")?.items.first else {
             return XCTFail("the assistant starts with a text")

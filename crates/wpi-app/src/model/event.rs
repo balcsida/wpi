@@ -138,7 +138,7 @@ pub enum Event {
     /// again after the repository changed. The phone was not asked.
     UnlockFiles(Box<UnlockFacts>),
     /// Whether this program may open the disk of the phone in mass storage
-    /// mode, or why not.
+    /// mode, or why not, without what to do about it.
     RawAccess(Result<(), String>),
     /// What the repository holds.
     Repository(Box<RepositoryList>),

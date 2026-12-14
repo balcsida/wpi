@@ -26,7 +26,7 @@ use crate::model::assistant::{
 use crate::model::ffu::human_size;
 use crate::model::forms::{raw_disk_note, raw_disk_write_note};
 use crate::model::guide::{self, FirmwareLink};
-use crate::model::info::mode_title;
+use crate::model::info::{mode_title, silent_phone_advice};
 use crate::model::state::CONNECT_FIRST;
 use crate::model::{
     AppState, BackupKind, Command, Connection, DownloadRow, DownloadState, FfuChoice, FfuSummary,
@@ -454,18 +454,18 @@ fn info(state: &AppState) -> Vec<Card> {
     };
     let mut cards = Vec::new();
     if let Some(reason) = &page.incomplete {
-        cards.push(card(
-            "incomplete",
-            None,
-            vec![toned(
-                "text",
-                format!(
-                    "The phone stopped answering while its info was read, so this page is not \
-                     complete: {reason}"
-                ),
-                Tone::Warning,
-            )],
-        ));
+        let mut items = vec![toned(
+            "text",
+            format!(
+                "The phone stopped answering while its info was read, so this page is not \
+                 complete: {reason}"
+            ),
+            Tone::Warning,
+        )];
+        if page.silent {
+            items.push(toned("advice", silent_phone_advice(), Tone::Warning));
+        }
+        cards.push(card("incomplete", None, items));
     }
     let ids = unique(
         page.sections
@@ -961,7 +961,7 @@ fn backup(state: &AppState) -> Vec<Card> {
 fn backups(state: &AppState) -> Vec<Card> {
     let backup_start = |kind: BackupKind| {
         let mut readiness = state.backup_readiness(kind);
-        readiness.notes.push(raw_disk_note());
+        readiness.notes.push(raw_disk_note(state.can_elevate));
         start(
             state,
             &readiness,
@@ -1366,7 +1366,7 @@ fn root_readiness(state: &AppState) -> Readiness {
         readiness.blockers.push(CONNECT_FIRST.to_owned());
     }
     if state.unlock.mounted.is_none() {
-        readiness.notes.push(raw_disk_write_note());
+        readiness.notes.push(raw_disk_write_note(state.can_elevate));
     }
     readiness
 }
