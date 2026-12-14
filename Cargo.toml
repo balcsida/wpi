@@ -33,6 +33,7 @@ wpi-reghive = { path = "crates/wpi-reghive" }
 wpi-storage = { path = "crates/wpi-storage" }
 wpi-customflash = { path = "crates/wpi-customflash" }
 wpi-repo = { path = "crates/wpi-repo" }
+wpi-lumiadb = { path = "crates/wpi-lumiadb" }
 
 # Third-party crates
 clap = { version = "4.6", features = ["derive"] }
@@ -48,6 +49,12 @@ sha1 = "0.11"
 sha2 = "0.11"
 tempfile = "3.27"
 thiserror = "2.0"
+# Blocking HTTP with rustls and the Mozilla roots built in, so that no system
+# library is needed on Windows, Linux or macOS. The crypto of rustls is ring,
+# given to ureq by hand: the "rustls" feature of ureq brings aws-lc-rs, which
+# needs CMake to build.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [workspace.lints.rust]

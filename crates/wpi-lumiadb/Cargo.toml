@@ -1,0 +1,23 @@
+[package]
+name = "wpi-lumiadb"
+description = "Firmware downloads from LumiaDB: the catalog, complete and partial FFU downloads, emergency files and donor images"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rustls.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+wpi-ffu.workspace = true
+wpi-repo.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

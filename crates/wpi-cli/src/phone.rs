@@ -259,6 +259,72 @@ pub(crate) fn phone_info(args: &PhoneArgs) -> CliResult {
     Ok(())
 }
 
+/// The product type and the product code of the phone, for the downloads,
+/// the way the downloads screen of the original reads them.
+pub(crate) fn product_of_phone(
+    args: &PhoneArgs,
+) -> Result<(Option<String>, Option<String>), Box<dyn std::error::Error>> {
+    let mut lumia = find(args)?;
+    with_switch_options(args.test_mode_package.as_deref(), |options| {
+        product_of(&mut lumia, options)
+    })
+}
+
+/// The product type and code of a phone that is connected:
+/// - Windows and label mode answer over their JSON-RPC channel
+///   (`ReadManufacturerModelName`, whose type ends at the first `_`, and
+///   `ReadProductCode`); the phone stays where it is.
+/// - The phone info application tells them itself.
+/// - The flash application does not know them: the phone goes to the phone
+///   info application and back, as in the original.
+/// - In any other mode the phone does not tell them.
+fn product_of<B: wpi_core::Bus>(
+    lumia: &mut Lumia<B>,
+    options: &mut SwitchOptions<'_>,
+) -> Result<(Option<String>, Option<String>), Box<dyn std::error::Error>> {
+    let known = |text: String| Some(text).filter(|text| !text.is_empty());
+    match lumia.mode() {
+        Some(Mode::Normal | Mode::Label) => {
+            let Some(wpi_core::Phone::Normal(suite) | wpi_core::Phone::Label(suite)) =
+                lumia.phone_mut()
+            else {
+                return Err("the phone left".into());
+            };
+            let model = suite.manufacturer_model_name()?;
+            let code = suite.product_code()?;
+            Ok((known(product_type_of_model(&model).to_owned()), known(code)))
+        }
+        Some(Mode::PhoneInfo) => {
+            let Some(wpi_core::Phone::PhoneInfo(app)) = lumia.phone_mut() else {
+                return Err("the phone left".into());
+            };
+            let info = app.read_phone_info(true)?;
+            Ok((info.phone_type, info.product_code))
+        }
+        Some(Mode::Flash) => {
+            let info = match lumia.switch_to(Mode::PhoneInfo, options)? {
+                wpi_core::Phone::PhoneInfo(app) => app.read_phone_info(true)?,
+                _ => return Err("the phone did not start the phone info application".into()),
+            };
+            if let Err(error) = lumia.switch_to(Mode::Flash, options) {
+                eprintln!("The phone could not be brought back to flash mode: {error}");
+            }
+            Ok((info.phone_type, info.product_code))
+        }
+        mode => Err(format!(
+            "the phone is in {} mode, in which it does not tell its product type and code; give them with --product-type and --product-code, or switch the phone to normal, flash or phone info mode first",
+            mode.map_or("an unknown".to_owned(), |mode| mode.to_string())
+        )
+        .into()),
+    }
+}
+
+/// The product type in a manufacturer model name: `RM-821` of
+/// `RM-821_eu_denmark_251`.
+fn product_type_of_model(model: &str) -> &str {
+    model.split('_').next().unwrap_or(model)
+}
+
 /// `read-gpt`: the partition table of the phone.
 pub(crate) fn read_gpt(args: &PhoneArgs) -> CliResult {
     let mut lumia = find(args)?;
@@ -374,5 +440,54 @@ mod tests {
             assert_eq!(name.mode().is_none(), *name == ModeName::Off, "{name:?}");
         }
         assert_eq!(ModeName::Emergency.mode(), Some(Mode::QualcommDownload));
+    }
+
+    fn simulated(
+        mode: Mode,
+    ) -> (
+        Lumia<wpi_core::sim::SimBus>,
+        wpi_core::sim_lumia::LumiaJournal,
+    ) {
+        use wpi_core::sim_lumia::{LumiaProfile, SimLumia};
+        let bus = wpi_core::sim::SimBus::new();
+        let phone = SimLumia::new(LumiaProfile::default(), mode);
+        let journal = phone.journal();
+        bus.plug("1", phone);
+        let mut lumia = Lumia::new(bus);
+        assert_eq!(lumia.connect().unwrap(), mode);
+        (lumia, journal)
+    }
+
+    #[test]
+    fn the_product_is_read_where_the_phone_is() {
+        for mode in [Mode::Normal, Mode::PhoneInfo, Mode::Flash] {
+            let (mut lumia, journal) = simulated(mode);
+            let product = product_of(&mut lumia, &mut SwitchOptions::default()).unwrap();
+            assert_eq!(
+                product,
+                (Some("RM-1085".to_owned()), Some("059X2P1".to_owned())),
+                "{mode}"
+            );
+            // The phone is where it was.
+            assert_eq!(lumia.mode(), Some(mode));
+            let sent = wpi_core::sim_lumia::commands(&journal);
+            if mode == Mode::Normal {
+                assert!(
+                    sent.iter()
+                        .all(|command| !command.contains("SetDeviceMode")),
+                    "{sent:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn other_modes_ask_for_the_product() {
+        let (mut lumia, journal) = simulated(Mode::MassStorage);
+        let error = product_of(&mut lumia, &mut SwitchOptions::default()).unwrap_err();
+        assert!(error.to_string().contains("--product-type"), "{error}");
+        assert!(wpi_core::sim_lumia::commands(&journal).is_empty());
+        assert_eq!(product_type_of_model("RM-821_eu_denmark_251"), "RM-821");
+        assert_eq!(product_type_of_model("RM-1085"), "RM-1085");
     }
 }

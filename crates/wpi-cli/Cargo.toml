@@ -19,6 +19,7 @@ wpi-uefi.workspace = true
 wpi-usb.workspace = true
 wpi-core.workspace = true
 wpi-repo.workspace = true
+wpi-lumiadb.workspace = true
 wpi-unlock.workspace = true
 lumia-flashapp.workspace = true
 wpi-imagepatch.workspace = true

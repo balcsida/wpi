@@ -396,6 +396,24 @@ impl SimLumia {
             };
             return (Vec::new(), effect);
         }
+        // The model name carries the variant after the type, as a real
+        // phone answers (`RM-821_eu_denmark_251`); the product code is the
+        // one of the phone info application.
+        let element = if text.contains("\"ReadManufacturerModelName\"") {
+            Some((
+                "ManufacturerModelName",
+                format!("{}_eu_euro_1", self.profile.phone_type),
+            ))
+        } else if text.contains("\"ReadProductCode\"") {
+            Some(("ProductCode", "059X2P1".to_owned()))
+        } else {
+            None
+        };
+        if let Some((name, value)) = element {
+            let answer =
+                format!("{{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{{\"{name}\":\"{value}\"}}}}");
+            return (vec![answer.into_bytes()], Effect::Stay);
+        }
         let error = b"{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}";
         (vec![error.to_vec()], Effect::Stay)
     }

@@ -9,6 +9,7 @@ mod ffu;
 mod flashparts;
 mod gpt;
 mod imagepatch;
+mod lumiadb;
 mod phone;
 mod repo;
 mod uefi;
@@ -157,6 +158,9 @@ enum Command {
 
     #[command(flatten)]
     Unlock(unlock::UnlockCommand),
+
+    #[command(flatten)]
+    LumiaDb(lumiadb::LumiaDbCommand),
 }
 
 fn main() -> ExitCode {
@@ -193,6 +197,7 @@ fn main() -> ExitCode {
         Command::Backup(command) => backup::run(command),
         Command::Repo(command) => repo::run(command),
         Command::Unlock(command) => unlock::run(command),
+        Command::LumiaDb(command) => lumiadb::run(command),
     };
 
     match result {
@@ -296,5 +301,63 @@ mod tests {
             );
         }
         assert!(Cli::try_parse_from(["wpi", "enablerootaccessonimage", "efiesp.bin"]).is_err());
+    }
+
+    #[test]
+    fn lumiadb_commands_parse() {
+        for args in [
+            &["lumiadb-search", "--product-type", "RM-1077"][..],
+            &["lumiadb-search", "--product-code", "059X159", "--wait", "5"],
+            &["lumiadb-search"],
+            &["download-ffu", "--product-type", "RM-1077", "--partial"],
+            &[
+                "download-ffu",
+                "--product-type",
+                "RM-1077",
+                "--file",
+                "RM1077_x.ffu",
+                "--folder",
+                "out",
+            ],
+            &["downloadffu"],
+            &["downloadffubyproducttype", "--product-type", "RM-1077"],
+            &["downloadffubyproductcode", "--product-code", "059X159"],
+            &["download-emergency", "--product-type", "RM-1085"],
+            &["downloademergency", "--folder", "out"],
+            &[
+                "downloademergencybyproducttype",
+                "--product-type",
+                "RM-1085",
+            ],
+            &[
+                "download-all",
+                "--product-type",
+                "RM-1085",
+                "--product-code",
+                "059X4T0",
+            ],
+            &["downloadall", "--partial"],
+            &["downloadallbyproducttype", "--product-type", "RM-1085"],
+            &["downloadallbyproductcode", "--product-code", "059X4T0"],
+            &["download-donor-ffu"],
+            &["download-donor-ffu", "--folder", "out"],
+        ] {
+            assert!(
+                Cli::try_parse_from(std::iter::once("wpi").chain(args.iter().copied())).is_ok(),
+                "{args:?}"
+            );
+        }
+        for args in [
+            &["download-emergency", "--product-code", "059X4T0"][..],
+            &["download-donor-ffu", "--product-type", "RM-1085"],
+            &["download-ffu", "--partial", "yes"],
+            &["lumiadb-search", "RM-1077"],
+            &["downloadffubyoperatorcode", "RM-1077", "X"],
+        ] {
+            assert!(
+                Cli::try_parse_from(std::iter::once("wpi").chain(args.iter().copied())).is_err(),
+                "{args:?}"
+            );
+        }
     }
 }
