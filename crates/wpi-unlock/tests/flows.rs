@@ -235,6 +235,36 @@ fn loader_image() -> Vec<u8> {
     image
 }
 
+#[test]
+fn the_folder_with_a_loader_for_the_phone_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty = dir.path().join("RM-1045");
+    let other = dir.path().join("RM-820");
+    let with_loader = dir.path().join("RM-825");
+    for folder in [&empty, &other, &with_loader] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    std::fs::write(other.join("readme.txt"), b"not a loader").unwrap();
+    std::fs::write(with_loader.join("RM825_prg_v1.0.bin"), loader_image()).unwrap();
+    let folders = [empty.as_path(), other.as_path(), with_loader.as_path()];
+
+    // The root key of the loader of the tests is not one of a phone: a
+    // phone with this hash takes none.
+    assert_eq!(
+        wpi_unlock::find_loaders_folder(folders, Some(&[0x5A; 32])),
+        None
+    );
+    // A blank hash takes any loader.
+    assert_eq!(
+        wpi_unlock::find_loaders_folder(folders, Some(&[0; 32])),
+        Some(with_loader.clone())
+    );
+    assert_eq!(
+        wpi_unlock::find_loaders_folder([empty.as_path()], None),
+        None
+    );
+}
+
 fn emergency_phone(loader_hangs: bool) -> FakeLumia {
     let phone = FakeLumia::new(Settings {
         qualcomm_rkh: Some([0; 32]),

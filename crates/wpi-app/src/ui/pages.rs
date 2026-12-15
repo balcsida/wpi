@@ -260,6 +260,29 @@ fn check_step(step: &CheckStep) -> Vec<Card> {
     ]
 }
 
+/// The box about sharing how custom flashes go, with what it is for and
+/// what is sent.
+fn share_items(share: bool) -> Vec<Item> {
+    let sent: Vec<String> = content::SHARE_FLASH_RESULTS_SENT
+        .iter()
+        .map(|line| (*line).to_owned())
+        .collect();
+    vec![
+        Item::Check(check(
+            "share",
+            content::SHARE_FLASH_RESULTS,
+            share,
+            Input::ShareFlashResults,
+        )),
+        hint("share-hint", content::SHARE_FLASH_RESULTS_WHY),
+        Item::Details(Details {
+            id: "share-details".to_owned(),
+            title: "What is sent".to_owned(),
+            items: vec![bullets("share-sent", &sent)],
+        }),
+    ]
+}
+
 fn confirm_step(step: &ConfirmStep) -> Card {
     let mut items = vec![
         strong("happens-title", step.happens_title),
@@ -281,6 +304,9 @@ fn confirm_step(step: &ConfirmStep) -> Card {
         title: step.details_title.to_owned(),
         items: vec![bullets("details", &step.details)],
     }));
+    if let Some(share) = step.share {
+        items.extend(share_items(share));
+    }
     items.push(Item::Check(check(
         "read",
         step.read_label,
@@ -1240,7 +1266,7 @@ fn loaders_row(state: &AppState) -> Item {
         state,
         "loaders",
         "Select the folder with Lumia Emergency Flash Loaders...",
-        state.unlock.loaders.as_deref(),
+        state.loaders().map(std::path::PathBuf::as_path),
         FileChoice::Loaders,
         None,
     )
@@ -1375,6 +1401,14 @@ fn root_readiness(state: &AppState) -> Readiness {
     if state.unlock.mounted.is_none() {
         readiness.notes.push(raw_disk_write_note(state.can_elevate));
     }
+    if state
+        .unlock
+        .facts
+        .as_ref()
+        .is_some_and(|facts| !facts.spec_b)
+    {
+        readiness.notes.push(content::ROOT_ON_SPEC_A.to_owned());
+    }
     readiness
 }
 
@@ -1507,6 +1541,11 @@ fn download(state: &AppState) -> Vec<Card> {
     cards.extend(download_results(state));
     cards.extend(download_list(state));
     cards.push(repository(state));
+    cards.push(card(
+        "sharing",
+        Some("Shared flashing profiles"),
+        share_items(state.lumiadb.share == Some(true)),
+    ));
     cards
 }
 

@@ -917,6 +917,21 @@ mod tests {
         assert!(app.find("admin/button").is_none());
         assert!(sys::text(app.window()).ends_with("(Administrator)"));
         app.end();
+
+        // The new copy opens on the page the user was on.
+        let host = TestHost::default();
+        let app = demo(host.clone());
+        go_to(&app, "download");
+        app.click("admin/button");
+        app.pump(Duration::from_millis(30));
+        let restarted = host.notes.borrow().restarted.clone();
+        assert_eq!(restarted.len(), 1);
+        assert!(
+            restarted[0].1.ends_with("--screen download"),
+            "{:?}",
+            restarted[0].1
+        );
+        app.end();
     }
 
     // ------------------------------------------------------------------

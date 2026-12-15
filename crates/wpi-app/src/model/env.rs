@@ -477,6 +477,16 @@ impl Environment {
         }
     }
 
+    /// The settings as a store for the flows of `wpi-unlock`, which also
+    /// uses the shared flashing profiles when the user agreed to that (see
+    /// [`Sharing`](super::sharing::Sharing)). Give it back with
+    /// [`Settings::keep`] afterwards.
+    pub fn store(&self) -> ConfigStore {
+        self.settings
+            .store()
+            .with_sharing(Arc::new(super::sharing::Sharing::of(&self.downloads)))
+    }
+
     /// The same computer, with another [`DiskRetry`].
     pub fn with_disk_retry(mut self, retry: DiskRetry) -> Self {
         self.disk_retry = retry;

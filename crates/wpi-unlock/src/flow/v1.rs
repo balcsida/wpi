@@ -7,7 +7,6 @@
 //! `TestCode.cs` (`restoregptusingedl`).
 
 use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use lumia_flashapp::{FlashOptions, Progress};
@@ -149,7 +148,7 @@ pub fn relock_firmware_v1<B: Bus, O: DiskOpener>(
     if unlocked {
         write_by_flash_app(&mut run, &images, text)?;
     } else {
-        write_by_loader(&mut run, args.ffu, &mut ffu, &images, &loaders, text)?;
+        write_by_loader(&mut run, &mut ffu, &images, &loaders, text)?;
     }
 
     run.status(Activity::Initializing, "Rebooting phone...", None);
@@ -301,7 +300,7 @@ pub fn unlock_firmware_v1<B: Bus, O: DiskOpener>(
     if unlocked {
         write_by_flash_app(&mut run, &images, text)?;
     } else {
-        write_by_loader(&mut run, args.ffu, &mut ffu, &images, &loaders, text)?;
+        write_by_loader(&mut run, &mut ffu, &images, &loaders, text)?;
     }
     run.wait_unless(&[Mode::BootManager, Mode::Flash], limit)?;
     if !run.in_mode(&[Mode::BootManager, Mode::Flash]) {
@@ -676,16 +675,16 @@ fn write_by_flash_app<B: Bus>(
 
 /// `PerformSoftBrick`: the headers of the FFU image and one empty chunk
 /// make the phone restart into emergency download mode.
-fn soft_brick<B: Bus>(run: &mut Run<'_, '_, '_, B>, path: &Path, ffu: &Ffu) -> Result<()> {
-    let size = usize::try_from(ffu.header_size())
-        .map_err(|_| Error::InvalidArgument("the headers of the FFU image are too large".into()))?;
-    let mut header = vec![0u8; size];
-    File::open(path)
-        .and_then(|mut file| file.read_exact(&mut header))
-        .map_err(|source| Error::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+fn soft_brick<B: Bus>(run: &mut Run<'_, '_, '_, B>, ffu: &Ffu) -> Result<()> {
+    // The original reads the headers from the start of the file. A partial
+    // FFU starts with the index of its parts instead, which the phone
+    // refuses ("Invalid signature"); the reader has the headers themselves.
+    let header = [
+        ffu.security_header(),
+        ffu.image_header(),
+        ffu.store_header(),
+    ]
+    .concat();
     let flash = run.t.flash()?;
     flash.send_ffu_header_v1(&header, FlashOptions::NONE)?;
     flash.send_ffu_payload_v1(&vec![0u8; 0x20000], 0, FlashOptions::NONE)?;
@@ -742,7 +741,6 @@ fn send_loader<B: Bus>(run: &mut Run<'_, '_, '_, B>, loaders: &[QualcommPartitio
 /// loader writes the eMMC.
 fn write_by_loader<B: Bus>(
     run: &mut Run<'_, '_, '_, B>,
-    path: &Path,
     ffu: &mut Ffu,
     images: &Images<'_>,
     loaders: &[QualcommPartition],
@@ -762,7 +760,7 @@ fn write_by_loader<B: Bus>(
             None,
         );
 
-        soft_brick(run, path, ffu)?;
+        soft_brick(run, ffu)?;
         run.wait_unless(&[Mode::QualcommDownload], limit)?;
         if run.mode() != Some(Mode::QualcommDownload) {
             return Err(Error::failed(

@@ -830,6 +830,8 @@ pub enum Input {
     DumpPartition(String),
     /// Whether only the needed part of an FFU file is downloaded. A flag.
     DownloadPartial,
+    /// Whether how custom flashes go is shared with other users. A flag.
+    ShareFlashResults,
     /// Whether the search result at this place is ticked. A flag.
     FoundFile(usize),
     /// "I have read this" of an assistant. A flag.
@@ -910,6 +912,7 @@ impl Input {
             Input::DumpCompress => Command::SetDumpCompress(flag()?),
             Input::DumpPartition(name) => Command::SetDumpPartition(name.clone(), flag()?),
             Input::DownloadPartial => lumiadb(LumiadbCommand::SetPartial(flag()?)),
+            Input::ShareFlashResults => lumiadb(LumiadbCommand::SetShare(flag()?)),
             Input::FoundFile(place) => lumiadb(LumiadbCommand::Select(*place, flag()?)),
             Input::AssistantRead => Command::Assistant(AssistantCommand::SetRead(flag()?)),
             Input::ProductType => lumiadb(LumiadbCommand::SetProductType(text()?)),

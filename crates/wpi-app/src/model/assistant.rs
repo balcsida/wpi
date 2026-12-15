@@ -368,6 +368,10 @@ pub struct ConfirmStep {
     pub read: bool,
     /// The text of that box.
     pub read_label: &'static str,
+    /// Whether the box about sharing how custom flashes go is ticked.
+    /// `None`: the task uses no flashing profile on this phone, so the box
+    /// is not there.
+    pub share: Option<bool>,
     /// What starts.
     pub start: Button,
     /// Why Start does not work, while it does not.
@@ -884,16 +888,41 @@ impl AppState {
         if facts.boot_loader_unlocked {
             return None;
         }
-        match &self.unlock.loaders {
-            Some(folder) => {
+        match (&self.unlock.loaders, self.loaders()) {
+            (Some(chosen), _) => {
                 line.state = LineState::Done;
-                line.explanation = format!("{}.", file_name(folder));
+                line.explanation = format!("{}.", file_name(chosen));
             }
-            None => {
-                line.state = LineState::Missing;
-                line.explanation = "This phone needs the Lumia emergency flash loaders. Choose \
-                                    the folder that holds them."
+            (None, Some(found)) => {
+                line.state = LineState::Done;
+                line.explanation = format!("{}, from the download folder.", file_name(found));
+            }
+            (None, None) => {
+                let progress = self.stock_progress();
+                line.state = if progress.running {
+                    LineState::Checking
+                } else {
+                    LineState::Missing
+                };
+                line.explanation = "This phone needs the emergency flash loaders of its chip. \
+                                    They come with the firmware download from LumiaDB. You can \
+                                    also choose a folder that holds them."
                     .to_owned();
+                line.progress_text = progress.text;
+                line.fraction = progress.fraction;
+                let typed = !(self.lumiadb.product_type.trim().is_empty()
+                    && self.lumiadb.product_code.trim().is_empty());
+                line.buttons.push(
+                    Button::command(
+                        "Download from LumiaDB",
+                        Command::Page(PageCommand::DownloadStockFfu),
+                    )
+                    .enabled_if(typed && !progress.running),
+                );
+                if !typed {
+                    line.buttons
+                        .push(Button::go("Get firmware...", Screen::Download));
+                }
                 line.buttons.push(
                     Button::choose("Choose a folder...", FileChoice::Loaders)
                         .enabled_if(self.can_start()),
@@ -1027,6 +1056,9 @@ impl AppState {
             details,
             read: self.assistant.read,
             read_label: "I have read this",
+            // Only the custom flash of the newer boot loader searches for a
+            // flashing profile.
+            share: spec_b.then_some(self.lumiadb.share == Some(true)),
             start: Button::command(start, Command::Assistant(AssistantCommand::Start))
                 .enabled_if(possible && self.assistant.read),
             start_blocked,
@@ -1099,6 +1131,9 @@ impl AppState {
                     )
                     .enabled_if(self.can_start())
                 });
+            // Root access needs mass storage mode, which a phone with the
+            // older boot loader only has with an engineering SBL3.
+            let root_possible = self.assistant.spec_b || self.unlock.sbl3.is_some();
             return match task {
                 Task::Unlock => FinishedStep {
                     success: true,
@@ -1112,18 +1147,26 @@ impl AppState {
                             .to_owned(),
                     ],
                     next_title: "What next",
-                    next: vec![
-                        "Wait until Windows has started on the phone.",
-                        "To change system files of Windows, enable root access next.",
-                        "Keep the stock FFU file of the phone: you need it to go back.",
-                    ],
+                    next: if root_possible {
+                        vec![
+                            "Wait until Windows has started on the phone.",
+                            "To change system files of Windows, enable root access next.",
+                            "Keep the stock FFU file of the phone: you need it to go back.",
+                        ]
+                    } else {
+                        vec![
+                            "Wait until Windows has started on the phone.",
+                            crate::content::ROOT_NEEDS_ENGINEERING_SBL3,
+                            "Keep the stock FFU file of the phone: you need it to go back.",
+                        ]
+                    },
                     buttons: windows
                         .into_iter()
-                        .chain([
+                        .chain(root_possible.then(|| {
                             Button::go("Enable root access...", Screen::EnableRootAccess)
-                                .enabled_if(self.can_start()),
-                            home,
-                        ])
+                                .enabled_if(self.can_start())
+                        }))
+                        .chain([home])
                         .collect(),
                 },
                 Task::Restore => FinishedStep {

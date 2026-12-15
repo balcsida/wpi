@@ -895,6 +895,46 @@ pub const DOWNLOAD_PARTIAL: &str = "Only the roughly 20 to 30 MB that unlocking 
     Storage mode need are downloaded, not the whole image of more than a GB. That is not enough \
     to restore the phone.";
 
+/// Why a phone with the older boot loader gets no root access after an
+/// unlock with its own SBL3. Asked for mass storage mode, such a phone fell
+/// to emergency download mode (a Lumia 820, 2026-12-15).
+pub const ROOT_NEEDS_ENGINEERING_SBL3: &str = "Root access needs mass storage mode. A phone \
+    with the older boot loader (Bootloader Spec A) only has it after an unlock with an \
+    engineering SBL3, and this unlock used the phone's own SBL3. Asked for mass storage mode, \
+    such a phone stops answering until it is restarted by hand.";
+
+/// What the root access page says about a phone with the older boot loader.
+pub const ROOT_ON_SPEC_A: &str = "This phone has the older boot loader (Bootloader Spec A). \
+    Root access needs mass storage mode, which such a phone only has when it was unlocked with \
+    an engineering SBL3. The program looks at the partition table of the phone first, and stops \
+    without asking for mass storage mode when the unlock did not use one.";
+
+/// The box about sharing flashing results: on the Download page, and
+/// before a custom flash that uses a flashing profile.
+pub const SHARE_FLASH_RESULTS: &str = "Share how custom flashes go on my phone, and use the \
+    flashing profiles that others shared";
+
+/// What sharing flashing results is for.
+pub const SHARE_FLASH_RESULTS_WHY: &str = "Finding the flashing profile of a phone takes many \
+    tries, and every try restarts the phone. When people share the profiles that worked, the \
+    next person with the same phone firmware can skip that search. No serial number, IMEI or \
+    product code is sent. Nothing is sent until you tick this.";
+
+/// What is sent when flashing results are shared.
+pub const SHARE_FLASH_RESULTS_SENT: [&str; 4] = [
+    "To ask for a profile: the platform ID of the phone and the firmware versions of the phone \
+     and of the FFU-file.",
+    "After each custom flash: the phone type (like RM-1045), the platform ID, both firmware \
+     versions, the flashing settings that were used, whether the flash got through, how many \
+     chunks it wrote, the version of this program and a random number that tells the reports of \
+     this computer from those of others.",
+    "It goes to https://wpinternals-flash-profiles.balcsida.workers.dev. The service keeps a \
+     keyed hash of the network a report came from, to count from how many networks a profile \
+     was confirmed. It does not keep the address.",
+    "No serial number, IMEI, product code, file or anything from the storage of the phone is \
+     sent.",
+];
+
 /// What the Download page says about the repository.
 pub const REPOSITORY: &str = "The repository is the list of files that this program knows: FFU \
     images (the profile FFU of an unlock and the donor FFU are taken from it), Test Mode packages \

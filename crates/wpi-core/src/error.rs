@@ -144,6 +144,15 @@ pub enum Error {
     )]
     NotUnlocked,
 
+    /// A phone with the older boot loader (Spec A) was unlocked by this tool
+    /// without an engineering SBL3, and only that SBL3 has mass storage
+    /// mode. The original asks for mass storage mode anyway, and such a
+    /// phone then stops answering until it is restarted by hand.
+    #[error(
+        "this phone has the older boot loader (Spec A) and was unlocked without an engineering SBL3, so it has no mass storage mode. Asked for it, the phone stops answering until it is restarted by hand. Unlock it again with an engineering SBL3 first"
+    )]
+    NoMassStorageMode,
+
     /// The partition table of the phone lacks a partition that an operation
     /// needs.
     #[error("the phone has no partition {0}")]

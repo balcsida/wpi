@@ -37,7 +37,8 @@ pub use operations::{
 };
 pub use store::{
     AttemptReport, ConfigStore, KnownFfu, KnownProgrammer, KnownTestModePackage, MemoryStore,
-    PhoneIdentity, ProfileStore, SavedProfile, profile_of, settings_of,
+    PhoneIdentity, ProfileSharing, ProfileStore, SavedProfile, SharedLookup, profile_of,
+    settings_of,
 };
 
 pub use wpi_customflash::payload::FlashPart;

@@ -2042,7 +2042,7 @@ fn the_restore_and_root_pages_have_their_own_words() {
 fn the_download_page_takes_the_phone_to_look_up() {
     let mut state = given("download");
     let frame = frame(&state);
-    assert_eq!(card_ids(&frame), ["search", "repository"]);
+    assert_eq!(card_ids(&frame), ["search", "repository", "sharing"]);
     let search = card(&frame, "search");
     assert_eq!(search.title.as_deref(), Some("Download"));
     let Item::Field(product_type) = item(&search.items, "product-type") else {
@@ -2127,10 +2127,55 @@ fn state_named_product_type(name: &str) -> String {
 }
 
 #[test]
+fn sharing_flashing_results_is_off_until_it_is_ticked() {
+    let mut state = given("download");
+    let sharing = card(&frame(&state), "sharing").clone();
+    assert_eq!(sharing.title.as_deref(), Some("Shared flashing profiles"));
+    let share = check_of(&sharing.items, "share");
+    // Not answered yet counts as no.
+    assert_eq!(state.lumiadb.share, None);
+    assert!(!share.checked);
+    assert!(
+        text_of(&sharing.items, "share-hint")
+            .text
+            .contains("Nothing is sent until you tick this.")
+    );
+    assert!(has_item(&sharing.items, "share-details"));
+
+    // The tick goes to the downloads, which store it.
+    let ticked = command_of(&share.action, Some(Value::Flag(true)));
+    assert_eq!(
+        ticked,
+        Command::Page(PageCommand::Lumiadb(LumiadbCommand::SetShare(true)))
+    );
+    assert_eq!(
+        state.command(ticked),
+        Some(crate::model::Request::Lumiadb(
+            crate::model::download::LumiadbRequest::SetShare(true)
+        ))
+    );
+    assert!(check_of(&card(&frame(&state), "sharing").items, "share").checked);
+
+    // What is stored is what is shown: a choice that could not be saved
+    // does not stay ticked.
+    state
+        .lumiadb
+        .apply(crate::model::download::LumiadbEvent::Share(None));
+    assert!(!check_of(&card(&frame(&state), "sharing").items, "share").checked);
+    state
+        .lumiadb
+        .apply(crate::model::download::LumiadbEvent::Share(Some(false)));
+    assert!(!check_of(&card(&frame(&state), "sharing").items, "share").checked);
+}
+
+#[test]
 fn the_search_results_are_ticked_and_downloaded() {
     let mut state = given("download-results");
     let frame = frame(&state);
-    assert_eq!(card_ids(&frame), ["search", "results", "repository"]);
+    assert_eq!(
+        card_ids(&frame),
+        ["search", "results", "repository", "sharing"]
+    );
     let results = card(&frame, "results");
     assert_eq!(results.title.as_deref(), Some("Search results"));
     assert_eq!(
@@ -2178,7 +2223,7 @@ fn the_downloads_show_their_state_and_their_buttons() {
     let frame = shown("download-running");
     assert_eq!(
         card_ids(&frame),
-        ["search", "results", "downloads", "repository"]
+        ["search", "results", "downloads", "repository", "sharing"]
     );
     let downloads = card(&frame, "downloads");
     let list = list_of(&downloads.items, "downloads");

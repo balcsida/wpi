@@ -193,6 +193,26 @@ pub fn find_donor_ffu(store: &mut dyn ProfileStore, spec_b: bool) -> Result<Path
     })
 }
 
+/// The first of `folders` that holds a loader for the hash of the root key
+/// of a phone with Bootloader Spec A, as [`unlock_firmware_v1`] takes them
+/// from the folder of the loaders. The firmware download of LumiaDB puts
+/// these loaders (a `.hex` file with an `.mbn` image) next to the FFU image
+/// of the product type. The original only takes a folder that the user
+/// chooses.
+///
+/// [`unlock_firmware_v1`]: super::unlock_firmware_v1
+pub fn find_loaders_folder<'a>(
+    folders: impl IntoIterator<Item = &'a Path>,
+    root_key_hash: Option<&[u8]>,
+) -> Option<PathBuf> {
+    folders
+        .into_iter()
+        .find(|folder| {
+            !wpi_qcom_image::possible_loaders_for_root_key_hash(folder, root_key_hash).is_empty()
+        })
+        .map(Path::to_path_buf)
+}
+
 /// The emergency programmer of the repository for the hash of the root key
 /// and the product type of a phone (`GetProgrammerPath`).
 pub fn find_programmer(

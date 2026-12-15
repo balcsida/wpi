@@ -43,6 +43,12 @@ pub struct LumiaProfile {
     /// The boot loader was unlocked by this tool (the newer generation):
     /// the partition table has `IS_UNLOCKED` and `BACKUP_BS_NV`.
     pub unlocked: bool,
+    /// An older phone that was unlocked by this tool (Bootloader Spec A):
+    /// the partition table has `HACK`.
+    pub unlocked_spec_a: bool,
+    /// The unlock of an older phone put an engineering SBL3 in place: the
+    /// partition table has `IS_UNLOCKED_SBL3`.
+    pub engineering_sbl3: bool,
     /// The flash application knows the restart to mass storage mode
     /// (`NOKM`). Without it, it answers that it does not know the command.
     pub mass_storage_command: bool,
@@ -75,6 +81,8 @@ impl Default for LumiaProfile {
             modern: true,
             secure_boot_loader: true,
             unlocked: false,
+            unlocked_spec_a: false,
+            engineering_sbl3: false,
             mass_storage_command: true,
             mmos_over_usb: false,
             phone_type: "RM-1085".to_owned(),
@@ -307,6 +315,12 @@ impl SimLumia {
         if self.profile.unlocked {
             partitions.push(("IS_UNLOCKED", 0x2000, 0x2007));
             partitions.push(("BACKUP_BS_NV", 0x2008, 0x2207));
+        }
+        if self.profile.unlocked_spec_a {
+            partitions.push(("HACK", 0x7FF, 0x7FF));
+        }
+        if self.profile.engineering_sbl3 {
+            partitions.push(("IS_UNLOCKED_SBL3", 0x2208, 0x2247));
         }
         let mut answer = b"NOKT".to_vec();
         answer.resize(0x208, 0);

@@ -798,6 +798,7 @@ impl AppState {
                     facts.profile_supported = found.profile_supported;
                     facts.donor_ffu = found.donor_ffu;
                     facts.programmer = found.programmer;
+                    facts.loaders = found.loaders;
                     facts.recovery_ffu = found.recovery_ffu;
                 }
             }

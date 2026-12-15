@@ -122,6 +122,7 @@ fn facts(spec_b: bool, repository: bool) -> UnlockFacts {
         profile_ffu: repository.then(|| PathBuf::from(r"C:\Firmware\RM976_3058.50000.ffu")),
         profile_supported: repository.then_some(true),
         donor_ffu: None,
+        loaders: None,
         programmer: repository.then(|| PathBuf::from(r"C:\Firmware\RM976_ede.hex")),
         recovery_ffu: repository,
     }

@@ -31,7 +31,7 @@ pub use mass::{
 };
 pub use plan::{
     Generation, PhoneFacts, donor_ffu_needed, ffu_fits_phone, ffu_supported_for_unlock,
-    find_donor_ffu, find_profile_ffu, find_programmer, inspect,
+    find_donor_ffu, find_loaders_folder, find_profile_ffu, find_programmer, inspect,
 };
 pub use relock::{RelockUefi, relock_uefi, relock_uefi_and_boot};
 pub use unlock::{UnlockUefi, unlock_uefi, unlock_uefi_and_boot};

@@ -791,7 +791,16 @@ fn restart(core: &Core) {
     let program = std::env::current_exe()
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let arguments = text::command_line(&core.arguments);
+    // The new copy opens on the page the user is on.
+    let screen = match &*core.source.borrow() {
+        Source::Live(session) => Some(session.state().screen),
+        _ => None,
+    };
+    let arguments = match screen {
+        Some(screen) => wpi_app::session::arguments_for_restart(&core.arguments, screen),
+        None => core.arguments.clone(),
+    };
+    let arguments = text::command_line(&arguments);
     match core.host.restart_elevated(main, &program, &arguments) {
         Ok(()) => sys::destroy(main),
         Err(RunError::Cancelled) => {}

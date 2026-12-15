@@ -75,6 +75,7 @@ fn facts(spec_b: bool, repository: bool) -> UnlockFacts {
         profile_ffu: repository.then(|| PathBuf::from("repo/RM976_3058.50000.ffu")),
         profile_supported: repository.then_some(true),
         donor_ffu: None,
+        loaders: None,
         programmer: repository.then(|| PathBuf::from("repo/RM976_ede.hex")),
         recovery_ffu: repository,
     }
@@ -576,6 +577,28 @@ fn every_state_of_the_firmware_lines() {
         button(&loaders, "Choose a folder...").does,
         Does::Choose(FileChoice::Loaders)
     );
+    // They come with the firmware download.
+    assert_eq!(
+        button(&loaders, "Download from LumiaDB").does,
+        Does::Command(Command::Page(PageCommand::DownloadStockFfu))
+    );
+    // The folder that the download filled is taken, until the user
+    // chooses another.
+    let found = read(UnlockFacts {
+        loaders: Some(PathBuf::from("repo/RM-825")),
+        ..facts(false, true)
+    });
+    let line_found = line(&found, Task::Unlock, CheckItem::EmergencyFiles);
+    assert_eq!(line_found.state, LineState::Done);
+    assert!(
+        line_found
+            .explanation
+            .ends_with(", from the download folder."),
+        "{}",
+        line_found.explanation
+    );
+    assert!(line_found.buttons.is_empty());
+    assert_eq!(found.loaders(), Some(&PathBuf::from("repo/RM-825")));
     spec_a.command(Command::Page(PageCommand::ChooseLoaders(PathBuf::from(
         "loaders",
     ))));
@@ -902,6 +925,34 @@ fn the_end_says_what_the_phone_is_and_what_to_do() {
     let labels: Vec<&str> = end.buttons.iter().map(|b| b.label.as_str()).collect();
     assert!(labels.contains(&"Enable root access..."));
     assert!(labels.contains(&"Back to Home"));
+
+    // An older phone unlocked with its own SBL3 has no mass storage mode,
+    // so it is not sent to root access.
+    let mut spec_a = done.clone();
+    spec_a.assistant.spec_b = false;
+    spec_a.unlock.sbl3 = None;
+    let AssistantBody::Finished(end) = spec_a.assistant_page(Task::Unlock).body else {
+        panic!("not finished");
+    };
+    assert!(
+        end.next
+            .contains(&wpi_app::content::ROOT_NEEDS_ENGINEERING_SBL3)
+    );
+    assert!(
+        !end.buttons
+            .iter()
+            .any(|button| button.label == "Enable root access...")
+    );
+    // With an engineering SBL3 it has.
+    spec_a.unlock.sbl3 = Some(PathBuf::from("engineering-sbl3.bin"));
+    let AssistantBody::Finished(end) = spec_a.assistant_page(Task::Unlock).body else {
+        panic!("not finished");
+    };
+    assert!(
+        end.buttons
+            .iter()
+            .any(|button| button.label == "Enable root access...")
+    );
 
     // Stopped before the first change.
     let mut early = working();
