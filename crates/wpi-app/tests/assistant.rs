@@ -72,6 +72,7 @@ fn facts(spec_b: bool, repository: bool) -> UnlockFacts {
         boot_loader_unlocked: false,
         already_unlocked: false,
         unlock_stopped: false,
+        engineering_sbl3: false,
         profile_ffu: repository.then(|| PathBuf::from("repo/RM976_3058.50000.ffu")),
         profile_supported: repository.then_some(true),
         donor_ffu: None,
@@ -669,6 +670,58 @@ fn an_unlock_that_stopped_half_way_is_named_in_the_check() {
         phone.explanation
     );
     assert_eq!(before.boot_loader_line(), "The boot loader is unlocked.");
+
+    // An older phone that this tool unlocked with its own SBL3: the check
+    // says that it has no root access, and the root access page does not
+    // start (the Lumia 820 of 2026-12-15).
+    let mut older = read(UnlockFacts {
+        already_unlocked: true,
+        boot_loader_unlocked: true,
+        ..facts(false, true)
+    });
+    let phone = line(&older, Task::Unlock, CheckItem::PhoneRead);
+    assert!(
+        phone.explanation.ends_with(&format!(
+            "The phone was unlocked before. {}",
+            wpi_app::content::UNLOCKED_WITHOUT_ENGINEERING_SBL3
+        )),
+        "{}",
+        phone.explanation
+    );
+    let root_start = |state: &AppState| {
+        let mut state = state.clone();
+        state.command(Command::Navigate(Screen::EnableRootAccess));
+        wpi_app::ui::frame(&state)
+            .page
+            .cards
+            .iter()
+            .flat_map(|card| &card.items)
+            .filter_map(|item| match item {
+                wpi_app::ui::Item::Buttons(row) => Some(row.buttons.clone()),
+                _ => None,
+            })
+            .flatten()
+            .find(|button| button.label == "Unlock phone")
+            .expect("the start button")
+    };
+    let start = root_start(&older);
+    assert!(!start.enabled);
+    assert_eq!(
+        start.why_disabled.as_deref(),
+        Some(wpi_app::content::NO_ROOT_ON_THIS_PHONE)
+    );
+    // With an engineering SBL3 it has root access.
+    older.unlock.facts.as_mut().unwrap().engineering_sbl3 = true;
+    let phone = line(&older, Task::Unlock, CheckItem::PhoneRead);
+    assert!(
+        phone
+            .explanation
+            .ends_with("The phone was unlocked before.")
+    );
+    assert_ne!(
+        root_start(&older).why_disabled.as_deref(),
+        Some(wpi_app::content::NO_ROOT_ON_THIS_PHONE)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -805,6 +858,59 @@ fn ready() -> AppState {
 }
 
 #[test]
+fn a_phone_unlocked_before_is_unlocked_again_only_on_purpose() {
+    // The Lumia 820 of 2026-12-15: Spec A, unlocked with its own SBL3.
+    let mut state = read(UnlockFacts {
+        already_unlocked: true,
+        boot_loader_unlocked: true,
+        ..facts(false, true)
+    });
+    state.command(Command::Navigate(Screen::UnlockAssistant));
+    state.apply(Event::RawAccess(Ok(())));
+    let AssistantBody::Check(check) = state.assistant_page(Task::Unlock).body else {
+        panic!("not the check");
+    };
+    assert!(check.ready, "{check:#?}");
+    assert_eq!(
+        check.summary,
+        format!(
+            "{} {}",
+            wpi_app::content::UNLOCKED_ALREADY,
+            wpi_app::content::UNLOCK_AGAIN_SAME_SBL3
+        )
+    );
+    assert_eq!(check.next.label, "Unlock again anyway");
+    assert!(check.next.enabled);
+
+    // With an engineering SBL3 chosen, unlocking again changes something.
+    let mut with_sbl3 = state.clone();
+    with_sbl3.unlock.sbl3 = Some(PathBuf::from("engineering-sbl3.bin"));
+    let AssistantBody::Check(check) = with_sbl3.assistant_page(Task::Unlock).body else {
+        panic!("not the check");
+    };
+    assert_eq!(check.summary, wpi_app::content::UNLOCKED_ALREADY);
+
+    // The confirmation says it at the top.
+    assistant(&mut state, AssistantCommand::Continue);
+    let AssistantBody::Confirm(confirm) = state.assistant_page(Task::Unlock).body else {
+        panic!("not the confirmation");
+    };
+    assert!(
+        confirm
+            .no_return
+            .starts_with("The boot loader is unlocked already, and this unlocks it again. Step"),
+        "{}",
+        confirm.no_return
+    );
+
+    // A first unlock reads as before.
+    let AssistantBody::Check(check) = ready().assistant_page(Task::Unlock).body else {
+        panic!("not the check");
+    };
+    assert_eq!(check.next.label, "Continue");
+}
+
+#[test]
 fn the_confirmation_wants_the_tick_and_sends_what_the_page_sends() {
     let mut state = ready();
     let AssistantBody::Check(check) = state.assistant_page(Task::Unlock).body else {
@@ -827,7 +933,7 @@ fn the_confirmation_wants_the_tick_and_sends_what_the_page_sends() {
         confirm
             .way_back
             .iter()
-            .any(|line| line.contains("not been proven on real phones"))
+            .any(|line| line.contains("only a few real phones"))
     );
     assert!(!confirm.start.enabled);
     assert_eq!(

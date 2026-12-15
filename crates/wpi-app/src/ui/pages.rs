@@ -1401,13 +1401,17 @@ fn root_readiness(state: &AppState) -> Readiness {
     if state.unlock.mounted.is_none() {
         readiness.notes.push(raw_disk_write_note(state.can_elevate));
     }
-    if state
-        .unlock
-        .facts
-        .as_ref()
-        .is_some_and(|facts| !facts.spec_b)
-    {
-        readiness.notes.push(content::ROOT_ON_SPEC_A.to_owned());
+    match &state.unlock.facts {
+        // Known: the switch to mass storage mode would refuse.
+        Some(facts) if !facts.spec_b && facts.already_unlocked && !facts.engineering_sbl3 => {
+            readiness
+                .blockers
+                .push(content::NO_ROOT_ON_THIS_PHONE.to_owned());
+        }
+        Some(facts) if !facts.spec_b && !facts.engineering_sbl3 => {
+            readiness.notes.push(content::ROOT_ON_SPEC_A.to_owned());
+        }
+        _ => {}
     }
     readiness
 }

@@ -877,6 +877,9 @@ impl AppState {
                 "EFIESP is unlocked, from the one of {}.",
                 shown(source)
             ));
+            if facts.already_unlocked {
+                lines.push("The phone was unlocked before: the unlock is done again.".to_owned());
+            }
         }
         lines.push(volumes_line(&self.unlock.mounted, self.can_elevate));
         lines.push(
@@ -888,7 +891,11 @@ impl AppState {
             && !chosen_complete(&self.unlock.profile_check)
             && !chosen_complete(&self.unlock.donor_check)
         {
-            lines.push(format!("Warning: {}", wpi_unlock::recovery_warning()));
+            lines.push(format!(
+                "Warning: {} {}",
+                wpi_unlock::recovery_warning().problem,
+                crate::content::RECOVERY_FFU_REMEDY
+            ));
         }
         let plan = UnlockPlan {
             spec_b: facts.spec_b,

@@ -16,6 +16,7 @@ use super::prefs::UiMode;
 use super::state::{Activity, AppState, Command, Connection, Screen};
 use super::unlock::READING_TITLE;
 use super::{FileChoice, PageCommand, Request};
+use crate::content;
 use serde::{Deserialize, Serialize};
 
 /// Which assistant.
@@ -536,6 +537,11 @@ impl AppState {
                     .push_str(" An earlier unlock of this phone stopped half way.");
             } else if facts.already_unlocked {
                 line.explanation.push_str(" The phone was unlocked before.");
+                if !facts.spec_b && !facts.engineering_sbl3 {
+                    line.explanation.push(' ');
+                    line.explanation
+                        .push_str(crate::content::UNLOCKED_WITHOUT_ENGINEERING_SBL3);
+                }
             }
             line.buttons.push(
                 Button::command("Read again", Command::Page(PageCommand::ReadPhone))
@@ -955,7 +961,21 @@ impl AppState {
             .count();
         let readiness = self.unlock_readiness(task.restore());
         let ready = open == 0 && readiness.ready();
-        let summary = if ready {
+        let again = task == Task::Unlock && self.unlocked_before();
+        let summary = if ready && again {
+            let mut summary = content::UNLOCKED_ALREADY.to_owned();
+            if self.unlock.sbl3.is_none()
+                && !self
+                    .unlock
+                    .facts
+                    .as_ref()
+                    .is_some_and(|facts| facts.spec_b || facts.engineering_sbl3)
+            {
+                summary.push(' ');
+                summary.push_str(content::UNLOCK_AGAIN_SAME_SBL3);
+            }
+            summary
+        } else if ready {
             "Everything that is needed is there. Continue to see what will happen.".to_owned()
         } else if open == 1 {
             "One line above is not done yet.".to_owned()
@@ -970,9 +990,25 @@ impl AppState {
             lines,
             summary,
             ready,
-            next: Button::command("Continue", Command::Assistant(AssistantCommand::Continue))
-                .enabled_if(ready && self.can_start()),
+            next: Button::command(
+                if again {
+                    "Unlock again anyway"
+                } else {
+                    "Continue"
+                },
+                Command::Assistant(AssistantCommand::Continue),
+            )
+            .enabled_if(ready && self.can_start()),
         }
+    }
+
+    /// The phone was unlocked by this tool before, and that unlock was
+    /// finished.
+    fn unlocked_before(&self) -> bool {
+        self.unlock
+            .facts
+            .as_ref()
+            .is_some_and(|facts| facts.already_unlocked && !facts.unlock_stopped)
     }
 
     fn question_of(&self, task: Task) -> Option<super::Confirmation> {
@@ -996,9 +1032,14 @@ impl AppState {
         let (no_return, way_back, start) = match task {
             Task::Unlock => (
                 format!(
-                    "Step {POINT_OF_NO_EASY_RETURN} is the point after which there is no easy way \
-                     back. If the unlock stops after it, the phone may not start Windows until \
-                     its boot loader is restored or its stock firmware is flashed."
+                    "{}Step {POINT_OF_NO_EASY_RETURN} is the point after which there is no easy \
+                     way back. If the unlock stops after it, the phone may not start Windows \
+                     until its boot loader is restored or its stock firmware is flashed.",
+                    if self.unlocked_before() {
+                        "The boot loader is unlocked already, and this unlocks it again. "
+                    } else {
+                        ""
+                    }
                 ),
                 vec![
                     "To undo the unlock later, use Restore the boot loader in this program."
@@ -1007,9 +1048,7 @@ impl AppState {
                      flash mode: on the Flash page in Advanced mode, or with the original \
                      Windows Phone Internals on Windows. Keep that file before you start."
                         .to_owned(),
-                    "This program is a new port of Windows Phone Internals and has not been \
-                     proven on real phones yet."
-                        .to_owned(),
+                    content::NEW_PORT.to_owned(),
                 ],
                 "Unlock the boot loader",
             ),
@@ -1025,9 +1064,7 @@ impl AppState {
                      flash mode: on the Flash page in Advanced mode, or with the original \
                      Windows Phone Internals on Windows."
                         .to_owned(),
-                    "This program is a new port of Windows Phone Internals and has not been \
-                     proven on real phones yet."
-                        .to_owned(),
+                    content::NEW_PORT.to_owned(),
                 ],
                 "Restore the boot loader",
             ),

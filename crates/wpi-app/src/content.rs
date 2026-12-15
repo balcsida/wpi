@@ -903,6 +903,38 @@ pub const ROOT_NEEDS_ENGINEERING_SBL3: &str = "Root access needs mass storage mo
     engineering SBL3, and this unlock used the phone's own SBL3. Asked for mass storage mode, \
     such a phone stops answering until it is restarted by hand.";
 
+/// The end of the unlock check for a phone that this tool unlocked before.
+pub const UNLOCKED_ALREADY: &str = "The boot loader of this phone is unlocked already. \
+    Unlocking it again is only needed when the earlier unlock was damaged.";
+
+/// Added for an older phone without an engineering SBL3 in sight.
+pub const UNLOCK_AGAIN_SAME_SBL3: &str = "Without an engineering SBL3 it writes the same boot \
+    loaders again.";
+
+/// What the assistants say about this program on their confirmation step.
+pub const NEW_PORT: &str = "This program is a new port of Windows Phone Internals. It was \
+    tried on only a few real phones so far.";
+
+/// What to do when no complete FFU image of the phone is at hand, in the
+/// interfaces: the command line tells its own command.
+pub const RECOVERY_FFU_REMEDY: &str = "If a step after the first one fails, the phone may only \
+    start Windows again after its stock FFU image is flashed in flash mode. Get the complete \
+    image first: on the Get firmware page, untick \"Download only the needed part of an \
+    FFU-file\".";
+
+/// What the unlock check says about an older phone that this tool unlocked
+/// with its own SBL3.
+pub const UNLOCKED_WITHOUT_ENGINEERING_SBL3: &str = "It was unlocked without an engineering \
+    SBL3, so it has no mass storage mode, and root access needs that mode. Unlocking it again \
+    with an engineering SBL3 gives it the mode: choose one on the Unlock page of the Advanced \
+    view.";
+
+/// Why the root access page does not start on an older phone that this tool
+/// unlocked with its own SBL3.
+pub const NO_ROOT_ON_THIS_PHONE: &str = "Root access needs mass storage mode, and this phone \
+    has none: it was unlocked without an engineering SBL3. Unlock it again with one first: \
+    choose it on the Unlock page of the Advanced view.";
+
 /// What the root access page says about a phone with the older boot loader.
 pub const ROOT_ON_SPEC_A: &str = "This phone has the older boot loader (Bootloader Spec A). \
     Root access needs mass storage mode, which such a phone only has when it was unlocked with \

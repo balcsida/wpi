@@ -453,6 +453,49 @@ fn inspect_tells_the_generation_and_the_state() {
     let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus.clone());
     let (facts, _) = wpi_unlock::inspect(&mut hooks, &mut session, found).unwrap();
     assert_eq!(facts.generation, Generation::SpecA);
+    assert!(facts.boot_loader_unlocked);
+    assert!(!facts.already_unlocked);
+    assert!(!facts.engineering_sbl3);
+    drop(hooks);
+
+    // Unlocked by this tool before, with and without an engineering SBL3.
+    for engineering in [false, true] {
+        let mut partitions = vec![
+            ("SBL1", 0x400, 0x4FF),
+            ("HACK", 0x500, 0x500),
+            ("SBL2", 0x501, 0x5FF),
+            ("EFIESP", 0x6000, 0x6FFF),
+        ];
+        if engineering {
+            partitions.push(("IS_UNLOCKED_SBL3", 0x7000, 0x703F));
+        }
+        let phone = FakeLumia::new(Settings {
+            flash_protocol_major: 1,
+            flash_protocol_minor: 15,
+            gpt_answer: common::gpt_answer(&common::disk_start(&partitions)),
+            ..Settings::default()
+        });
+        let (bus, mut session, found) = fake_rig(&phone);
+        let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus.clone());
+        let (facts, _) = wpi_unlock::inspect(&mut hooks, &mut session, found).unwrap();
+        assert!(facts.already_unlocked);
+        assert_eq!(facts.engineering_sbl3, engineering);
+        drop(hooks);
+    }
+
+    // A locked one is not asked for its partition table.
+    let phone = FakeLumia::new(Settings {
+        flash_protocol_major: 1,
+        flash_protocol_minor: 15,
+        security: [0x03, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x01],
+        ..Settings::default()
+    });
+    let (bus, mut session, found) = fake_rig(&phone);
+    let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus.clone());
+    let (facts, _) = wpi_unlock::inspect(&mut hooks, &mut session, found).unwrap();
+    assert!(!facts.boot_loader_unlocked);
+    assert!(!facts.already_unlocked);
+    assert!(phone.sent("NOKT").is_empty(), "{:?}", phone.commands());
 }
 
 #[test]

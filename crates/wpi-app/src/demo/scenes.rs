@@ -119,6 +119,7 @@ fn facts(spec_b: bool, repository: bool) -> UnlockFacts {
         boot_loader_unlocked: false,
         already_unlocked: false,
         unlock_stopped: false,
+        engineering_sbl3: false,
         profile_ffu: repository.then(|| PathBuf::from(r"C:\Firmware\RM976_3058.50000.ffu")),
         profile_supported: repository.then_some(true),
         donor_ffu: None,

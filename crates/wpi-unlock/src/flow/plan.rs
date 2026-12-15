@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use wpi_core::switch::{ENGINEERING_SBL3_PARTITION, SPEC_A_HACK_PARTITION};
 use wpi_core::{Bus, Mode, Phone, Session};
 use wpi_ffu::{Ffu, FileSource};
 use wpi_gpt::Gpt;
@@ -45,8 +46,12 @@ pub struct PhoneFacts {
     /// secure FFU images is not blown.
     pub boot_loader_unlocked: bool,
     /// Spec B: the partition table has `IS_UNLOCKED` or `BACKUP_EFIESP`, so
-    /// the unlock runs as a re-unlock (`ReUnlockDevice`).
+    /// the unlock runs as a re-unlock (`ReUnlockDevice`). Spec A: the
+    /// partition table has `HACK`, which every unlock by this tool adds.
     pub already_unlocked: bool,
+    /// Spec A: the partition table has `IS_UNLOCKED_SBL3`: the unlock put an
+    /// engineering SBL3 in place, the only one with mass storage mode.
+    pub engineering_sbl3: bool,
     /// Spec B: the partition table has `BACKUP_EFIESP`, which only an unlock
     /// that stopped between its two flashes of EFIESP leaves behind. The
     /// next unlock finishes that one, whatever `already_unlocked` says.
@@ -95,12 +100,35 @@ pub fn inspect<B: Bus>(
                 Generation::SpecB
             };
             let platform_id = info.platform_id.clone();
-            let (already_unlocked, unlock_stopped) = if generation == Generation::SpecB {
-                let gpt: Gpt = run.flasher(false, |flasher, t| flasher.read_gpt(t))?;
-                let stopped = gpt.partition("BACKUP_EFIESP").is_some();
-                (gpt.partition("IS_UNLOCKED").is_some() || stopped, stopped)
-            } else {
-                (false, false)
+            let (already_unlocked, unlock_stopped, engineering_sbl3) = match generation {
+                Generation::SpecB => {
+                    let gpt: Gpt = run.flasher(false, |flasher, t| flasher.read_gpt(t))?;
+                    let stopped = gpt.partition("BACKUP_EFIESP").is_some();
+                    (
+                        gpt.partition("IS_UNLOCKED").is_some() || stopped,
+                        stopped,
+                        false,
+                    )
+                }
+                // The original does not look, and offers the unlock again.
+                // The partition table is read only when the boot loader
+                // takes unsigned data: the flash application gives it then,
+                // without a restart in the boot manager. A locked phone was
+                // not unlocked before.
+                Generation::SpecA if unlocked => {
+                    match run.flasher(false, |flasher, t| flasher.read_gpt(t)) {
+                        Ok(gpt) => (
+                            gpt.partition(SPEC_A_HACK_PARTITION).is_some(),
+                            false,
+                            gpt.partition(ENGINEERING_SBL3_PARTITION).is_some(),
+                        ),
+                        Err(error) => {
+                            run.log(&format!("The partition table could not be read: {error}"));
+                            (false, false, false)
+                        }
+                    }
+                }
+                Generation::SpecA => (false, false, false),
             };
             PhoneFacts {
                 mode: Mode::Flash,
@@ -110,6 +138,7 @@ pub fn inspect<B: Bus>(
                 boot_loader_unlocked: unlocked,
                 already_unlocked,
                 unlock_stopped,
+                engineering_sbl3,
             }
         }
         Some(mode @ (Mode::QualcommDownload | Mode::QualcommFlash)) => {
@@ -128,6 +157,7 @@ pub fn inspect<B: Bus>(
                 boot_loader_unlocked: false,
                 already_unlocked: false,
                 unlock_stopped: false,
+                engineering_sbl3: false,
             }
         }
         found => {

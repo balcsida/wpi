@@ -37,6 +37,9 @@ pub struct UnlockFacts {
     pub already_unlocked: bool,
     /// An earlier unlock stopped half way; the next one finishes it.
     pub unlock_stopped: bool,
+    /// Spec A: the unlock put an engineering SBL3 in place, so the phone
+    /// has mass storage mode.
+    pub engineering_sbl3: bool,
     /// The profile FFU of the repository for this phone.
     pub profile_ffu: Option<PathBuf>,
     /// Whether the unlock supports the OS of that profile FFU; when not, it
@@ -278,6 +281,7 @@ impl<B: Bus> Operation<B> for ReadFacts {
             boot_loader_unlocked: found.boot_loader_unlocked,
             already_unlocked: found.already_unlocked,
             unlock_stopped: found.unlock_stopped,
+            engineering_sbl3: found.engineering_sbl3,
             profile_ffu: None,
             profile_supported: None,
             donor_ffu: None,
@@ -290,6 +294,25 @@ impl<B: Bus> Operation<B> for ReadFacts {
             &mut facts,
             found.root_key_hash.as_deref(),
         );
+        if found.unlock_stopped {
+            context.log(
+                Severity::Info,
+                "The partition table shows an unlock by this program that stopped half way.",
+            );
+        } else if found.already_unlocked {
+            let line = match (facts.spec_b, found.engineering_sbl3) {
+                (true, _) => "The partition table shows an earlier unlock by this program.",
+                (false, true) => {
+                    "The partition table shows an earlier unlock by this program, with an \
+                     engineering SBL3."
+                }
+                (false, false) => {
+                    "The partition table shows an earlier unlock by this program, without an \
+                     engineering SBL3: the phone has no mass storage mode."
+                }
+            };
+            context.log(Severity::Info, line);
+        }
         (context.sink())(Event::UnlockFacts(Box::new(facts)));
         Outcome::success("The phone was read.").quietly()
     }
@@ -686,6 +709,7 @@ mod tests {
             boot_loader_unlocked: false,
             already_unlocked: false,
             unlock_stopped: false,
+            engineering_sbl3: false,
             profile_ffu: None,
             profile_supported: None,
             donor_ffu: None,
