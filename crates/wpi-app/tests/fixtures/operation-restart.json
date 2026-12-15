@@ -1,0 +1,284 @@
+{
+  "title": "Windows Phone Internals",
+  "phone_line": {
+    "text": "Lumia 630 in Flash mode",
+    "detail": "0421:066E boot manager or flash mode \"Lumia 630\"",
+    "busy": true
+  },
+  "badges": [
+    {
+      "id": "demo",
+      "text": "DEMO: simulated phone",
+      "tone": "warning"
+    }
+  ],
+  "mode": {
+    "id": "mode",
+    "label": null,
+    "options": [
+      {
+        "id": "simple",
+        "label": "Simple",
+        "hint": "A few tasks in plain words, with assistants that lead you through them."
+      },
+      {
+        "id": "advanced",
+        "label": "Advanced",
+        "hint": "Every page of the original program, and the log."
+      }
+    ],
+    "selected": 0,
+    "enabled": true,
+    "action": {
+      "kind": "input",
+      "input": "mode"
+    }
+  },
+  "navigation": [
+    {
+      "id": "pages",
+      "title": null,
+      "items": [
+        {
+          "id": "home",
+          "title": "Home",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "home"
+            }
+          }
+        },
+        {
+          "id": "unlock_assistant",
+          "title": "Unlock",
+          "selected": true,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "unlock_assistant"
+            }
+          }
+        },
+        {
+          "id": "restore_assistant",
+          "title": "Restore",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "restore_assistant"
+            }
+          }
+        },
+        {
+          "id": "backup",
+          "title": "Back up",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "backup"
+            }
+          }
+        },
+        {
+          "id": "download",
+          "title": "Get firmware",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "download"
+            }
+          }
+        },
+        {
+          "id": "help",
+          "title": "Help",
+          "selected": false,
+          "action": {
+            "kind": "command",
+            "command": {
+              "navigate": "help"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "status": [],
+  "page": {
+    "id": "unlock_assistant",
+    "title": "Unlock",
+    "cards": [
+      {
+        "id": "assistant",
+        "title": "Unlock the boot loader",
+        "items": [
+          {
+            "kind": "text",
+            "id": "intro",
+            "text": "The boot loader is the first program that runs when the phone starts. Unlocked, it also starts software that Microsoft did not sign. This assistant checks what is needed, tells you what will happen, and then does it.",
+            "role": "body",
+            "tone": "plain",
+            "help": {
+              "name": "Boot loader",
+              "explanation": "The first program that runs when the phone starts. It checks that Windows is signed by Microsoft before it starts it. Unlocking the boot loader turns that check off, so that changed or other systems can start."
+            }
+          },
+          {
+            "kind": "steps",
+            "id": "steps",
+            "steps": [
+              {
+                "id": "check",
+                "label": "1. Check",
+                "current": false,
+                "done": true
+              },
+              {
+                "id": "confirm",
+                "label": "2. Confirm",
+                "current": false,
+                "done": true
+              },
+              {
+                "id": "working",
+                "label": "3. Working",
+                "current": true,
+                "done": false
+              },
+              {
+                "id": "done",
+                "label": "4. Done",
+                "current": false,
+                "done": false
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "working",
+        "title": null,
+        "items": [
+          {
+            "kind": "progress",
+            "id": "progress",
+            "fraction": 0.3,
+            "label": "Step 2 of 4",
+            "detail": null
+          },
+          {
+            "kind": "text",
+            "id": "phase",
+            "text": "Secure Boot is turned off: a new boot configuration is written to the phone.",
+            "role": "body",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "text",
+            "id": "do-now",
+            "text": "Restart the phone now. Hold the power button of the phone for about 10 seconds, until it vibrates. The phone is not responding.",
+            "role": "strong",
+            "tone": "warning",
+            "help": null
+          },
+          {
+            "kind": "text",
+            "id": "said",
+            "text": "Enabling Test Signing",
+            "role": "hint",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "doc",
+            "id": "rules",
+            "blocks": [
+              {
+                "kind": "bullets",
+                "entries": [
+                  [
+                    {
+                      "text": "Keep the phone connected until this page says that the work has ended. Do not unplug it.",
+                      "style": "plain",
+                      "link": null
+                    }
+                  ],
+                  [
+                    {
+                      "text": "Do not press keys on the phone unless this page asks you to.",
+                      "style": "plain",
+                      "link": null
+                    }
+                  ],
+                  [
+                    {
+                      "text": "The phone restarts several times. That is expected.",
+                      "style": "plain",
+                      "link": null
+                    }
+                  ]
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "overlay": null,
+  "log": {
+    "shown": false,
+    "title": "Log",
+    "toggle": {
+      "id": "toggle-log",
+      "label": "Show log",
+      "hint": null,
+      "enabled": true,
+      "why_disabled": null,
+      "role": "normal",
+      "action": {
+        "kind": "command",
+        "command": {
+          "set_show_log": true
+        }
+      }
+    },
+    "buttons": [
+      {
+        "id": "clear",
+        "label": "Clear",
+        "hint": null,
+        "enabled": true,
+        "why_disabled": null,
+        "role": "normal",
+        "action": {
+          "kind": "command",
+          "command": "clear_log"
+        }
+      },
+      {
+        "id": "copy",
+        "label": "Copy",
+        "hint": "Copy the whole log to the clipboard",
+        "enabled": true,
+        "why_disabled": null,
+        "role": "normal",
+        "action": {
+          "kind": "copy_log"
+        }
+      }
+    ],
+    "lines": []
+  },
+  "attention": {
+    "serial": 1,
+    "title": "Restart the phone now",
+    "text": "Hold the power button of the phone for about 10 seconds, until it vibrates. The phone is not responding."
+  }
+}

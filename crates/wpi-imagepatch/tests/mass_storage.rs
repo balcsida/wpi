@@ -20,7 +20,7 @@ use serde_json::Value;
 use wpi_bytes::Guid;
 use wpi_gpt::Gpt;
 use wpi_imagepatch::{
-    Donor, EfiespProfile, Error, FatVolume, FileVolume, OriginalEfiesp, PayloadPart,
+    Donor, EfiespProfile, EfiespSplit, Error, FatVolume, FileVolume, OriginalEfiesp, PayloadPart,
     ROOT_ACCESS_MAIN_OS, RelockFindings, SECURE_BOOT_HACK_MAIN_OS, SECURE_BOOT_HACK_V2_EFIESP,
     VolumeAccess, command_enable_root_access, default_engine, disable_root_access,
     enable_root_access, first_efiesp_sector_count, fix_boot, has_new_bootloader, has_v11_patches,
@@ -431,7 +431,44 @@ fn old_unlock_and_relock_on_a_phone_disk() {
     let mut disk = phone.disk.clone();
     disk[SECTOR..][..split.buffer().len()].copy_from_slice(split.buffer());
 
-    let mut storage = storage(&disk);
+    // A phone whose unlock stopped here has this table when the unlock is
+    // run again. The two halves tell the partition as it was and the way
+    // to go on; the original reads the half called EFIESP as the whole
+    // partition and goes the way of a phone that was unlocked before.
+    let found = EfiespSplit::of(&split).unwrap().unwrap();
+    assert_eq!(found.original, original);
+    assert!(found.backup_first);
+    assert!(!found.re_unlock());
+    assert_eq!(EfiespSplit::of(&phone.gpt).unwrap(), None);
+    let half = OriginalEfiesp::from_gpt(&split).unwrap();
+    assert_eq!(half.size_in_sectors, original.size_in_sectors / 2);
+    let mut storage = self::storage(&disk);
+    let refused = unlock_old_method_mass_storage(
+        &mut storage,
+        &access,
+        &engine,
+        &donor,
+        &phone.profile,
+        phone.profile.efiesp.len() / 2,
+        half,
+        true,
+        true,
+        &mut guids,
+    );
+    // With those values the backup would end a quarter of the space
+    // behind EFIESP, in the partition that follows it: no parts.
+    let end = efiesp.last_sector() + 1;
+    assert!(
+        matches!(
+            refused,
+            Err(Error::OutsideEfiesp { start, sectors, last, .. })
+                if u64::from(start) + sectors == end + u64::from(original.size_in_sectors) / 4
+                    && u64::from(last) + 1 == end
+        ),
+        "{refused:?}"
+    );
+
+    let mut storage = self::storage(&disk);
     let parts = unlock_old_method_mass_storage(
         &mut storage,
         &access,
@@ -439,8 +476,8 @@ fn old_unlock_and_relock_on_a_phone_disk() {
         &donor,
         &phone.profile,
         phone.profile.efiesp.len(),
-        original,
-        false,
+        found.original,
+        found.re_unlock(),
         true,
         &mut guids,
     )
@@ -507,8 +544,9 @@ fn old_unlock_and_relock_on_a_phone_disk() {
         fat_files(&phone.profile.efiesp)
     );
 
-    // A backup that is no file system: the EFIESP of the profile is taken,
-    // and the third part is all of it, as in the original.
+    // A backup that is no file system: the EFIESP of the profile is taken.
+    // The original writes all of it as the third part, over what follows
+    // EFIESP; here the third part ends with the space.
     let mut broken = phone.disk.clone();
     broken[SECTOR..][..split.buffer().len()].copy_from_slice(split.buffer());
     let first = efiesp.first_sector() as usize * SECTOR;
@@ -527,7 +565,14 @@ fn old_unlock_and_relock_on_a_phone_disk() {
         &mut guids,
     )
     .unwrap();
-    assert_eq!(parts[2].data, phone.profile.efiesp);
+    assert_eq!(
+        parts[2].data,
+        phone.profile.efiesp[..phone.profile.efiesp.len() / 2]
+    );
+    assert_eq!(
+        u64::from(parts[2].start_sector) + (parts[2].data.len() / SECTOR) as u64,
+        efiesp.last_sector() + 1
+    );
     println!("the old unlock and its relock work on the phone disk");
 }
 

@@ -235,6 +235,36 @@ fn loader_image() -> Vec<u8> {
     image
 }
 
+#[test]
+fn the_folder_with_a_loader_for_the_phone_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty = dir.path().join("RM-1045");
+    let other = dir.path().join("RM-820");
+    let with_loader = dir.path().join("RM-825");
+    for folder in [&empty, &other, &with_loader] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    std::fs::write(other.join("readme.txt"), b"not a loader").unwrap();
+    std::fs::write(with_loader.join("RM825_prg_v1.0.bin"), loader_image()).unwrap();
+    let folders = [empty.as_path(), other.as_path(), with_loader.as_path()];
+
+    // The root key of the loader of the tests is not one of a phone: a
+    // phone with this hash takes none.
+    assert_eq!(
+        wpi_unlock::find_loaders_folder(folders, Some(&[0x5A; 32])),
+        None
+    );
+    // A blank hash takes any loader.
+    assert_eq!(
+        wpi_unlock::find_loaders_folder(folders, Some(&[0; 32])),
+        Some(with_loader.clone())
+    );
+    assert_eq!(
+        wpi_unlock::find_loaders_folder([empty.as_path()], None),
+        None
+    );
+}
+
 fn emergency_phone(loader_hangs: bool) -> FakeLumia {
     let phone = FakeLumia::new(Settings {
         qualcomm_rkh: Some([0; 32]),
@@ -423,6 +453,49 @@ fn inspect_tells_the_generation_and_the_state() {
     let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus.clone());
     let (facts, _) = wpi_unlock::inspect(&mut hooks, &mut session, found).unwrap();
     assert_eq!(facts.generation, Generation::SpecA);
+    assert!(facts.boot_loader_unlocked);
+    assert!(!facts.already_unlocked);
+    assert!(!facts.engineering_sbl3);
+    drop(hooks);
+
+    // Unlocked by this tool before, with and without an engineering SBL3.
+    for engineering in [false, true] {
+        let mut partitions = vec![
+            ("SBL1", 0x400, 0x4FF),
+            ("HACK", 0x500, 0x500),
+            ("SBL2", 0x501, 0x5FF),
+            ("EFIESP", 0x6000, 0x6FFF),
+        ];
+        if engineering {
+            partitions.push(("IS_UNLOCKED_SBL3", 0x7000, 0x703F));
+        }
+        let phone = FakeLumia::new(Settings {
+            flash_protocol_major: 1,
+            flash_protocol_minor: 15,
+            gpt_answer: common::gpt_answer(&common::disk_start(&partitions)),
+            ..Settings::default()
+        });
+        let (bus, mut session, found) = fake_rig(&phone);
+        let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus.clone());
+        let (facts, _) = wpi_unlock::inspect(&mut hooks, &mut session, found).unwrap();
+        assert!(facts.already_unlocked);
+        assert_eq!(facts.engineering_sbl3, engineering);
+        drop(hooks);
+    }
+
+    // A locked one is not asked for its partition table.
+    let phone = FakeLumia::new(Settings {
+        flash_protocol_major: 1,
+        flash_protocol_minor: 15,
+        security: [0x03, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x01],
+        ..Settings::default()
+    });
+    let (bus, mut session, found) = fake_rig(&phone);
+    let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus.clone());
+    let (facts, _) = wpi_unlock::inspect(&mut hooks, &mut session, found).unwrap();
+    assert!(!facts.boot_loader_unlocked);
+    assert!(!facts.already_unlocked);
+    assert!(phone.sent("NOKT").is_empty(), "{:?}", phone.commands());
 }
 
 #[test]
@@ -821,6 +894,12 @@ struct SpecBRig {
 }
 
 fn spec_b_rig() -> Option<SpecBRig> {
+    spec_b_rig_with(None)
+}
+
+/// [`spec_b_rig`] with a phone that reconnects once in mass storage mode
+/// after `reconnects_after`, if given.
+fn spec_b_rig_with(reconnects_after: Option<Duration>) -> Option<SpecBRig> {
     let Some(oracle) = Oracle::from_env() else {
         eprintln!("WPI_ORACLE_DIR is not set; skipped");
         return None;
@@ -842,6 +921,7 @@ fn spec_b_rig() -> Option<SpecBRig> {
         gpt_answer: common::gpt_answer(&disk.lock().unwrap()[..0x4400]),
         boot_manager_boots_after: Some(Duration::from_secs(4)),
         mass_storage_reset_after: Some(Duration::from_secs(20)),
+        mass_storage_reconnects_after: reconnects_after,
         follows_nv: true,
         ..Settings::default()
     });
@@ -1158,6 +1238,293 @@ fn a_spec_b_phone_is_unlocked_and_relocked() {
     );
     let gpt = gpt_of(&disk);
     assert_eq!(names(&gpt), names(&original_gpt));
+}
+
+/// A Lumia 640 that waited in mass storage mode for the user to restart it
+/// dropped off the bus for a second and was back as the same disk. That is
+/// not the restart: the unlock waits on for it, and ends well.
+#[test]
+fn a_reconnect_in_mass_storage_mode_is_not_taken_for_the_restart() {
+    let Some(rig) = spec_b_rig_with(Some(Duration::from_secs(5))) else {
+        return;
+    };
+    let SpecBRig {
+        recorded,
+        phone,
+        disks,
+        bus,
+        mut session,
+        found,
+        mut store,
+        ..
+    } = rig;
+    phone.restarts(&[
+        Restart::QUICK,
+        Restart::QUICK,
+        Restart::QUICK,
+        Restart::QUICK,
+        FROM_BOOT_MANAGER,
+    ]);
+    let mut host = Recorder::default();
+    let args = UnlockUefi {
+        profile_ffu: &recorded.ffu,
+        programmer: None,
+        donor_ffu: None,
+        re_unlock: false,
+        volumes: VolumeAccess::Partitions,
+    };
+    let done = {
+        let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus.clone());
+        wpi_unlock::unlock_uefi_and_boot(&mut hooks, &mut session, found.unwrap(), &disks, &args)
+            .unwrap()
+    };
+    assert_eq!(done.message, "Bootloader unlocked successfully!");
+
+    // The user is asked a second time after the reconnect, and the log
+    // says why.
+    let asked = host
+        .statuses
+        .iter()
+        .filter(|(activity, _, _)| *activity == Activity::WaitingForManualReset)
+        .count();
+    assert_eq!(asked, 2);
+    let reconnects: Vec<&String> = host
+        .log
+        .iter()
+        .filter(|line| line.starts_with("The phone reconnected in Mass Storage Mode"))
+        .collect();
+    assert_eq!(reconnects.len(), 1, "{:?}", host.log);
+    assert!(!host.log.iter().any(|line| line.contains("wrong mode")));
+    assert_eq!(
+        host.log.last().map(String::as_str),
+        Some("Bootloader unlocked!")
+    );
+}
+
+/// The restarts of an unlock of the Spec B rig (see
+/// [`a_spec_b_phone_is_unlocked_and_relocked`]).
+const UNLOCK_RESTARTS: [Restart; 5] = [
+    Restart::QUICK,
+    Restart::QUICK,
+    Restart::QUICK,
+    Restart::QUICK,
+    FROM_BOOT_MANAGER,
+];
+
+/// Where the partitions are, without their GUIDs (new ones are random).
+fn layout(gpt: &Gpt) -> Vec<(String, u64, u64, u64)> {
+    gpt.partitions
+        .iter()
+        .map(|partition| {
+            (
+                partition.name.clone(),
+                partition.first_sector(),
+                partition.last_sector(),
+                partition.attributes,
+            )
+        })
+        .collect()
+}
+
+/// What happened to a Lumia 640: the unlock stopped after the first flash
+/// of EFIESP, because the wait for the restart out of mass storage mode
+/// ended, the user restarted the phone, and the unlock was to be run again.
+/// The original, and this port before, then take the half called EFIESP for
+/// the whole partition and write the backup over the start of MainOS. Now
+/// the second run ends exactly where an unlock that ran through ends.
+#[test]
+fn an_unlock_that_stopped_half_way_is_finished_by_a_second_run() {
+    // An unlock that runs through, to compare with.
+    let Some(rig) = spec_b_rig() else {
+        return;
+    };
+    let through = {
+        let SpecBRig {
+            recorded,
+            disk,
+            phone,
+            disks,
+            bus,
+            mut session,
+            found,
+            mut store,
+            ..
+        } = rig;
+        phone.restarts(&UNLOCK_RESTARTS);
+        let mut host = Recorder::default();
+        let args = UnlockUefi {
+            profile_ffu: &recorded.ffu,
+            programmer: None,
+            donor_ffu: None,
+            re_unlock: false,
+            volumes: VolumeAccess::Partitions,
+        };
+        let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus.clone());
+        wpi_unlock::unlock_uefi_and_boot(&mut hooks, &mut session, found.unwrap(), &disks, &args)
+            .unwrap();
+        let disk = disk.lock().unwrap();
+        disk.clone()
+    };
+
+    let Some(rig) = spec_b_rig() else {
+        return;
+    };
+    let SpecBRig {
+        recorded,
+        original_gpt,
+        disk,
+        phone,
+        disks,
+        bus,
+        mut session,
+        found,
+        mut store,
+    } = rig;
+    let original = disk.lock().unwrap().clone();
+
+    // The first run: nobody restarts the phone in mass storage mode, and
+    // the unlock ends when its time for that is over.
+    phone.reset_mass_storage_after(None);
+    phone.restarts(&UNLOCK_RESTARTS);
+    let mut host = Recorder::default();
+    let args = UnlockUefi {
+        profile_ffu: &recorded.ffu,
+        programmer: None,
+        donor_ffu: None,
+        re_unlock: false,
+        volumes: VolumeAccess::Partitions,
+    };
+    let error = {
+        let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus.clone());
+        wpi_unlock::unlock_uefi(&mut hooks, &mut session, found.unwrap(), &disks, &args)
+            .err()
+            .unwrap()
+    };
+    assert!(
+        matches!(
+            error,
+            Error::Timeout {
+                what: wpi_unlock::Wait::ManualResetLeave,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+
+    // The phone as it is left: the original EFIESP is the first half and
+    // is called BACKUP_EFIESP, the unlocked one is the second half, and the
+    // mark of a finished unlock is missing.
+    let stopped = gpt_of(&disk);
+    let before = original_gpt.partition("EFIESP").unwrap();
+    let half = before.size_in_sectors() / 2;
+    let backup = stopped.partition("BACKUP_EFIESP").unwrap();
+    let efiesp = stopped.partition("EFIESP").unwrap();
+    assert_eq!(
+        (backup.first_sector(), backup.last_sector()),
+        (before.first_sector(), before.first_sector() + half - 1)
+    );
+    assert_eq!(
+        (efiesp.first_sector(), efiesp.last_sector()),
+        (before.first_sector() + half, before.last_sector())
+    );
+    assert!(stopped.partition("IS_UNLOCKED").is_none());
+
+    // The user restarts the phone and runs the unlock again. A phone with
+    // BACKUP_EFIESP counts as unlocked before, for the original and for the
+    // screens of this program, so that is what the second run is told.
+    phone.forget_restarts();
+    let found = power_cycle(&phone, &bus, &mut session);
+    phone.reset_mass_storage_after(Some(Duration::from_secs(20)));
+    phone.restarts(&UNLOCK_RESTARTS);
+    let mut host = Recorder::default();
+    let args = UnlockUefi {
+        re_unlock: true,
+        ..args
+    };
+    let done = {
+        let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus.clone());
+        wpi_unlock::unlock_uefi_and_boot(&mut hooks, &mut session, found, &disks, &args).unwrap()
+    };
+    assert_eq!(done.message, "Bootloader unlocked successfully!");
+    assert!(
+        host.log
+            .iter()
+            .any(|line| line.starts_with("An earlier unlock of this phone stopped half way")),
+        "{:?}",
+        host.log
+    );
+
+    // The same partitions, and the same bytes on the whole disk behind the
+    // partition table, as after the unlock that ran through.
+    let finished = disk.lock().unwrap().clone();
+    assert_eq!(
+        layout(&gpt_of(&disk)),
+        layout(&Gpt::parse(through[..0x4400].to_vec()).unwrap())
+    );
+    let differing = finished[0x4400..]
+        .chunks(0x200)
+        .zip(through[0x4400..].chunks(0x200))
+        .enumerate()
+        .filter(|(_, (ours, theirs))| ours != theirs)
+        .map(|(index, _)| index as u64 + 0x22)
+        .collect::<Vec<_>>();
+    assert!(
+        differing.is_empty(),
+        "{} sectors differ, from 0x{:X} to 0x{:X}",
+        differing.len(),
+        differing[0],
+        differing[differing.len() - 1]
+    );
+    assert_eq!(finished.len(), through.len());
+    // And it is not the disk of the start.
+    assert_ne!(finished[0x4400..], original[0x4400..]);
+}
+
+/// A Lumia 640 that started Windows after its unlock was on the bus a moment
+/// before Windows had loaded its drivers, and could not be opened. The
+/// unlock was done by then: it ends well and says that the phone could not
+/// be watched, instead of "Failed to unlock the bootloader".
+#[test]
+fn a_phone_that_cannot_be_opened_in_windows_does_not_fail_a_finished_unlock() {
+    let Some(rig) = spec_b_rig() else {
+        return;
+    };
+    let SpecBRig {
+        recorded,
+        disk,
+        phone,
+        disks,
+        bus,
+        mut session,
+        found,
+        mut store,
+        ..
+    } = rig;
+    phone.restarts(&UNLOCK_RESTARTS);
+    bus.refuse_to_open_in_windows(Some("the driver is not loaded yet"));
+    let mut host = Recorder::default();
+    let args = UnlockUefi {
+        profile_ffu: &recorded.ffu,
+        programmer: None,
+        donor_ffu: None,
+        re_unlock: false,
+        volumes: VolumeAccess::Partitions,
+    };
+    let done = {
+        let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus.clone());
+        wpi_unlock::unlock_uefi_and_boot(&mut hooks, &mut session, found.unwrap(), &disks, &args)
+            .unwrap()
+    };
+    assert_eq!(done.message, "Bootloader unlocked successfully!");
+    assert_eq!(done.detail, Some(wpi_unlock::NOT_WATCHED));
+    assert!(
+        host.log.iter().any(|line| line
+            .starts_with("The work on the phone is done, but the phone could not be followed")
+            && line.contains("the driver is not loaded yet")),
+        "{:?}",
+        host.log
+    );
+    assert!(gpt_of(&disk).partition("IS_UNLOCKED").is_some());
 }
 
 #[test]

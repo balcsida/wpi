@@ -512,10 +512,80 @@ fn flash_to_mass_storage_on_an_engineering_phone() {
         rig.switch(Mode::MassStorage, &mut options).unwrap(),
         Mode::MassStorage
     );
-    assert_eq!(rig.sent(), ["F:NOKV", "F:NOKM"]);
+    // The partition table tells whether the phone has mass storage mode.
+    assert_eq!(rig.sent(), ["F:NOKV", "F:NOKT", "F:NOKM"]);
     assert_eq!(*said.borrow(), ["Rebooting phone to Mass Storage mode..."]);
     assert_eq!(details.borrow()[0].1, WARNING_OLD);
     assert_eq!(rig.took(), secs(8.0));
+}
+
+fn asks_for_mass_storage(sent: &[String]) -> bool {
+    sent.iter()
+        .any(|command| command == "F:NOKM" || command.contains("UBF=M"))
+}
+
+#[test]
+fn an_older_phone_unlocked_without_an_engineering_sbl3_is_not_sent_to_mass_storage() {
+    // The Lumia 820 of 2026-12-15: unlocked with its own SBL3. Asked for
+    // mass storage mode it fell to emergency download mode. Whatever its
+    // flash application says about its security, it is not asked.
+    for secure in [false, true] {
+        let profile = LumiaProfile {
+            secure_boot_loader: secure,
+            unlocked_spec_a: true,
+            ..LumiaProfile::legacy()
+        };
+        let mut rig = Rig::new(profile, Mode::Flash);
+        let error = rig.switch(Mode::MassStorage, &mut SwitchOptions::default());
+        assert!(matches!(error, Err(Error::NoMassStorageMode)), "{error:?}");
+        let sent = rig.sent();
+        assert!(!asks_for_mass_storage(&sent), "{sent:?}");
+        // A secure one gives its partition table in the boot manager only.
+        let table = if secure { "BM:NOKT" } else { "F:NOKT" };
+        assert!(sent.iter().any(|command| command == table), "{sent:?}");
+    }
+
+    // From the boot manager the same.
+    let profile = LumiaProfile {
+        unlocked_spec_a: true,
+        ..LumiaProfile::legacy()
+    };
+    let mut rig = Rig::new(profile, Mode::BootManager);
+    let error = rig.switch(Mode::MassStorage, &mut SwitchOptions::default());
+    assert!(matches!(error, Err(Error::NoMassStorageMode)), "{error:?}");
+    assert!(!asks_for_mass_storage(&rig.sent()), "{:?}", rig.sent());
+}
+
+#[test]
+fn an_older_phone_unlocked_with_an_engineering_sbl3_goes_to_mass_storage() {
+    for secure in [false, true] {
+        let profile = LumiaProfile {
+            secure_boot_loader: secure,
+            unlocked_spec_a: true,
+            engineering_sbl3: true,
+            ..LumiaProfile::legacy()
+        };
+        let mut rig = Rig::new(profile, Mode::Flash);
+        assert_eq!(
+            rig.switch(Mode::MassStorage, &mut SwitchOptions::default())
+                .unwrap(),
+            Mode::MassStorage
+        );
+        let sent = rig.sent();
+        assert_eq!(sent.last().map(String::as_str), Some("F:NOKM"), "{sent:?}");
+    }
+}
+
+#[test]
+fn a_locked_older_phone_is_not_sent_to_mass_storage() {
+    let profile = LumiaProfile {
+        secure_boot_loader: true,
+        ..LumiaProfile::legacy()
+    };
+    let mut rig = Rig::new(profile, Mode::Flash);
+    let error = rig.switch(Mode::MassStorage, &mut SwitchOptions::default());
+    assert!(matches!(error, Err(Error::NotUnlocked)), "{error:?}");
+    assert!(!asks_for_mass_storage(&rig.sent()), "{:?}", rig.sent());
 }
 
 #[test]
@@ -530,7 +600,10 @@ fn flash_to_mass_storage_with_the_boot_parameter_when_the_command_is_unknown() {
             .unwrap(),
         Mode::MassStorage
     );
-    assert_eq!(rig.sent(), ["F:NOKV", "F:NOKM", "F:NOKXFW UBF=M", "F:NOKR"]);
+    assert_eq!(
+        rig.sent(),
+        ["F:NOKV", "F:NOKT", "F:NOKM", "F:NOKXFW UBF=M", "F:NOKR"]
+    );
     assert_eq!(rig.took(), secs(8.0));
 }
 
@@ -912,6 +985,7 @@ fn boot_manager_to_mass_storage() {
         rig.sent(),
         [
             "BM:NOKV",
+            "BM:NOKT",
             "BM:NOKV",
             "BM:NOKXCBF",
             "F:NOKV",

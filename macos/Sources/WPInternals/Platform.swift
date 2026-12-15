@@ -1,7 +1,12 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import UserNotifications
 import WPICore
+
+/// The name of the one notification of the app: a new request takes the
+/// place of the one before.
+private let attentionNotification = "restart-the-phone"
 
 /// What the app asks of macOS: links, the clipboard, file panels, alerts and
 /// the About panel.
@@ -13,6 +18,58 @@ enum Platform {
             return
         }
         NSWorkspace.shared.open(url)
+    }
+
+    /// The request for attention in the Dock that runs, if any.
+    private static var attentionRequest: Int?
+
+    /// Tells the user outside the window what the app waits for: to restart
+    /// the phone by hand. The icon in the Dock jumps until the app comes to
+    /// the front, and a notification is shown if the user lets the app show
+    /// them. macOS shows it only while the app is not in front, where the
+    /// page says the same.
+    static func askForAttention(title: String, text: String) {
+        if let running = attentionRequest {
+            NSApp.cancelUserAttentionRequest(running)
+        }
+        attentionRequest = NSApp.requestUserAttention(.criticalRequest)
+        // Notifications belong to an app bundle: a bare program has none.
+        guard Bundle.main.bundleIdentifier != nil else {
+            return
+        }
+        Task {
+            await notify(title: title, text: text)
+        }
+    }
+
+    /// Takes back what `askForAttention` did.
+    static func endAttention() {
+        if let running = attentionRequest {
+            NSApp.cancelUserAttentionRequest(running)
+            attentionRequest = nil
+        }
+        guard Bundle.main.bundleIdentifier != nil else {
+            return
+        }
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [attentionNotification])
+        center.removeDeliveredNotifications(withIdentifiers: [attentionNotification])
+    }
+
+    /// Shows the notification. The first time, macOS asks the user whether
+    /// the app may show notifications; without that nothing is shown.
+    nonisolated private static func notify(title: String, text: String) async {
+        let center = UNUserNotificationCenter.current()
+        guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else {
+            return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = text
+        content.sound = .default
+        let request = UNNotificationRequest(
+            identifier: attentionNotification, content: content, trigger: nil)
+        try? await center.add(request)
     }
 
     /// Puts a text on the clipboard.

@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use wpi_core::switch::{ENGINEERING_SBL3_PARTITION, SPEC_A_HACK_PARTITION};
 use wpi_core::{Bus, Mode, Phone, Session};
 use wpi_ffu::{Ffu, FileSource};
 use wpi_gpt::Gpt;
@@ -45,8 +46,16 @@ pub struct PhoneFacts {
     /// secure FFU images is not blown.
     pub boot_loader_unlocked: bool,
     /// Spec B: the partition table has `IS_UNLOCKED` or `BACKUP_EFIESP`, so
-    /// the unlock runs as a re-unlock (`ReUnlockDevice`).
+    /// the unlock runs as a re-unlock (`ReUnlockDevice`). Spec A: the
+    /// partition table has `HACK`, which every unlock by this tool adds.
     pub already_unlocked: bool,
+    /// Spec A: the partition table has `IS_UNLOCKED_SBL3`: the unlock put an
+    /// engineering SBL3 in place, the only one with mass storage mode.
+    pub engineering_sbl3: bool,
+    /// Spec B: the partition table has `BACKUP_EFIESP`, which only an unlock
+    /// that stopped between its two flashes of EFIESP leaves behind. The
+    /// next unlock finishes that one, whatever `already_unlocked` says.
+    pub unlock_stopped: bool,
 }
 
 /// Looks at a phone in flash mode or emergency mode the way the view model
@@ -91,11 +100,35 @@ pub fn inspect<B: Bus>(
                 Generation::SpecB
             };
             let platform_id = info.platform_id.clone();
-            let already_unlocked = if generation == Generation::SpecB {
-                let gpt: Gpt = run.flasher(false, |flasher, t| flasher.read_gpt(t))?;
-                gpt.partition("IS_UNLOCKED").is_some() || gpt.partition("BACKUP_EFIESP").is_some()
-            } else {
-                false
+            let (already_unlocked, unlock_stopped, engineering_sbl3) = match generation {
+                Generation::SpecB => {
+                    let gpt: Gpt = run.flasher(false, |flasher, t| flasher.read_gpt(t))?;
+                    let stopped = gpt.partition("BACKUP_EFIESP").is_some();
+                    (
+                        gpt.partition("IS_UNLOCKED").is_some() || stopped,
+                        stopped,
+                        false,
+                    )
+                }
+                // The original does not look, and offers the unlock again.
+                // The partition table is read only when the boot loader
+                // takes unsigned data: the flash application gives it then,
+                // without a restart in the boot manager. A locked phone was
+                // not unlocked before.
+                Generation::SpecA if unlocked => {
+                    match run.flasher(false, |flasher, t| flasher.read_gpt(t)) {
+                        Ok(gpt) => (
+                            gpt.partition(SPEC_A_HACK_PARTITION).is_some(),
+                            false,
+                            gpt.partition(ENGINEERING_SBL3_PARTITION).is_some(),
+                        ),
+                        Err(error) => {
+                            run.log(&format!("The partition table could not be read: {error}"));
+                            (false, false, false)
+                        }
+                    }
+                }
+                Generation::SpecA => (false, false, false),
             };
             PhoneFacts {
                 mode: Mode::Flash,
@@ -104,6 +137,8 @@ pub fn inspect<B: Bus>(
                 root_key_hash,
                 boot_loader_unlocked: unlocked,
                 already_unlocked,
+                unlock_stopped,
+                engineering_sbl3,
             }
         }
         Some(mode @ (Mode::QualcommDownload | Mode::QualcommFlash)) => {
@@ -121,6 +156,8 @@ pub fn inspect<B: Bus>(
                 root_key_hash,
                 boot_loader_unlocked: false,
                 already_unlocked: false,
+                unlock_stopped: false,
+                engineering_sbl3: false,
             }
         }
         found => {
@@ -184,6 +221,26 @@ pub fn find_donor_ffu(store: &mut dyn ProfileStore, spec_b: bool) -> Result<Path
             Some("No donor-FFU has been found in the repository with a supported OS version. You can add a donor-FFU within the download section of the tool or by using the command line. A donor-FFU can be for a different device and a different CPU than your device. It is only used to gather Operating System specific binaries to be patched and used as part of the unlock process."),
         )
     })
+}
+
+/// The first of `folders` that holds a loader for the hash of the root key
+/// of a phone with Bootloader Spec A, as [`unlock_firmware_v1`] takes them
+/// from the folder of the loaders. The firmware download of LumiaDB puts
+/// these loaders (a `.hex` file with an `.mbn` image) next to the FFU image
+/// of the product type. The original only takes a folder that the user
+/// chooses.
+///
+/// [`unlock_firmware_v1`]: super::unlock_firmware_v1
+pub fn find_loaders_folder<'a>(
+    folders: impl IntoIterator<Item = &'a Path>,
+    root_key_hash: Option<&[u8]>,
+) -> Option<PathBuf> {
+    folders
+        .into_iter()
+        .find(|folder| {
+            !wpi_qcom_image::possible_loaders_for_root_key_hash(folder, root_key_hash).is_empty()
+        })
+        .map(Path::to_path_buf)
 }
 
 /// The emergency programmer of the repository for the hash of the root key

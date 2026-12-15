@@ -12,15 +12,16 @@ The tool writes to the bootloader and to the partitions of a phone, so a bug can
 
 What I know is missing or untested:
 
-- No test on real hardware, apart from reading the info of a Lumia 640 in normal mode on macOS. That works since 0.1.0-alpha.2.
-- On Linux and macOS the tests pass, but they don't use USB. Real USB access was only tried on macOS so far, and not at all on Linux and Windows.
-- Unlock and relock of the older phones (Bootloader Spec A) never ran from start to end, I had no firmware image for them.
+- On real hardware, the Win32 interface unlocked a Lumia 640 (Bootloader Spec B) and a Lumia 820 (Bootloader Spec A) on Windows. On macOS only reading the info of a Lumia 640 in normal mode was tried. Nothing was tried on Linux.
+- The tests don't use USB.
+- Relock of the older phones (Bootloader Spec A) never ran on a real phone.
+- Root access needs mass storage mode. An older phone (Bootloader Spec A) only has it when it was unlocked with an engineering SBL3. The original asks such a phone for mass storage mode anyway, and a Lumia 820 unlocked without one fell to emergency download mode from that. This tool stops before it asks.
 - The unlock, relock, root access and mode switching flows are ported from the source and tested on simulated phones. Only the parts under them (payloads, image patching, flashing, backup) were compared with what the original program produces.
 - The firmware download from LumiaDB is new and was only tested against a local test server, not against the real one.
 - In a virtual machine a phone that runs Windows may not answer. See "When it can't read your phone".
 - On macOS the unlock needs the disk of the phone in mass storage mode. That part never ran on a Mac. The tool checks that it can open raw disks before it writes anything, so run it with `sudo` there.
 - Flashing MMOS is not ported. The Patcher is not ported either.
-- Sharing flashing profiles is not wired up.
+- Sharing flashing profiles is off until you tick it on the Download page. Looking a profile up was tried against the real service, sending a report was not. The command line does not share or look up anything.
 - A backup archive can't be flashed back as a custom ROM. The original has the same problem.
 
 ## What is in it
@@ -120,7 +121,7 @@ Windows app: `wpi-win32` is the same interface made of the controls of Windows (
 cargo run -p wpi-win32 -- --demo
 ```
 
-Without `--demo` it talks to the phone that is plugged in. Some tasks open the phone as a disk, which Windows allows only to an administrator: "Restart as administrator" at the bottom of the list of pages starts the program again with those rights, with the same arguments, while no operation runs. On Linux and macOS `wpi-win32` builds as a stub that says it is for Windows.
+Without `--demo` it talks to the phone that is plugged in. Some tasks open the phone as a disk, which Windows allows only to an administrator: "Restart as administrator" at the bottom of the list of pages starts the program again with those rights, with the same arguments, while no operation runs. The new window opens on the page you were on. On Linux and macOS `wpi-win32` builds as a stub that says it is for Windows.
 
 macOS app: `macos/` has an interface built with SwiftUI, for macOS 14 or newer. It was written without a Mac. It builds in CI and was tried on a Mac in demo mode. With a real phone only its first pages were seen so far, and no unlock was done with it. It doesn't talk to the phone itself, it starts `wpi-backend` for that, which it looks for where `WPI_BACKEND` points, next to itself, or in `Contents/Helpers` of the app. The library under it builds on Linux too, and its tests run there. You need Swift 6:
 

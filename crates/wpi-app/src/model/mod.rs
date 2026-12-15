@@ -35,6 +35,7 @@ pub mod operation;
 pub mod phones;
 pub mod platform;
 pub mod prefs;
+pub mod sharing;
 pub mod state;
 pub mod unlock;
 pub mod worker;

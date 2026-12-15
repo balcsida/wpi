@@ -37,6 +37,7 @@ use wpi_lumiadb::search::{self, FoundFile, FoundKind, Search};
 use wpi_lumiadb::{Error, donor, partial, store};
 use wpi_repo::emergency::EmergencyImport;
 use wpi_repo::settings::{FileSettings, MemorySettings, SettingsStore};
+use wpi_repo::shared::HttpExchange;
 
 use super::env::Environment;
 use super::event::{Event, Severity};
@@ -241,6 +242,10 @@ pub struct LumiadbForm {
     pub partial: bool,
     /// The download folder, once the downloads told it.
     pub folder: Option<PathBuf>,
+    /// Whether the user agreed to share how custom flashes go, and to use
+    /// the flashing profiles others shared. `None`: not answered yet,
+    /// which counts as no.
+    pub share: Option<bool>,
     /// Whether a search runs.
     pub searching: bool,
     /// What the last search said, if anything.
@@ -270,6 +275,7 @@ impl Default for LumiadbForm {
             product_code: String::new(),
             partial: true,
             folder: None,
+            share: None,
             searching: false,
             status: None,
             found: Vec::new(),
@@ -359,6 +365,7 @@ impl LumiadbForm {
     pub(crate) fn apply(&mut self, event: LumiadbEvent) {
         match event {
             LumiadbEvent::Folder(folder) => self.folder = Some(folder),
+            LumiadbEvent::Share(share) => self.share = share,
             LumiadbEvent::Donor(search) => self.donor = search,
             LumiadbEvent::Found {
                 serial,
@@ -469,6 +476,9 @@ pub enum LumiadbCommand {
     DownloadAll,
     /// Another download folder was chosen.
     ChooseFolder(PathBuf),
+    /// Whether how custom flashes go is shared with other users, and the
+    /// flashing profiles they shared are used.
+    SetShare(bool),
     /// Stop a download.
     Stop(u64),
     /// Start a download that failed or was stopped again.
@@ -524,6 +534,8 @@ pub enum LumiadbRequest {
     Forget(Vec<u64>),
     /// Use another download folder from now on.
     SetFolder(PathBuf),
+    /// Store whether flashing results are shared.
+    SetShare(bool),
     /// Find a donor FFU and add it to the repository.
     Donor {
         /// Whether the phone has Bootloader Spec B, which decides the OS
@@ -537,6 +549,9 @@ pub enum LumiadbRequest {
 pub enum LumiadbEvent {
     /// The download folder: at the start, and when it was changed.
     Folder(PathBuf),
+    /// Whether the user agreed to share flashing results, as it is stored:
+    /// at the start, and when it was changed.
+    Share(Option<bool>),
     /// A search ended.
     Found {
         /// The serial of the request.
@@ -680,6 +695,11 @@ impl AppState {
                 }
             }
             LumiadbCommand::ChooseFolder(folder) => LumiadbRequest::SetFolder(folder),
+            LumiadbCommand::SetShare(share) => {
+                // Shown at once; the stored answer follows.
+                form.share = Some(share);
+                LumiadbRequest::SetShare(share)
+            }
             LumiadbCommand::FindDonor(spec_b) => {
                 if form.donor.is_active() {
                     return None;
@@ -743,6 +763,15 @@ impl RealClient {
     }
 }
 
+impl HttpExchange for RealClient {
+    fn exchange(
+        &self,
+        request: &wpi_repo::shared::HttpRequest,
+    ) -> Result<wpi_repo::shared::HttpResponse, String> {
+        self.client().exchange(request)
+    }
+}
+
 impl HttpClient for RealClient {
     fn head(&self, url: &str, limits: Limits) -> wpi_lumiadb::Result<Head> {
         self.client().head(url, limits)
@@ -802,6 +831,10 @@ pub struct Downloads {
     hosts: Hosts,
     catalog: Arc<CatalogCache>,
     folders: Arc<Folders>,
+    /// How the shared profile service is reached. `None`: it is never
+    /// asked and nothing is sent to it, whatever the user chose (the demo
+    /// and the tests).
+    service: Option<Arc<dyn HttpExchange + Send + Sync>>,
 }
 
 impl Downloads {
@@ -822,14 +855,18 @@ impl Downloads {
                     std::env::temp_dir().join("WPinternals").join("Repository"),
                 ),
             };
+        // One client for LumiaDB and for the shared profiles. It is made at
+        // the first request to either.
+        let client = Arc::new(RealClient::default());
         Downloads {
-            client: Arc::new(RealClient::default()),
+            client: client.clone(),
             hosts: Hosts::default(),
             catalog: Arc::default(),
             folders: Arc::new(Folders {
                 store: Mutex::new(store),
                 default,
             }),
+            service: Some(client),
         }
     }
 
@@ -845,7 +882,33 @@ impl Downloads {
                 store: Mutex::new(Box::new(MemorySettings::default())),
                 default: folder.into(),
             }),
+            service: None,
         }
+    }
+
+    /// The same downloads, with a way to the shared profile service: for a
+    /// test that plays the service.
+    pub fn with_service(mut self, service: Arc<dyn HttpExchange + Send + Sync>) -> Self {
+        self.service = Some(service);
+        self
+    }
+
+    /// How the shared profile service is reached, if it is.
+    pub(crate) fn service(&self) -> Option<Arc<dyn HttpExchange + Send + Sync>> {
+        self.service.clone()
+    }
+
+    /// Whether the user agreed to share how custom flashes go. `None`: not
+    /// answered yet, or the settings cannot be read; both count as no.
+    pub fn share_flash_results(&self) -> Option<bool> {
+        self.store().share_flash_results().ok().flatten()
+    }
+
+    /// Stores whether the user agrees to share how custom flashes go.
+    pub fn set_share_flash_results(&self, share: bool) -> Result<(), String> {
+        self.store()
+            .set_share_flash_results(Some(share))
+            .map_err(|error| error.to_string())
     }
 
     /// No network at all: every search and download ends with the error of
@@ -867,7 +930,7 @@ impl Downloads {
         &self.hosts
     }
 
-    fn store(&self) -> MutexGuard<'_, Box<dyn SettingsStore + Send>> {
+    pub(crate) fn store(&self) -> MutexGuard<'_, Box<dyn SettingsStore + Send>> {
         // A panic while the lock was held left the choice as it was.
         self.folders
             .store
@@ -981,6 +1044,9 @@ impl Downloader {
             latest_search: AtomicU64::new(0),
         });
         shared.emit(LumiadbEvent::Folder(shared.environment.downloads.folder()));
+        shared.emit(LumiadbEvent::Share(
+            shared.environment.downloads.share_flash_results(),
+        ));
 
         let (queue, waiting) = mpsc::channel::<u64>();
         let on_thread = Arc::clone(&shared);
@@ -1043,6 +1109,7 @@ impl Downloader {
                 .list
                 .retain(|(job, stage)| !(*stage == Stage::Idle && ids.contains(&job.id))),
             LumiadbRequest::SetFolder(folder) => self.shared.set_folder(&folder),
+            LumiadbRequest::SetShare(share) => self.shared.set_share(share),
             LumiadbRequest::Donor { spec_b } => {
                 let shared = Arc::clone(&self.shared);
                 let spawned = thread::Builder::new()
@@ -1370,6 +1437,26 @@ impl Shared {
                 state: DownloadState::Stopped,
             });
         }
+    }
+
+    fn set_share(&self, share: bool) {
+        let downloads = &self.environment.downloads;
+        match downloads.set_share_flash_results(share) {
+            Ok(()) => self.log(
+                Severity::Info,
+                if share {
+                    "Flashing results are shared from now on, and shared flashing profiles are used."
+                } else {
+                    "Flashing results are not shared, and shared flashing profiles are not asked for."
+                },
+            ),
+            Err(error) => self.log(
+                Severity::Error,
+                format!("The choice about sharing flashing results could not be saved: {error}"),
+            ),
+        }
+        // What is stored is what counts.
+        self.emit(LumiadbEvent::Share(downloads.share_flash_results()));
     }
 
     fn set_folder(&self, folder: &Path) {

@@ -75,6 +75,10 @@ mod tests {
                 closing_waits_for_the_operation,
             ),
             ("a_panic_is_contained", a_panic_is_contained),
+            (
+                "windows_takes_the_notification",
+                windows_takes_the_notification,
+            ),
         ];
         sys::use_96_dpi_on_this_thread();
         sys::init();
@@ -515,6 +519,36 @@ mod tests {
         );
     }
 
+    /// The notification that asks the user to restart the phone, shown for
+    /// real: Windows has to take it, and take it away again. It appears on
+    /// the screen of whoever runs the tests, with its sound, so it runs only
+    /// with `WPI_TEST_NOTIFICATION=1`. The app itself never notifies from a
+    /// window of the tests.
+    fn windows_takes_the_notification() {
+        if std::env::var_os("WPI_TEST_NOTIFICATION").is_none_or(|value| value != "1") {
+            println!("    (skipped: set WPI_TEST_NOTIFICATION=1 to see the notification)");
+            return;
+        }
+        let (name, frame) = fixtures()
+            .into_iter()
+            .find(|(name, _)| name == "operation-restart")
+            .expect("the fixture that asks for a restart");
+        assert!(frame.attention.is_some(), "{name}");
+        let (app, _host) = still(frame, 900, 640, Appearance::Light);
+        assert!(
+            sys::tell_user(
+                app.window(),
+                "Test of the wpi notification",
+                "Nothing to do. This is how wpi asks you to restart the phone.",
+            ),
+            "Windows did not take the notification"
+        );
+        app.pump(Duration::from_secs(8));
+        sys::tell_user_end(app.window());
+        app.pump(Duration::from_millis(100));
+        app.end();
+    }
+
     fn the_fixtures_are_drawn() {
         draw_all(
             fixtures()
@@ -882,6 +916,21 @@ mod tests {
         app.pump(Duration::from_millis(20));
         assert!(app.find("admin/button").is_none());
         assert!(sys::text(app.window()).ends_with("(Administrator)"));
+        app.end();
+
+        // The new copy opens on the page the user was on.
+        let host = TestHost::default();
+        let app = demo(host.clone());
+        go_to(&app, "download");
+        app.click("admin/button");
+        app.pump(Duration::from_millis(30));
+        let restarted = host.notes.borrow().restarted.clone();
+        assert_eq!(restarted.len(), 1);
+        assert!(
+            restarted[0].1.ends_with("--screen download"),
+            "{:?}",
+            restarted[0].1
+        );
         app.end();
     }
 

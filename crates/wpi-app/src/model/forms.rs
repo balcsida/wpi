@@ -403,6 +403,17 @@ impl AppState {
         })
     }
 
+    /// Spec A: the folder with the emergency flash loaders: the one the
+    /// user chose, else the one the firmware download filled.
+    pub fn loaders(&self) -> Option<&PathBuf> {
+        self.unlock.loaders.as_ref().or_else(|| {
+            self.unlock
+                .facts
+                .as_ref()
+                .and_then(|facts| facts.loaders.as_ref())
+        })
+    }
+
     /// Whether the unlock supports the OS of the profile FFU: `None` while
     /// that is not known.
     pub fn profile_supported(&self) -> Option<bool> {
@@ -494,7 +505,7 @@ impl AppState {
                         .to_owned(),
                 );
             }
-        } else if self.unlock.loaders.is_none() && !facts.boot_loader_unlocked {
+        } else if self.loaders().is_none() && !facts.boot_loader_unlocked {
             readiness
                 .blockers
                 .push("Select the folder with Lumia Emergency Flash Loaders.".to_owned());
@@ -842,7 +853,12 @@ impl AppState {
             lines
                 .push("MainOS is patched in Mass Storage mode (SecureBootHack-MainOS).".to_owned());
             lines.push("The partition table gets IS_UNLOCKED.".to_owned());
-            if facts.already_unlocked {
+            if facts.unlock_stopped {
+                lines.push(
+                    "An earlier unlock of this phone stopped half way: this run finishes it."
+                        .to_owned(),
+                );
+            } else if facts.already_unlocked {
                 lines.push("The phone was unlocked before: the unlock is done again.".to_owned());
             }
             lines.push("You may be asked to restart the phone by hand.".to_owned());
@@ -861,6 +877,9 @@ impl AppState {
                 "EFIESP is unlocked, from the one of {}.",
                 shown(source)
             ));
+            if facts.already_unlocked {
+                lines.push("The phone was unlocked before: the unlock is done again.".to_owned());
+            }
         }
         lines.push(volumes_line(&self.unlock.mounted, self.can_elevate));
         lines.push(
@@ -872,14 +891,18 @@ impl AppState {
             && !chosen_complete(&self.unlock.profile_check)
             && !chosen_complete(&self.unlock.donor_check)
         {
-            lines.push(format!("Warning: {}", wpi_unlock::recovery_warning()));
+            lines.push(format!(
+                "Warning: {} {}",
+                wpi_unlock::recovery_warning().problem,
+                crate::content::RECOVERY_FFU_REMEDY
+            ));
         }
         let plan = UnlockPlan {
             spec_b: facts.spec_b,
             profile_ffu: profile,
             donor_ffu: donor,
             programmer: self.programmer().cloned(),
-            loaders: self.unlock.loaders.clone(),
+            loaders: self.loaders().cloned(),
             sbl3: self.unlock.sbl3.clone(),
             re_unlock: facts.already_unlocked,
             mounted: self.unlock.mounted.clone(),
@@ -925,7 +948,7 @@ impl AppState {
         let plan = RelockPlan {
             spec_b: facts.spec_b,
             profile_ffu: profile,
-            loaders: self.unlock.loaders.clone(),
+            loaders: self.loaders().cloned(),
             mounted: self.unlock.mounted.clone(),
         };
         Some(Confirmation {

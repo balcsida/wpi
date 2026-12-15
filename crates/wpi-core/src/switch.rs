@@ -59,6 +59,15 @@ const SBMSM: &[u8] = include_bytes!("switch/sbmsm.bin");
 /// The partition that the image from [`mass_storage_nv_image`] goes to.
 pub const MASS_STORAGE_NV_PARTITION: &str = "UEFI_BS_NV";
 
+/// The partition that the unlock of an older phone (Bootloader Spec A) adds
+/// when it puts an engineering SBL3 on the phone. Only that SBL3 has mass
+/// storage mode.
+pub const ENGINEERING_SBL3_PARTITION: &str = "IS_UNLOCKED_SBL3";
+
+/// The partition that every unlock of an older phone (Bootloader Spec A) by
+/// this tool adds: the last sector of SBL1, loaded in place of SBL2.
+pub const SPEC_A_HACK_PARTITION: &str = "HACK";
+
 /// The partitions that only a boot loader unlocked by this tool (the newer
 /// generation) has. One of them is enough.
 const UNLOCKED_NEW_PARTITIONS: [&str; 3] = ["IS_UNLOCKED", "BACKUP_EFIESP", "BACKUP_BS_NV"];
@@ -921,13 +930,11 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
     ) -> Result<Phone<B::Link>, Error> {
         let modern = app.read_phone_info(false)?.flash_app_protocol_version_major >= 2;
         let warning = self.mass_storage_warning(modern);
-        let mut gpt = None;
-        if modern {
-            let (table, back) = self.read_gpt_from_flash(app)?;
-            gpt = Some(table);
-            app = back;
-        }
-        self.mass_storage_from_flash(app, modern, gpt, continuation, &warning)
+        // The original reads it only on the newer phones; on the older ones
+        // it tells whether the phone has mass storage mode at all.
+        let (gpt, back) = self.read_gpt_from_flash(app)?;
+        app = back;
+        self.mass_storage_from_flash(app, modern, Some(gpt), continuation, &warning)
     }
 
     /// `SwitchFromBootloaderToMassStorageMode`.
@@ -941,11 +948,7 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
             .boot_manager_protocol_version_major
             >= 2;
         let warning = self.mass_storage_warning(modern);
-        let gpt = if modern {
-            Some(manager.read_gpt()?)
-        } else {
-            None
-        };
+        let gpt = Some(manager.read_gpt()?);
         let change = manager.switch_to_flash_app()?;
         let app = match self.next(manager.into_inner(), change, Mode::Flash)? {
             Phone::Flash(app) => app,
@@ -994,6 +997,22 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
             "Rebooting phone to Mass Storage mode..."
         };
         let info = app.read_phone_info(false)?;
+        // An older phone has mass storage mode only with an engineering
+        // boot loader: one from the factory, or an engineering SBL3 that its
+        // unlock put in place. Asked for mass storage mode without one, the
+        // phone stops answering (a Lumia 820 fell to emergency download
+        // mode), so it is not asked. The original asks anyway and warns.
+        // What the flash application says about its security does not tell
+        // this: after an unlock by this tool it may say that it is off.
+        if !modern && let Some(gpt) = &gpt {
+            let unlocked_here = gpt.partition(SPEC_A_HACK_PARTITION).is_some();
+            if unlocked_here && gpt.partition(ENGINEERING_SBL3_PARTITION).is_none() {
+                return Err(Error::NoMassStorageMode);
+            }
+            if !unlocked_here && info.is_bootloader_secure {
+                return Err(Error::NotUnlocked);
+            }
+        }
         let unlocked_new = gpt.as_ref().is_some_and(|gpt| {
             UNLOCKED_NEW_PARTITIONS
                 .iter()

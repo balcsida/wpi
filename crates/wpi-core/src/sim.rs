@@ -121,6 +121,7 @@ struct Inner {
     slots: Vec<Slot>,
     endless_wait: EndlessWait,
     opened: usize,
+    windows_refused: Option<String>,
 }
 
 impl Inner {
@@ -154,6 +155,7 @@ impl SimBus {
                 slots: Vec::new(),
                 endless_wait: EndlessWait::Panic,
                 opened: 0,
+                windows_refused: None,
             })),
         }
     }
@@ -191,6 +193,13 @@ impl SimBus {
     /// silent. The default is [`EndlessWait::Panic`].
     pub fn on_endless_wait(&self, behaviour: EndlessWait) {
         self.lock().endless_wait = behaviour;
+    }
+
+    /// From now on a phone that runs Windows cannot be opened: the opening
+    /// ends with these words, as it does on a system that has not loaded
+    /// the drivers of the phone in that mode. `None` opens it again.
+    pub fn refuse_to_open_in_windows(&self, why: Option<&str>) {
+        self.lock().windows_refused = why.map(str::to_owned);
     }
 
     /// The time on the clock of the bus.
@@ -252,6 +261,11 @@ impl Bus for SimBus {
             return Err(BusError::Gone(device.describe()));
         }
         let generation = slot.generation;
+        if let Some(why) = &inner.windows_refused
+            && device.mode == wpi_usb::PhoneMode::Normal
+        {
+            return Err(BusError::Other(why.clone()));
+        }
         inner.opened += 1;
         Ok(SimLink {
             inner: Arc::clone(&self.inner),

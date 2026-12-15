@@ -273,7 +273,9 @@ impl AppState {
     /// What the boot loader of the connected phone is, as far as is known.
     pub fn boot_loader_line(&self) -> String {
         if let Some(facts) = &self.unlock.facts {
-            return if facts.already_unlocked || facts.boot_loader_unlocked {
+            return if facts.unlock_stopped && !facts.boot_loader_unlocked {
+                "An unlock of the boot loader stopped half way.".to_owned()
+            } else if facts.already_unlocked || facts.boot_loader_unlocked {
                 "The boot loader is unlocked.".to_owned()
             } else {
                 "The boot loader is locked.".to_owned()
@@ -397,6 +399,9 @@ impl AppState {
         let (mut status, ready) = self.task_status(true);
         if ready {
             status = match &self.unlock.facts {
+                Some(facts) if facts.unlock_stopped => {
+                    "An earlier unlock stopped half way. Run it again to finish it.".to_owned()
+                }
                 Some(facts) if facts.already_unlocked => {
                     "The boot loader is unlocked already. It can be unlocked again.".to_owned()
                 }

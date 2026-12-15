@@ -70,6 +70,28 @@ pub enum Error {
     #[error("the partition table has no partition {0}")]
     PartitionNotFound(&'static str),
 
+    /// `BACKUP_EFIESP` and `EFIESP` are not the two halves of the space of
+    /// EFIESP, as an unlock of the older way leaves them between its two
+    /// flashes. The text has the sectors of both.
+    #[error("BACKUP_EFIESP and EFIESP are not the two halves of the space of EFIESP: {0}")]
+    EfiespSplit(String),
+
+    /// A part of the unlock would be written outside the space of EFIESP,
+    /// over what follows it on the disk. Nothing was written.
+    #[error(
+        "a part of the unlock ({sectors} sectors from sector 0x{start:08X}) does not lie in the space of EFIESP (sectors 0x{first:08X} to 0x{last:08X})"
+    )]
+    OutsideEfiesp {
+        /// The first sector of the part.
+        start: u32,
+        /// Its length in sectors.
+        sectors: u64,
+        /// The first sector of the space of EFIESP.
+        first: u32,
+        /// Its last sector.
+        last: u32,
+    },
+
     /// The EFIESP partition of the FFU image is too short for its boot sector.
     #[error("the EFIESP partition of the profile FFU image has only {0} bytes")]
     EfiespTooShort(usize),

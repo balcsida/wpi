@@ -14,6 +14,32 @@ use crate::msos::{self, OsDescriptors};
 use crate::{Connection, Error};
 
 /// Why the interface of a mode with a fixed interface is used.
+/// How long the opening of a phone waits for Windows to load the drivers of
+/// its interfaces. A phone with several interfaces (a Lumia that runs
+/// Windows) shows up on the bus a moment before they are loaded.
+#[cfg(windows)]
+const FUNCTION_DRIVERS_LIMIT: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// The driver of a USB device with several interfaces on Windows: each
+/// interface has a driver of its own below it.
+#[cfg(windows)]
+const COMPOSITE_DRIVER: &str = "usbccgp";
+
+/// Whether an opening that failed is worth another try in a moment: on
+/// Windows the interfaces of a composite device get their drivers one after
+/// the other, after the device itself is on the bus. Until then an interface
+/// is not there yet (not found), or has no driver or no path yet, which the
+/// USB library reports as not supported: that reads as the wrong driver.
+#[cfg(windows)]
+fn drivers_may_still_load(parent_driver: &str, error: &Error) -> bool {
+    parent_driver.eq_ignore_ascii_case(COMPOSITE_DRIVER)
+        && match error {
+            Error::WrongDriver { .. } => true,
+            Error::Open(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::Other),
+            _ => false,
+        }
+}
+
 const FIXED_REASON: &str = "the interface of this mode";
 /// Why the first interface of a single-function device is used.
 const WHOLE_REASON: &str = "the first interface of the device";
@@ -254,7 +280,39 @@ impl PhoneDevice {
     }
 
     /// Opens a connection over an interface and pipes of the caller's choice.
+    ///
+    /// On Windows a phone that just arrived with several interfaces is tried
+    /// again for a few seconds while their drivers are loaded: a Lumia 640
+    /// that started Windows after its unlock was opened in that moment, and
+    /// the finished unlock was reported as failed.
     pub fn open_with(
+        &self,
+        interface: InterfaceChoice,
+        pipes: PipeChoice,
+    ) -> Result<Connection, Error> {
+        #[cfg(windows)]
+        {
+            let started = std::time::Instant::now();
+            loop {
+                match self.open_once(interface, pipes) {
+                    Err(error)
+                        if started.elapsed() < FUNCTION_DRIVERS_LIMIT
+                            && drivers_may_still_load(
+                                &self.driver().unwrap_or_default(),
+                                &error,
+                            ) =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                    result => return result,
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        self.open_once(interface, pipes)
+    }
+
+    fn open_once(
         &self,
         interface: InterfaceChoice,
         pipes: PipeChoice,
@@ -609,5 +667,26 @@ mod tests {
         assert_eq!(parse_forced_interface(Some("three")), None);
         assert_eq!(parse_forced_interface(Some("-1")), None);
         assert_eq!(parse_forced_interface(Some("256")), None);
+    }
+
+    /// A Lumia that starts Windows is a composite device. Its interfaces get
+    /// their drivers a moment after it is on the bus: an opening that fails
+    /// with the wrong driver then is tried again. A device that has one
+    /// driver for the whole of it has it from the start.
+    #[cfg(windows)]
+    #[test]
+    fn only_a_composite_device_is_waited_for() {
+        use super::drivers_may_still_load;
+        use crate::Error;
+
+        let wrong = Error::WrongDriver {
+            driver: "usbccgp".to_owned(),
+        };
+        assert!(drivers_may_still_load("usbccgp", &wrong));
+        assert!(drivers_may_still_load("USBCCGP", &wrong));
+        assert!(!drivers_may_still_load("usbser", &wrong));
+        assert!(!drivers_may_still_load("", &wrong));
+        assert!(!drivers_may_still_load("usbccgp", &Error::PermissionDenied));
+        assert!(!drivers_may_still_load("usbccgp", &Error::NothingToOpen));
     }
 }

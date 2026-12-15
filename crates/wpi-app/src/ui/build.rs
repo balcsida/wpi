@@ -8,10 +8,10 @@ use serde::Serialize;
 
 use super::pages;
 use super::{
-    Action, Badge, Block, Button, ButtonRole, Buttons, Card, Check, Choice, ChoiceOption,
-    DialogMode, Doc, FileDialog, FileFilter, FileRow, Frame, Input, Item, Log, LogLine, NavGroup,
-    NavItem, Note, Overlay, OverlayKind, Page, PhoneLine, Progress, Row, Rows, Span, SpanStyle,
-    Term, Text, TextRole, Tone,
+    Action, Attention, Badge, Block, Button, ButtonRole, Buttons, Card, Check, Choice,
+    ChoiceOption, DialogMode, Doc, FileDialog, FileFilter, FileRow, Frame, Input, Item, Log,
+    LogLine, NavGroup, NavItem, Note, Overlay, OverlayKind, Page, PhoneLine, Progress, Row, Rows,
+    Span, SpanStyle, Term, Text, TextRole, Tone,
 };
 use crate::content;
 use crate::model::guide::{self, Does};
@@ -53,7 +53,17 @@ pub fn frame(state: &AppState) -> Frame {
         },
         overlay: overlay(state),
         log: log(state),
+        attention: attention(state),
     }
+}
+
+/// What the user has to do now by hand, while an operation waits for it.
+fn attention(state: &AppState) -> Option<Attention> {
+    let Activity::Busy(busy) = &state.activity else {
+        return None;
+    };
+    let said = busy.manual_reset.as_deref()?;
+    Some(Attention::of(state.requests_to_user, said))
 }
 
 // ----------------------------------------------------------------------

@@ -14,7 +14,7 @@ enum Fixtures {
 
     static let names = [
         "disclaimer", "home-no-phone", "home-phone", "unlock-assistant-check", "download-running",
-        "confirmation", "operation", "result",
+        "confirmation", "operation", "operation-restart", "result",
     ]
 
     static func text(_ name: String) throws -> String {
