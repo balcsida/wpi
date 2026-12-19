@@ -497,7 +497,11 @@ fn unlock_bootloader(
         "MainOS is patched in mass storage mode (SecureBootHack-MainOS)".to_owned(),
         "The partition table gets IS_UNLOCKED".to_owned(),
     ];
-    if facts.already_unlocked {
+    if facts.unlock_stopped {
+        lines.push(
+            "An earlier unlock of this phone stopped half way: this run finishes it".to_owned(),
+        );
+    } else if facts.already_unlocked {
         lines.push("The phone was unlocked before: the unlock is done again".to_owned());
     }
     if spec_b {

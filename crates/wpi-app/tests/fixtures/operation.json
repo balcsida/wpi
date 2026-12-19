@@ -784,5 +784,6 @@
         "text": "Flashing partitions..."
       }
     ]
-  }
+  },
+  "attention": null
 }

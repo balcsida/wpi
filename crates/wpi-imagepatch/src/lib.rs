@@ -48,10 +48,10 @@ pub use payload::{
     undo_efiesp_flash_payload,
 };
 pub use phone::{
-    GuidSource, OriginalEfiesp, RelockFindings, RelockPlan, RewriteStep, RootAccessReport,
-    VolumeAccess, command_enable_root_access, disable_root_access, enable_root_access, fix_boot,
-    has_new_bootloader, has_v11_patches, is_encrypted, partition_name_of, random_guid,
-    relock_flash_parts, relock_mass_storage, restore_gpt_from_file, rewrite_partitions_from_folder,
-    unlock_mass_storage, unlock_old_method_mass_storage,
+    EfiespSplit, GuidSource, OriginalEfiesp, RelockFindings, RelockPlan, RewriteStep,
+    RootAccessReport, VolumeAccess, command_enable_root_access, disable_root_access,
+    enable_root_access, fix_boot, has_new_bootloader, has_v11_patches, is_encrypted,
+    partition_name_of, random_guid, relock_flash_parts, relock_mass_storage, restore_gpt_from_file,
+    rewrite_partitions_from_folder, unlock_mass_storage, unlock_old_method_mass_storage,
 };
 pub use volume::{BcdChange, DirVolume, FatVolume, FileVolume, open_fat_image, open_ntfs_image};

@@ -20,6 +20,13 @@ pub enum Activity {
     Patching,
 }
 
+/// How the user restarts a phone by hand. The original says it only in the
+/// log of its console; a host shows it with every request, whether that
+/// comes as [`Event::ManualReset`] or as a status with
+/// [`Activity::WaitingForManualReset`].
+pub const MANUAL_RESET_HOW: &str =
+    "Hold the power button of the phone for about 10 seconds, until it vibrates.";
+
 /// Why the user has to restart the phone by hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManualReset {

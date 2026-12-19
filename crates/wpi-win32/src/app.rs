@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
-use wpi_app::ui::{Action, DialogMode, Effect, FileDialog, Frame, Value};
+use wpi_app::ui::{Action, Attention, DialogMode, Effect, FileDialog, Frame, Tell, Told, Value};
 use wpi_app::{Options, Session};
 
 use crate::geom::{Rect, Size, scale};
@@ -173,6 +173,12 @@ struct Core {
     timer: Cell<bool>,
     main: Cell<Hwnd>,
     arguments: Vec<String>,
+    /// Whether the user is told outside the window what the session waits
+    /// for. Not in the tests.
+    tells: bool,
+    /// The request the user was told about: while it lasts, a notification
+    /// is shown and the button in the taskbar flashes.
+    told: Cell<Told>,
 }
 
 /// The timer that polls while the session works.
@@ -247,6 +253,8 @@ impl App {
             timer: Cell::new(false),
             main: Cell::new(Hwnd::NONE),
             arguments: std::env::args().skip(1).collect(),
+            tells: !config.background,
+            told: Cell::new(Told::default()),
         });
         let weak = Rc::downgrade(&core);
         let rect = config.rect.unwrap_or(Rect::new(i32::MIN, 0, 1000, 720));
@@ -664,6 +672,7 @@ fn refresh(core: &Core, poll: bool) {
         with_ui(core, |ui| ui.arrange());
         return;
     };
+    tell(core, frame.attention.as_ref());
     let shown = with_ui(core, |ui| {
         ui.busy = busy;
         ui.show(frame);
@@ -684,6 +693,31 @@ fn refresh(core: &Core, poll: bool) {
     if closing && !busy {
         sys::destroy(main);
     }
+}
+
+/// Tells the user outside the window what the session waits for: to restart
+/// the phone by hand. Someone who started an unlock and went on with other
+/// work does not look at the page. Each request is told once, with a
+/// notification of Windows and a flashing button in the taskbar; both end
+/// with the request.
+fn tell(core: &Core, attention: Option<&Attention>) {
+    if !core.tells {
+        return;
+    }
+    let main = core.main.get();
+    let mut told = core.told.get();
+    match told.next(attention) {
+        Tell::Start(attention) => {
+            sys::tell_user(main, &attention.title, &attention.text);
+            sys::flash(main, true);
+        }
+        Tell::Stop => {
+            sys::tell_user_end(main);
+            sys::flash(main, false);
+        }
+        Tell::Keep => {}
+    }
+    core.told.set(told);
 }
 
 /// Sends an action to the session and does what it asks for.
@@ -757,7 +791,16 @@ fn restart(core: &Core) {
     let program = std::env::current_exe()
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let arguments = text::command_line(&core.arguments);
+    // The new copy opens on the page the user is on.
+    let screen = match &*core.source.borrow() {
+        Source::Live(session) => Some(session.state().screen),
+        _ => None,
+    };
+    let arguments = match screen {
+        Some(screen) => wpi_app::session::arguments_for_restart(&core.arguments, screen),
+        None => core.arguments.clone(),
+    };
+    let arguments = text::command_line(&arguments);
     match core.host.restart_elevated(main, &program, &arguments) {
         Ok(()) => sys::destroy(main),
         Err(RunError::Cancelled) => {}
@@ -845,7 +888,15 @@ fn main_reply(core: &Core, window: Hwnd, event: &mut Event<'_>) -> Reply {
         // Logging off or shutting down ends the process at once, and with
         // it an operation in the middle of its work on the phone.
         Event::QueryEndSession if busy(core) => Reply::Value(0),
+        Event::NotificationClicked => {
+            sys::bring_to_front(window);
+            Reply::Value(0)
+        }
         Event::Destroy => {
+            // The icon of a notification would stay behind the program.
+            if core.told.take().asking() {
+                sys::tell_user_end(window);
+            }
             core.ended.set(true);
             sys::quit();
             Reply::Value(0)

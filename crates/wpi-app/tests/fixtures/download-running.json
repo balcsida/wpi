@@ -928,6 +928,77 @@
             "help": null
           }
         ]
+      },
+      {
+        "id": "sharing",
+        "title": "Shared flashing profiles",
+        "items": [
+          {
+            "kind": "check",
+            "id": "share",
+            "label": "Share how custom flashes go on my phone, and use the flashing profiles that others shared",
+            "checked": false,
+            "enabled": true,
+            "action": {
+              "kind": "input",
+              "input": "share_flash_results"
+            }
+          },
+          {
+            "kind": "text",
+            "id": "share-hint",
+            "text": "Finding the flashing profile of a phone takes many tries, and every try restarts the phone. When people share the profiles that worked, the next person with the same phone firmware can skip that search. No serial number, IMEI or product code is sent. Nothing is sent until you tick this.",
+            "role": "hint",
+            "tone": "plain",
+            "help": null
+          },
+          {
+            "kind": "details",
+            "id": "share-details",
+            "title": "What is sent",
+            "items": [
+              {
+                "kind": "doc",
+                "id": "share-sent",
+                "blocks": [
+                  {
+                    "kind": "bullets",
+                    "entries": [
+                      [
+                        {
+                          "text": "To ask for a profile: the platform ID of the phone and the firmware versions of the phone and of the FFU-file.",
+                          "style": "plain",
+                          "link": null
+                        }
+                      ],
+                      [
+                        {
+                          "text": "After each custom flash: the phone type (like RM-1045), the platform ID, both firmware versions, the flashing settings that were used, whether the flash got through, how many chunks it wrote, the version of this program and a random number that tells the reports of this computer from those of others.",
+                          "style": "plain",
+                          "link": null
+                        }
+                      ],
+                      [
+                        {
+                          "text": "It goes to https://wpinternals-flash-profiles.balcsida.workers.dev. The service keeps a keyed hash of the network a report came from, to count from how many networks a profile was confirmed. It does not keep the address.",
+                          "style": "plain",
+                          "link": null
+                        }
+                      ],
+                      [
+                        {
+                          "text": "No serial number, IMEI, product code, file or anything from the storage of the phone is sent.",
+                          "style": "plain",
+                          "link": null
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     ]
   },
@@ -1036,5 +1107,6 @@
         "text": "Simlock: Unlocked"
       }
     ]
-  }
+  },
+  "attention": null
 }

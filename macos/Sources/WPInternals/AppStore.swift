@@ -228,6 +228,10 @@ final class AppStore {
             Platform.showAbout(credits)
         case .report(let message):
             NSLog("wpi-backend: %@", message)
+        case .askAttention(let title, let text):
+            Platform.askForAttention(title: title, text: text)
+        case .endAttention:
+            Platform.endAttention()
         }
     }
 

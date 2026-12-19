@@ -6,7 +6,7 @@
 //! Each says what it is going to write and asks before it starts, unless
 //! `--yes` is given.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -238,7 +238,13 @@ impl Host for Printer {
             }
             Event::ManualReset(reason) => {
                 self.end_progress();
+                // The bell of the terminal: someone who looks elsewhere hears
+                // that the program waits. Not into a file or a pipe.
+                if std::io::stderr().is_terminal() {
+                    eprint!("\x07");
+                }
                 println!("You need to restart the phone by hand now!");
+                println!("  {}", wpi_unlock::MANUAL_RESET_HOW);
                 println!("  {}", reason.text());
             }
             Event::Log(line) => {

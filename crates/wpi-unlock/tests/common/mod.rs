@@ -368,6 +368,11 @@ pub struct Settings {
     /// In mass storage mode the user holds the power button after this
     /// long: the phone restarts as the plan of restarts says.
     pub mass_storage_reset_after: Option<Duration>,
+    /// In mass storage mode the phone drops off the bus once after this
+    /// long and is back in mass storage mode a second later, as a Lumia
+    /// 640 was seen to do. The time until the user holds the power button
+    /// starts again then.
+    pub mass_storage_reconnects_after: Option<Duration>,
     /// The phone goes where its NV variables say: after the image of the
     /// switch to mass storage mode was written, the next restart goes to
     /// mass storage mode, and a restart from there to the boot manager.
@@ -401,6 +406,7 @@ impl Default for Settings {
             qualcomm_loader_hangs: false,
             boot_manager_boots_after: None,
             mass_storage_reset_after: None,
+            mass_storage_reconnects_after: None,
             follows_nv: false,
         }
     }
@@ -438,6 +444,8 @@ struct State {
     disk: Option<Arc<Mutex<Vec<u8>>>>,
     /// The image of the switch to mass storage mode was written.
     to_mass_storage: bool,
+    /// The phone has reconnected in mass storage mode.
+    reconnected: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -480,6 +488,7 @@ impl FakeLumia {
             held: false,
             disk: None,
             to_mass_storage: false,
+            reconnected: false,
         })))
     }
 
@@ -504,6 +513,17 @@ impl FakeLumia {
     /// Starts in another application.
     pub fn start_in(&self, app: char) {
         self.lock().app = app;
+    }
+
+    /// Forgets the restarts that are still planned.
+    pub fn forget_restarts(&self) {
+        self.lock().restarts.clear();
+    }
+
+    /// From now on the user holds the power button after this long in mass
+    /// storage mode, or never (see [`Settings::mass_storage_reset_after`]).
+    pub fn reset_mass_storage_after(&self, after: Option<Duration>) {
+        self.lock().settings.mass_storage_reset_after = after;
     }
 
     /// The user holds the buttons: the phone restarts into flash mode,
@@ -1021,6 +1041,19 @@ impl SimPhone for FakeLumia {
                     state.place = Place::Away {
                         left: Duration::from_secs(10),
                         then: Arrival::App('N'),
+                    };
+                }
+                'M' if !state.reconnected
+                    && state
+                        .settings
+                        .mass_storage_reconnects_after
+                        .is_some_and(|limit| idle >= limit) =>
+                {
+                    state.reconnected = true;
+                    state.answers.clear();
+                    state.place = Place::Away {
+                        left: Duration::from_secs(1),
+                        then: Arrival::App('M'),
                     };
                 }
                 'M' if state

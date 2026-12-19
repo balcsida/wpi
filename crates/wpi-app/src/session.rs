@@ -13,8 +13,8 @@ use wpi_core::Bus;
 
 use crate::demo::{self, DemoBus, DemoConfig};
 use crate::model::{
-    AppState, Environment, Event, KnownPhonesFile, PreferencesFile, Request, Settings, Severity,
-    Worker,
+    AppState, Command, Environment, Event, KnownPhonesFile, PreferencesFile, Request, Screen,
+    Settings, Severity, Worker,
 };
 use crate::ui::{self, Action, Effect, Frame, Value};
 
@@ -36,6 +36,40 @@ pub struct Options {
     /// [`Effect::UseAdministratorRights`]. A disk that may not be opened
     /// then gets a button for it.
     pub can_elevate: bool,
+    /// The page to open on (`--screen`): the copy that the front end
+    /// starts with administrator rights opens where the user was.
+    pub screen: Option<Screen>,
+}
+
+/// The name of a page in `--screen`, such as `enable_root_access`.
+fn screen_name(screen: Screen) -> String {
+    match serde_json::to_value(screen) {
+        Ok(serde_json::Value::String(name)) => name,
+        _ => String::new(),
+    }
+}
+
+/// The page that a name of `--screen` stands for.
+fn screen_of(name: &str) -> Option<Screen> {
+    serde_json::from_value(serde_json::Value::String(name.to_owned())).ok()
+}
+
+/// The arguments for the copy of this program that the front end starts
+/// with administrator rights: those of this one, and `--screen` with the
+/// page the user is on, so that the new copy opens there.
+pub fn arguments_for_restart(arguments: &[String], screen: Screen) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut given = arguments.iter();
+    while let Some(argument) = given.next() {
+        if argument == "--screen" {
+            given.next();
+        } else if !argument.starts_with("--screen=") {
+            kept.push(argument.clone());
+        }
+    }
+    kept.push("--screen".to_owned());
+    kept.push(screen_name(screen));
+    kept
 }
 
 /// The simulated phone of a demo.
@@ -66,6 +100,7 @@ impl Options {
             preferences: PreferencesFile::system(),
             disclaimer_accepted: false,
             can_elevate: false,
+            screen: None,
         }
     }
 
@@ -77,31 +112,53 @@ impl Options {
             preferences: PreferencesFile::in_memory(),
             disclaimer_accepted: false,
             can_elevate: false,
+            screen: None,
         }
     }
 
     /// The options that the arguments of a program ask for, without the
-    /// name of the program: `--demo` and `--demo-unlocked`.
+    /// name of the program: `--demo`, `--demo-unlocked` and `--screen`.
     pub fn from_arguments(
         arguments: impl IntoIterator<Item = String>,
     ) -> Result<Self, ArgumentError> {
         let mut options = None;
-        for argument in arguments {
+        let mut screen = None;
+        let mut arguments = arguments.into_iter();
+        while let Some(argument) = arguments.next() {
             match argument.as_str() {
                 "--demo" => options = Some(Options::demo(false)),
                 "--demo-unlocked" => options = Some(Options::demo(true)),
                 "--help" | "-h" => return Err(ArgumentError::Help),
-                _ => return Err(ArgumentError::Unknown(argument)),
+                "--screen" => {
+                    let name = arguments.next().unwrap_or_default();
+                    screen = Some(
+                        screen_of(&name)
+                            .ok_or_else(|| ArgumentError::Unknown(format!("--screen {name}")))?,
+                    );
+                }
+                _ => match argument.strip_prefix("--screen=") {
+                    Some(name) => {
+                        screen = Some(
+                            screen_of(name)
+                                .ok_or_else(|| ArgumentError::Unknown(argument.clone()))?,
+                        );
+                    }
+                    None => return Err(ArgumentError::Unknown(argument)),
+                },
             }
         }
-        Ok(options.unwrap_or_else(Options::system))
+        let mut options = options.unwrap_or_else(Options::system);
+        options.screen = screen;
+        Ok(options)
     }
 
     /// The lines of `--help` about these arguments.
     pub fn help() -> &'static str {
         "  --demo           Work with a simulated Lumia instead of the USB bus.\n  \
          --demo-unlocked  The same, with a Lumia whose boot loader security is off, so that it \
-         goes to Mass Storage mode."
+         goes to Mass Storage mode.\n  \
+         --screen PAGE    Open on this page, such as enable_root_access. The copy that is \
+         started with administrator rights uses it."
     }
 }
 
@@ -195,6 +252,11 @@ impl Session {
         let phones = KnownPhonesFile::next_to(&options.preferences);
         state.known_phones = phones.load();
         let worker = Worker::spawn_with(bus, environment, wake);
+        if let Some(screen) = options.screen
+            && let Some(request) = state.command(Command::Navigate(screen))
+        {
+            worker.send(request);
+        }
         let frame = ui::frame(&state);
         Session {
             state,

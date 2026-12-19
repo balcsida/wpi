@@ -435,6 +435,56 @@ impl HttpClient for UreqClient {
     }
 }
 
+/// The most of an answer of the shared profile service that is read: far
+/// more than a list of profiles needs.
+const SERVICE_ANSWER_LIMIT: u64 = 1 << 20;
+
+/// The requests of the shared profile service of `wpi-repo`: a short
+/// lookup and a short report, each with the limit of time the request
+/// names. Redirects are not followed, and every answer is given back
+/// whatever its status.
+impl wpi_repo::shared::HttpExchange for UreqClient {
+    fn exchange(
+        &self,
+        request: &wpi_repo::shared::HttpRequest,
+    ) -> std::result::Result<wpi_repo::shared::HttpResponse, String> {
+        let answer = match (request.method, &request.body) {
+            ("GET", None) => {
+                let mut call = self.agent.get(&request.url);
+                for (name, value) in &request.headers {
+                    call = call.header(*name, value);
+                }
+                call.config()
+                    .timeout_global(Some(request.timeout))
+                    .max_redirects(0)
+                    .build()
+                    .call()
+            }
+            ("POST", Some(body)) => {
+                let mut call = self.agent.post(&request.url);
+                for (name, value) in &request.headers {
+                    call = call.header(*name, value);
+                }
+                call.config()
+                    .timeout_global(Some(request.timeout))
+                    .max_redirects(0)
+                    .build()
+                    .send(&body[..])
+            }
+            (method, _) => return Err(format!("a {method} request of this kind is not sent")),
+        };
+        let mut answer = answer.map_err(|error| error.to_string())?;
+        let status = answer.status().as_u16();
+        let body = answer
+            .body_mut()
+            .with_config()
+            .limit(SERVICE_ANSWER_LIMIT)
+            .read_to_vec()
+            .map_err(|error| error.to_string())?;
+        Ok(wpi_repo::shared::HttpResponse { status, body })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

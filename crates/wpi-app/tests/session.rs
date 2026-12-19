@@ -256,6 +256,7 @@ fn the_mode_and_the_disclaimer_outlast_the_session() {
         preferences: PreferencesFile::at(&file),
         disclaimer_accepted: false,
         can_elevate: false,
+        screen: None,
     };
 
     let mut first = run(options());
@@ -293,6 +294,7 @@ fn the_mode_and_the_disclaimer_outlast_the_session() {
         preferences: PreferencesFile::at(other.path().join("wpi-gui.txt")),
         disclaimer_accepted: true,
         can_elevate: false,
+        screen: None,
     });
     assert_eq!(told.session.frame().overlay, None);
     told.session.finish();
@@ -371,4 +373,48 @@ fn the_arguments_choose_the_phone() {
     let options = arguments(&[]);
     assert!(options.is_ok_and(|options| options.demo.is_none()));
     assert!(Options::help().contains("--demo-unlocked"));
+}
+
+#[test]
+fn the_copy_with_administrator_rights_opens_on_the_same_page() {
+    let arguments = |list: &[String]| Options::from_arguments(list.iter().cloned());
+    let restart = wpi_app::session::arguments_for_restart(
+        &[
+            "--demo".to_owned(),
+            "--screen".to_owned(),
+            "download".to_owned(),
+        ],
+        Screen::EnableRootAccess,
+    );
+    assert_eq!(restart, ["--demo", "--screen", "enable_root_access"]);
+    let options = arguments(&restart).unwrap();
+    assert_eq!(options.screen, Some(Screen::EnableRootAccess));
+    assert!(options.demo.is_some());
+    assert_eq!(
+        arguments(&["--screen=unlock_assistant".to_owned()])
+            .unwrap()
+            .screen,
+        Some(Screen::UnlockAssistant)
+    );
+    assert_eq!(
+        arguments(&["--screen".to_owned(), "nowhere".to_owned()])
+            .unwrap_err()
+            .to_string(),
+        "Unknown argument: --screen nowhere. Try --help."
+    );
+    for screen in Screen::ALL {
+        let restart = wpi_app::session::arguments_for_restart(&[], screen);
+        assert_eq!(
+            arguments(&restart).unwrap().screen,
+            Some(screen),
+            "{screen:?}"
+        );
+    }
+
+    // The demo opens there.
+    let mut options = Options::demo(false);
+    options.screen = Some(Screen::EnableRootAccess);
+    options.disclaimer_accepted = true;
+    let session = Session::start(options, || {});
+    assert_eq!(session.state().screen, Screen::EnableRootAccess);
 }

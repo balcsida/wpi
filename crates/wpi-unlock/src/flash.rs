@@ -167,6 +167,14 @@ impl<'h> Flasher<'h> {
         &mut *self.host
     }
 
+    /// Writes what the store has to say into the log: what the shared
+    /// flashing profiles answered, or that a result was sent to them.
+    fn log_store_notes(&mut self) {
+        for note in self.store.notes() {
+            self.log(&note);
+        }
+    }
+
     /// The store.
     pub fn store(&mut self) -> &mut dyn ProfileStore {
         &mut *self.store
@@ -648,9 +656,13 @@ impl<'h> Flasher<'h> {
             phone_firmware: flash_info.firmware.clone(),
         };
         let profile = self.store.profile(&identity, ffu_firmware.as_deref());
+        self.log_store_notes();
         match profile {
             None => self.log("No flashing profile found"),
-            Some(_) if job.show_progress => self.log("Flashing profile loaded"),
+            Some(_) if job.show_progress => match self.store.profile_note() {
+                Some(note) => self.log(&format!("Flashing profile loaded ({note})")),
+                None => self.log("Flashing profile loaded"),
+            },
             Some(_) => {}
         }
 
@@ -782,6 +794,7 @@ impl<'h> Flasher<'h> {
                                         total_chunks,
                                         from_store,
                                     });
+                                    self.log_store_notes();
                                     success = true;
                                     (None, false)
                                 }
@@ -825,6 +838,7 @@ impl<'h> Flasher<'h> {
                         total_chunks,
                         from_store,
                     });
+                    self.log_store_notes();
                 }
                 if from_store && !abort {
                     self.log("Flashing profile was loaded, but it is not working");

@@ -67,14 +67,13 @@ pub fn relock_uefi_and_boot<B: Bus, O: DiskOpener>(
 ) -> Result<Done<B::Link>> {
     let mut run = Run::new(hooks, session, phone);
     relock(&mut run, opener, args, false)?;
-    if run.boot(true)? {
-        Ok(run.finish("Bootloader restored successfully!", None))
-    } else {
-        Err(Error::failed(
-            "Failed to relock phone",
-            Some("Your phone is half relocked. You may need to reflash a stock ROM"),
-        ))
-    }
+    run.finish_booted(
+        true,
+        None,
+        "Bootloader restored successfully!",
+        "Failed to relock phone",
+        "Your phone is half relocked. You may need to reflash a stock ROM",
+    )
 }
 
 /// A part of `wpi-imagepatch` as the custom flash takes it.

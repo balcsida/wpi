@@ -260,6 +260,29 @@ fn check_step(step: &CheckStep) -> Vec<Card> {
     ]
 }
 
+/// The box about sharing how custom flashes go, with what it is for and
+/// what is sent.
+fn share_items(share: bool) -> Vec<Item> {
+    let sent: Vec<String> = content::SHARE_FLASH_RESULTS_SENT
+        .iter()
+        .map(|line| (*line).to_owned())
+        .collect();
+    vec![
+        Item::Check(check(
+            "share",
+            content::SHARE_FLASH_RESULTS,
+            share,
+            Input::ShareFlashResults,
+        )),
+        hint("share-hint", content::SHARE_FLASH_RESULTS_WHY),
+        Item::Details(Details {
+            id: "share-details".to_owned(),
+            title: "What is sent".to_owned(),
+            items: vec![bullets("share-sent", &sent)],
+        }),
+    ]
+}
+
 fn confirm_step(step: &ConfirmStep) -> Card {
     let mut items = vec![
         strong("happens-title", step.happens_title),
@@ -281,6 +304,9 @@ fn confirm_step(step: &ConfirmStep) -> Card {
         title: step.details_title.to_owned(),
         items: vec![bullets("details", &step.details)],
     }));
+    if let Some(share) = step.share {
+        items.extend(share_items(share));
+    }
     items.push(Item::Check(check(
         "read",
         step.read_label,
@@ -307,12 +333,8 @@ fn working_step(step: &WorkingStep) -> Card {
         progress("progress", step.fraction, Some(step.step_line.clone())),
         text("phase", step.phase),
     ];
-    if let Some(said) = &step.said {
-        items.push(hint("said", said.as_str()));
-    }
-    if let Some(detail) = &step.detail {
-        items.push(hint("detail", detail.as_str()));
-    }
+    // What the user has to do comes first: below the lines of the work it
+    // was overlooked.
     if let Some(now) = &step.do_now {
         items.push(styled(
             "do-now",
@@ -321,12 +343,17 @@ fn working_step(step: &WorkingStep) -> Card {
             Tone::Warning,
         ));
     }
-    items.push(bullets("rules", &step.rules));
-    let mut row = vec![model_button("log", &step.log)];
-    if let Some(cancel) = &step.cancel {
-        row.push(model_button("cancel", cancel));
+    if let Some(said) = &step.said {
+        items.push(hint("said", said.as_str()));
     }
-    items.push(buttons("buttons", row));
+    if let Some(detail) = &step.detail {
+        items.push(hint("detail", detail.as_str()));
+    }
+    items.push(bullets("rules", &step.rules));
+    // The log has one switch, at the top of the window: no second one here.
+    if let Some(cancel) = &step.cancel {
+        items.push(buttons("buttons", vec![model_button("cancel", cancel)]));
+    }
     card("working", None, items)
 }
 
@@ -1178,7 +1205,13 @@ fn general_info(state: &AppState) -> Card {
                         ),
                         row(
                             "Unlocked before",
-                            if facts.already_unlocked { "Yes" } else { "No" },
+                            if facts.unlock_stopped {
+                                "Started, not finished"
+                            } else if facts.already_unlocked {
+                                "Yes"
+                            } else {
+                                "No"
+                            },
                             false,
                         ),
                     ],
@@ -1233,7 +1266,7 @@ fn loaders_row(state: &AppState) -> Item {
         state,
         "loaders",
         "Select the folder with Lumia Emergency Flash Loaders...",
-        state.unlock.loaders.as_deref(),
+        state.loaders().map(std::path::PathBuf::as_path),
         FileChoice::Loaders,
         None,
     )
@@ -1368,6 +1401,18 @@ fn root_readiness(state: &AppState) -> Readiness {
     if state.unlock.mounted.is_none() {
         readiness.notes.push(raw_disk_write_note(state.can_elevate));
     }
+    match &state.unlock.facts {
+        // Known: the switch to mass storage mode would refuse.
+        Some(facts) if !facts.spec_b && facts.already_unlocked && !facts.engineering_sbl3 => {
+            readiness
+                .blockers
+                .push(content::NO_ROOT_ON_THIS_PHONE.to_owned());
+        }
+        Some(facts) if !facts.spec_b && !facts.engineering_sbl3 => {
+            readiness.notes.push(content::ROOT_ON_SPEC_A.to_owned());
+        }
+        _ => {}
+    }
     readiness
 }
 
@@ -1500,6 +1545,11 @@ fn download(state: &AppState) -> Vec<Card> {
     cards.extend(download_results(state));
     cards.extend(download_list(state));
     cards.push(repository(state));
+    cards.push(card(
+        "sharing",
+        Some("Shared flashing profiles"),
+        share_items(state.lumiadb.share == Some(true)),
+    ));
     cards
 }
 

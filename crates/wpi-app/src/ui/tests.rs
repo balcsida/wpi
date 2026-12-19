@@ -9,7 +9,7 @@ use super::*;
 use crate::content;
 use crate::demo::scenes::{self, Scene};
 use crate::model::state::CONNECT_FIRST;
-use crate::model::{AppState, RepoChange, Screen, Target};
+use crate::model::{AppState, Event, Outcome, RepoChange, Screen, Target};
 
 fn given(name: &str) -> AppState {
     static SCENES: OnceLock<Vec<Scene>> = OnceLock::new();
@@ -2042,7 +2042,7 @@ fn the_restore_and_root_pages_have_their_own_words() {
 fn the_download_page_takes_the_phone_to_look_up() {
     let mut state = given("download");
     let frame = frame(&state);
-    assert_eq!(card_ids(&frame), ["search", "repository"]);
+    assert_eq!(card_ids(&frame), ["search", "repository", "sharing"]);
     let search = card(&frame, "search");
     assert_eq!(search.title.as_deref(), Some("Download"));
     let Item::Field(product_type) = item(&search.items, "product-type") else {
@@ -2127,10 +2127,55 @@ fn state_named_product_type(name: &str) -> String {
 }
 
 #[test]
+fn sharing_flashing_results_is_off_until_it_is_ticked() {
+    let mut state = given("download");
+    let sharing = card(&frame(&state), "sharing").clone();
+    assert_eq!(sharing.title.as_deref(), Some("Shared flashing profiles"));
+    let share = check_of(&sharing.items, "share");
+    // Not answered yet counts as no.
+    assert_eq!(state.lumiadb.share, None);
+    assert!(!share.checked);
+    assert!(
+        text_of(&sharing.items, "share-hint")
+            .text
+            .contains("Nothing is sent until you tick this.")
+    );
+    assert!(has_item(&sharing.items, "share-details"));
+
+    // The tick goes to the downloads, which store it.
+    let ticked = command_of(&share.action, Some(Value::Flag(true)));
+    assert_eq!(
+        ticked,
+        Command::Page(PageCommand::Lumiadb(LumiadbCommand::SetShare(true)))
+    );
+    assert_eq!(
+        state.command(ticked),
+        Some(crate::model::Request::Lumiadb(
+            crate::model::download::LumiadbRequest::SetShare(true)
+        ))
+    );
+    assert!(check_of(&card(&frame(&state), "sharing").items, "share").checked);
+
+    // What is stored is what is shown: a choice that could not be saved
+    // does not stay ticked.
+    state
+        .lumiadb
+        .apply(crate::model::download::LumiadbEvent::Share(None));
+    assert!(!check_of(&card(&frame(&state), "sharing").items, "share").checked);
+    state
+        .lumiadb
+        .apply(crate::model::download::LumiadbEvent::Share(Some(false)));
+    assert!(!check_of(&card(&frame(&state), "sharing").items, "share").checked);
+}
+
+#[test]
 fn the_search_results_are_ticked_and_downloaded() {
     let mut state = given("download-results");
     let frame = frame(&state);
-    assert_eq!(card_ids(&frame), ["search", "results", "repository"]);
+    assert_eq!(
+        card_ids(&frame),
+        ["search", "results", "repository", "sharing"]
+    );
     let results = card(&frame, "results");
     assert_eq!(results.title.as_deref(), Some("Search results"));
     assert_eq!(
@@ -2178,7 +2223,7 @@ fn the_downloads_show_their_state_and_their_buttons() {
     let frame = shown("download-running");
     assert_eq!(
         card_ids(&frame),
-        ["search", "results", "downloads", "repository"]
+        ["search", "results", "downloads", "repository", "sharing"]
     );
     let downloads = card(&frame, "downloads");
     let list = list_of(&downloads.items, "downloads");
@@ -2554,12 +2599,10 @@ fn the_assistant_shows_the_work_and_how_it_ended() {
     assert!(!text_of(&working.items, "phase").text.is_empty());
     assert_eq!(text_of(&working.items, "said").role, TextRole::Hint);
     assert!(matches!(item(&working.items, "rules"), Item::Doc(_)));
-    let log = buttons_of(&frame)
-        .into_iter()
-        .find(|button| button.id == "log")
-        .unwrap();
+    // The log has its one switch in the frame, not a second one on the page.
+    assert!(buttons_of(&frame).iter().all(|button| button.id != "log"));
     assert!(matches!(
-        command_of(&log.action, None),
+        command_of(&frame.log.toggle.action, None),
         Command::SetShowLog(_)
     ));
     assert!(!has_item(&working.items, "do-now"));
@@ -2567,6 +2610,12 @@ fn the_assistant_shows_the_work_and_how_it_ended() {
     let frame = shown("assistant-working-reset");
     let now = text_of(&card(&frame, "working").items, "do-now");
     assert_eq!((now.role, now.tone), (TextRole::Strong, Tone::Warning));
+    // The front end also tells the user outside its window.
+    let attention = frame.attention.as_ref().unwrap();
+    assert_eq!(attention.title, "Restart the phone now");
+    assert!(attention.text.starts_with("Hold the power button"));
+    assert_eq!(now.text, format!("{}. {}", attention.title, attention.text));
+    assert_eq!(shown("assistant-working").attention, None);
 
     // On another page the operation has its own band.
     let mut state = given("assistant-working");
@@ -2712,4 +2761,49 @@ fn fractions_are_between_nought_and_one_in_steps_of_a_thousandth() {
             );
         }
     }
+}
+
+/// Each request to restart the phone gets a number of its own, so that a
+/// front end notifies once for each. The request that is repeated while it
+/// is shown is the same one, and a request ends with the operation.
+#[test]
+fn each_request_to_the_user_is_told_once() {
+    let mut state = given("assistant-working");
+    let ask = |state: &mut AppState, said: &str| {
+        state.apply(Event::ManualReset(said.to_owned()));
+        super::frame(state).attention.unwrap()
+    };
+    let first = ask(&mut state, "Restart the phone now. Hold the power button.");
+    assert_eq!(first.title, "Restart the phone now");
+    assert_eq!(first.text, "Hold the power button.");
+    let again = ask(&mut state, "Restart the phone now. Hold the power button.");
+    assert_eq!(again, first);
+
+    // The next step of the work takes the request away; the next request
+    // is a new one.
+    state.apply(Event::Step("Attempt 2 of 64".to_owned()));
+    assert_eq!(super::frame(&state).attention, None);
+    let second = ask(&mut state, "Restart the phone now. Hold the power button.");
+    assert_ne!(second.serial, first.serial);
+
+    // Words without a short first sentence get a general heading.
+    state.apply(Event::Step("Looking for the disk".to_owned()));
+    let long = "The disk of the phone could not be opened: it is in use by another program";
+    let other = ask(&mut state, long);
+    assert_eq!(other.title, "Windows Phone Internals waits for you");
+    assert_eq!(other.text, long);
+
+    state.apply(Event::Finished(Outcome::success("Done")));
+    assert_eq!(super::frame(&state).attention, None);
+
+    // What a front end does with it: it starts once for each number and
+    // stops once.
+    let mut told = Told::default();
+    assert_eq!(told.next(None), Tell::Keep);
+    assert_eq!(told.next(Some(&first)), Tell::Start(&first));
+    assert_eq!(told.next(Some(&again)), Tell::Keep);
+    assert_eq!(told.next(Some(&second)), Tell::Start(&second));
+    assert!(told.asking());
+    assert_eq!(told.next(None), Tell::Stop);
+    assert_eq!(told.next(None), Tell::Keep);
 }

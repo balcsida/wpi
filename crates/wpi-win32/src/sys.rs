@@ -94,33 +94,36 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog,
-    IFileDialog, IFileOpenDialog, IFileSaveDialog, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
-    SIGDN_FILESYSPATH, ShellExecuteExW, ShellExecuteW,
+    IFileDialog, IFileOpenDialog, IFileSaveDialog, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP,
+    NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
+    SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SIGDN_FILESYSPATH, Shell_NotifyIconW, ShellExecuteExW,
+    ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BM_SETSTYLE, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_MULTILINE,
     BS_PUSHBUTTON, BS_PUSHLIKE, BS_RADIOBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT,
     CB_SETCURSEL, CBS_DROPDOWNLIST, CS_DBLCLKS, CW_USEDEFAULT, CreateWindowExW, DC_HASDEFID,
     DM_GETDEFID, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
-    ES_MULTILINE, ES_READONLY, GA_ROOT, GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
+    ES_MULTILINE, ES_READONLY, FLASHW_ALL, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHWINFO,
+    FlashWindowEx, GA_ROOT, GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
     GetClassNameW, GetClientRect, GetDlgCtrlID, GetMessageW, GetParent, GetScrollInfo,
     GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, HMENU, HWND_TOP, IDC_ARROW, IsDialogMessageW, IsWindow, IsWindowVisible,
-    KillTimer, LoadCursorW, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, MessageBoxW, NONCLIENTMETRICSW,
-    PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SB_VERT, SCROLLINFO,
-    SIF_ALL, SIF_PAGE, SIF_POS, SIF_RANGE, SIF_TRACKPOS, SM_CXSCREEN, SM_CYSCREEN,
-    SPI_GETHIGHCONTRAST, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SW_SHOWNA, SW_SHOWNORMAL,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETFONT, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONUP,
-    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT,
-    WM_SETREDRAW, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER,
-    WM_VSCROLL, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_GROUP, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
-    WS_VSCROLL,
+    GetWindowTextW, HMENU, HWND_TOP, IDC_ARROW, IDI_APPLICATION, IsDialogMessageW, IsIconic,
+    IsWindow, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MB_ICONERROR, MB_OK, MINMAXINFO,
+    MSG, MessageBoxW, NONCLIENTMETRICSW, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SB_VERT, SCROLLINFO, SIF_ALL, SIF_PAGE, SIF_POS, SIF_RANGE, SIF_TRACKPOS,
+    SM_CXSCREEN, SM_CYSCREEN, SPI_GETHIGHCONTRAST, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SW_SHOWNA, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN,
+    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_GETFONT, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL,
+    WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WM_SETREDRAW,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMER, WM_VSCROLL,
+    WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE,
+    WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_GROUP, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{Interface, PCWSTR, PWSTR, w};
 
@@ -498,6 +501,8 @@ pub enum Event<'a> {
     Wake,
     /// A message the window posted to itself.
     Posted(usize),
+    /// The user clicked the notification of [`tell_user`], or its icon.
+    NotificationClicked,
     /// The user asks to close the window.
     Close,
     /// Windows asks whether the user may log off or shut down now, which
@@ -537,6 +542,7 @@ pub fn default_id_reply(id: u16) -> Reply {
 
 const WM_WAKE: u32 = WM_APP + 1;
 const WM_POSTED: u32 = WM_APP + 2;
+const WM_NOTIFICATION: u32 = WM_APP + 3;
 
 extern "system" fn window_proc(
     window: HWND,
@@ -667,6 +673,9 @@ fn dispatch(
         WM_TIMER => reply(handler, hwnd, &mut Event::Timer(wparam.0)),
         WM_WAKE => reply(handler, hwnd, &mut Event::Wake),
         WM_POSTED => reply(handler, hwnd, &mut Event::Posted(wparam.0)),
+        WM_NOTIFICATION if matches!(lparam.0 as u32, NIN_BALLOONUSERCLICK | WM_LBUTTONUP) => {
+            reply(handler, hwnd, &mut Event::NotificationClicked)
+        }
         WM_CLOSE => reply(handler, hwnd, &mut Event::Close),
         windows::Win32::UI::WindowsAndMessaging::WM_QUERYENDSESSION => {
             reply(handler, hwnd, &mut Event::QueryEndSession)
@@ -2252,6 +2261,102 @@ impl Waker {
     /// for news, so that news after this point wake it again.
     pub fn woken(&self) {
         self.pending.store(false, Ordering::Release);
+    }
+}
+
+// ----------------------------------------------------------------------
+// Telling the user outside the window
+// ----------------------------------------------------------------------
+
+/// The one icon of a window in the notification area.
+const NOTIFICATION_ICON: u32 = 1;
+
+fn notification_icon(window: Hwnd) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: window.raw(),
+        uID: NOTIFICATION_ICON,
+        ..Default::default()
+    }
+}
+
+/// A text in a field of a fixed length: cut where it does not fit, never in
+/// the middle of a character, and ended with a zero.
+fn fixed<const N: usize>(text: &str) -> [u16; N] {
+    let mut field = [0u16; N];
+    let mut length = 0;
+    for character in text.chars() {
+        let mut units = [0u16; 2];
+        let units = character.encode_utf16(&mut units);
+        if length + units.len() >= N {
+            break;
+        }
+        field[length..length + units.len()].copy_from_slice(units);
+        length += units.len();
+    }
+    field
+}
+
+/// Shows a notification of Windows for a window: a heading and a text next
+/// to the clock, with the sound of a notification, and an icon in the
+/// notification area. A click on either comes back as
+/// [`Event::NotificationClicked`]. The icon stays until [`tell_user_end`].
+///
+/// Windows shows at most 63 characters of the heading and 255 of the text.
+/// Returns whether Windows took the notification.
+pub fn tell_user(window: Hwnd, title: &str, text: &str) -> bool {
+    let mut data = notification_icon(window);
+    data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    data.uCallbackMessage = WM_NOTIFICATION;
+    // SAFETY: an icon of the system, which is shared and never freed.
+    data.hIcon = unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default();
+    data.szTip = fixed(title);
+    // SAFETY: points at a local struct of the size it says.
+    // The icon may still be there from the request before: then adding it
+    // fails, and it is only changed.
+    let _ = unsafe { Shell_NotifyIconW(NIM_ADD, &data) };
+    data.uFlags |= NIF_INFO;
+    data.szInfoTitle = fixed(title);
+    data.szInfo = fixed(text);
+    data.dwInfoFlags = NIIF_WARNING;
+    // SAFETY: as above.
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool()
+}
+
+/// Takes the notification of [`tell_user`] and its icon away. Nothing happens
+/// when there is none.
+pub fn tell_user_end(window: Hwnd) {
+    let data = notification_icon(window);
+    // SAFETY: points at a local struct of the size it says.
+    let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
+}
+
+/// Lets the button of a window in the taskbar flash until the window comes
+/// to the front, or stops that. A window in front does not flash.
+pub fn flash(window: Hwnd, on: bool) {
+    let info = FLASHWINFO {
+        cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+        hwnd: window.raw(),
+        dwFlags: if on {
+            FLASHW_ALL | FLASHW_TIMERNOFG
+        } else {
+            FLASHW_STOP
+        },
+        uCount: 0,
+        dwTimeout: 0,
+    };
+    // SAFETY: points at a local struct of the size it says.
+    let _ = unsafe { FlashWindowEx(&info) };
+}
+
+/// Brings a window to the front, as the answer to a click of the user.
+pub fn bring_to_front(window: Hwnd) {
+    // SAFETY: a handle only.
+    unsafe {
+        if IsIconic(window.raw()).as_bool() {
+            let _ = ShowWindow(window.raw(), SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(window.raw());
     }
 }
 

@@ -225,7 +225,7 @@ impl<'a, B: Bus> Context<'a, B> {
         action: impl FnOnce(&mut SwitchHooks<'_>, &mut Lumia<B>) -> T,
     ) -> T {
         let mut host = SinkHost::new(self.sink);
-        let mut store = self.environment.settings.store();
+        let mut store = self.environment.store();
         let environment = self.environment;
         let sink = self.sink;
         let result = {
@@ -258,7 +258,7 @@ impl<'a, B: Bus> Context<'a, B> {
         action: impl FnOnce(&mut Flasher<'_>, &mut Lumia<B>) -> T,
     ) -> T {
         let mut host = SinkHost::new(self.sink);
-        let mut store = self.environment.settings.store();
+        let mut store = self.environment.store();
         let result = {
             let mut flasher = Flasher::new(&mut host, &mut store);
             action(&mut flasher, self.lumia)

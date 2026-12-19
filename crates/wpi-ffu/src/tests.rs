@@ -607,6 +607,22 @@ fn recognises_ffu_files_on_disk() {
         Err(Error::PartialImage)
     ));
 
+    // The signed headers of a partial FFU are those of the complete image,
+    // but they are not at the start of its file: what is sent to a phone is
+    // taken from the reader.
+    let header_size = partial.header_size() as usize;
+    let headers = [
+        partial.security_header(),
+        partial.image_header(),
+        partial.store_header(),
+    ]
+    .concat();
+    assert_eq!(headers.len(), header_size);
+    assert_eq!(headers, file[..header_size]);
+    let raw = std::fs::read(&partial_path).unwrap();
+    assert!(raw.starts_with(b"WPI-PARTIAL-FFU\0"));
+    assert_ne!(raw[..header_size], file[..header_size]);
+
     let other = dir.path().join("other.bin");
     std::fs::write(&other, b"not an image at all").unwrap();
     assert!(!is_ffu(&other).unwrap());

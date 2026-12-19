@@ -15,7 +15,7 @@ use wpi_app::model::guide::connect_help;
 use wpi_app::ui::{self, Frame, OverlayKind};
 
 /// The files, and the scene each one shows.
-const FIXTURES: [(&str, &str); 8] = [
+const FIXTURES: [(&str, &str); 9] = [
     ("disclaimer", "disclaimer"),
     ("home-no-phone", "home"),
     ("home-phone", "home-phone"),
@@ -23,6 +23,7 @@ const FIXTURES: [(&str, &str); 8] = [
     ("download-running", "download-running"),
     ("confirmation", "flash-confirm"),
     ("operation", "operation"),
+    ("operation-restart", "assistant-working-reset"),
     ("result", "result"),
 ];
 
@@ -191,5 +192,10 @@ fn every_fixture_is_a_frame_and_shows_what_its_name_says() {
 
     assert_eq!(kind("confirmation"), Some(OverlayKind::Confirmation));
     assert_eq!(kind("operation"), Some(OverlayKind::Operation));
+    // Only this one asks the user to do something by hand.
+    for (name, _) in FIXTURES {
+        let asks = fixture(name).attention.is_some();
+        assert_eq!(asks, name == "operation-restart", "{name}");
+    }
     assert_eq!(kind("result"), Some(OverlayKind::Result));
 }

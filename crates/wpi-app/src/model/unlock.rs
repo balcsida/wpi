@@ -35,6 +35,11 @@ pub struct UnlockFacts {
     pub boot_loader_unlocked: bool,
     /// The unlock was done before, and runs as a re-unlock.
     pub already_unlocked: bool,
+    /// An earlier unlock stopped half way; the next one finishes it.
+    pub unlock_stopped: bool,
+    /// Spec A: the unlock put an engineering SBL3 in place, so the phone
+    /// has mass storage mode.
+    pub engineering_sbl3: bool,
     /// The profile FFU of the repository for this phone.
     pub profile_ffu: Option<PathBuf>,
     /// Whether the unlock supports the OS of that profile FFU; when not, it
@@ -44,6 +49,9 @@ pub struct UnlockFacts {
     pub donor_ffu: Option<PathBuf>,
     /// The emergency programmer of the repository for this phone.
     pub programmer: Option<PathBuf>,
+    /// Spec A: a folder with emergency flash loaders for this phone, which
+    /// the firmware download put next to its FFU image.
+    pub loaders: Option<PathBuf>,
     /// The repository has a complete FFU image of this phone, which can
     /// bring it back when an unlock stops halfway.
     pub recovery_ffu: bool,
@@ -180,12 +188,44 @@ fn repository_files(environment: &Environment, facts: &mut UnlockFacts, rkh: Opt
         facts.donor_ffu = wpi_unlock::find_donor_ffu(&mut store, facts.spec_b).ok();
     }
     facts.programmer = store.programmer(rkh, None);
+    if !facts.spec_b {
+        facts.loaders = loaders_folder(environment, facts.profile_ffu.as_deref(), rkh);
+    }
     if let Some(platform) = &facts.platform_id {
         facts.recovery_ffu = store
             .ffus_for(platform)
             .iter()
             .any(|path| wpi_unlock::is_complete_ffu_of(path, platform));
     }
+}
+
+/// Spec A: the folder with loaders for the phone, of those that the
+/// firmware download fills. The folder of the profile FFU comes first; then
+/// the folders of the other product types in the download folder, when the
+/// hash of the root key of the phone is known. Without it every loader
+/// would fit, so only the folder of the profile FFU is looked at.
+fn loaders_folder(
+    environment: &Environment,
+    profile_ffu: Option<&Path>,
+    rkh: Option<&[u8]>,
+) -> Option<PathBuf> {
+    let mut folders: Vec<PathBuf> = profile_ffu
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .into_iter()
+        .collect();
+    if rkh.is_some_and(|hash| hash.iter().any(|&byte| byte != 0))
+        && let Ok(entries) = std::fs::read_dir(environment.downloads.folder())
+    {
+        let mut others: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir() && !folders.contains(path))
+            .collect();
+        others.sort();
+        folders.extend(others);
+    }
+    wpi_unlock::find_loaders_folder(folders.iter().map(PathBuf::as_path), rkh)
 }
 
 /// Looks up the files of the repository again for a phone that was read
@@ -196,6 +236,7 @@ pub(crate) fn find_files(environment: &Environment, facts: &mut UnlockFacts) {
     facts.profile_supported = None;
     facts.donor_ffu = None;
     facts.programmer = None;
+    facts.loaders = None;
     facts.recovery_ffu = false;
     let rkh = facts.root_key_hash.as_deref().and_then(unhex);
     repository_files(environment, facts, rkh.as_deref());
@@ -239,10 +280,13 @@ impl<B: Bus> Operation<B> for ReadFacts {
             root_key_hash: found.root_key_hash.as_deref().map(hex),
             boot_loader_unlocked: found.boot_loader_unlocked,
             already_unlocked: found.already_unlocked,
+            unlock_stopped: found.unlock_stopped,
+            engineering_sbl3: found.engineering_sbl3,
             profile_ffu: None,
             profile_supported: None,
             donor_ffu: None,
             programmer: None,
+            loaders: None,
             recovery_ffu: false,
         };
         repository_files(
@@ -250,6 +294,25 @@ impl<B: Bus> Operation<B> for ReadFacts {
             &mut facts,
             found.root_key_hash.as_deref(),
         );
+        if found.unlock_stopped {
+            context.log(
+                Severity::Info,
+                "The partition table shows an unlock by this program that stopped half way.",
+            );
+        } else if found.already_unlocked {
+            let line = match (facts.spec_b, found.engineering_sbl3) {
+                (true, _) => "The partition table shows an earlier unlock by this program.",
+                (false, true) => {
+                    "The partition table shows an earlier unlock by this program, with an \
+                     engineering SBL3."
+                }
+                (false, false) => {
+                    "The partition table shows an earlier unlock by this program, without an \
+                     engineering SBL3: the phone has no mass storage mode."
+                }
+            };
+            context.log(Severity::Info, line);
+        }
         (context.sink())(Event::UnlockFacts(Box::new(facts)));
         Outcome::success("The phone was read.").quietly()
     }
@@ -565,6 +628,101 @@ fn image_failure(error: &wpi_imagepatch::Error) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A loader whose root key hash is [`LOADER_RKH`], as the tests of
+    /// `wpi-qcom-image` make one.
+    fn loader_image() -> Vec<u8> {
+        let mut image = vec![0u8; 0x28];
+        image[0x0C..0x10].copy_from_slice(&0x2A00_0000u32.to_le_bytes());
+        image.extend_from_slice(&[0x11; 0x18]);
+        image.extend("QHSUSB_ARMPRG".encode_utf16().flat_map(u16::to_le_bytes));
+        image.extend_from_slice(&[0x22; 0x08]);
+        image.extend_from_slice(&[
+            0x30, 0x82, 0x00, 0x08, 0x30, 0x82, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
+        ]);
+        image.extend_from_slice(&[
+            0x30, 0x82, 0x00, 0x09, 0x30, 0x82, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
+        ]);
+        image.extend_from_slice(&[0x33; 0x08]);
+        image
+    }
+
+    /// The SHA-256 of the root certificate of [`loader_image`].
+    const LOADER_RKH: &str = "87D67E10C36D1B8E78F5F130D2E0BA5CD2668C75D9D49100D3B390BD3A4FA866";
+
+    #[test]
+    fn the_loaders_of_the_firmware_download_are_found() {
+        let downloads = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let rm825 = downloads.path().join("RM-825");
+        std::fs::create_dir(&rm825).unwrap();
+        std::fs::create_dir(downloads.path().join("RM-1045")).unwrap();
+        std::fs::write(rm825.join("RM825_prg_v1.0.hex.bin"), loader_image()).unwrap();
+        let (host, hosts) = crate::demo::firmware::host(None);
+        let environment = Environment::default().with_downloads(crate::model::Downloads::with(
+            std::sync::Arc::new(host),
+            hosts,
+            downloads.path(),
+        ));
+        let rkh = unhex(LOADER_RKH).unwrap();
+        let ffu_here = rm825.join("RM825.ffupart");
+        let ffu_elsewhere = elsewhere.path().join("RM825.ffu");
+
+        // Next to the profile FFU, and in the download folder.
+        assert_eq!(
+            loaders_folder(&environment, Some(&ffu_here), Some(&rkh)),
+            Some(rm825.clone())
+        );
+        assert_eq!(
+            loaders_folder(&environment, Some(&ffu_elsewhere), Some(&rkh)),
+            Some(rm825.clone())
+        );
+        assert_eq!(
+            loaders_folder(&environment, None, Some(&rkh)),
+            Some(rm825.clone())
+        );
+        // Not for a phone with another root key.
+        assert_eq!(
+            loaders_folder(&environment, Some(&ffu_here), Some(&[0x5A; 32])),
+            None
+        );
+        // Without the hash only the folder of the profile FFU is looked at.
+        assert_eq!(
+            loaders_folder(&environment, Some(&ffu_here), None),
+            Some(rm825.clone())
+        );
+        assert_eq!(
+            loaders_folder(&environment, Some(&ffu_elsewhere), None),
+            None
+        );
+        assert_eq!(
+            loaders_folder(&environment, Some(&ffu_elsewhere), Some(&[0; 32])),
+            None
+        );
+
+        // A Spec B phone does not look for them.
+        let mut facts = UnlockFacts {
+            mode: Mode::Flash,
+            spec_b: true,
+            platform_id: None,
+            root_key_hash: Some(LOADER_RKH.to_owned()),
+            boot_loader_unlocked: false,
+            already_unlocked: false,
+            unlock_stopped: false,
+            engineering_sbl3: false,
+            profile_ffu: None,
+            profile_supported: None,
+            donor_ffu: None,
+            programmer: None,
+            loaders: None,
+            recovery_ffu: false,
+        };
+        find_files(&environment, &mut facts);
+        assert_eq!(facts.loaders, None);
+        facts.spec_b = false;
+        find_files(&environment, &mut facts);
+        assert_eq!(facts.loaders, Some(rm825));
+    }
 
     #[test]
     fn the_hash_of_the_root_key_goes_back_to_bytes() {

@@ -70,6 +70,85 @@ pub struct Frame {
     pub overlay: Option<Overlay>,
     /// The log.
     pub log: Log,
+    /// What the user has to do now, away from the program, while an
+    /// operation waits for it: to restart the phone by hand.
+    #[serde(default)]
+    pub attention: Option<Attention>,
+}
+
+/// Something the user has to do now, away from the program. The page says
+/// it as well. A front end also tells the user outside its window, once for
+/// each number: with a notification of the system, and by asking for
+/// attention for its window (the button in the taskbar flashes, the icon in
+/// the Dock jumps).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attention {
+    /// A new number for each time the user is asked.
+    pub serial: u64,
+    /// What to do, in a few words: the heading of the notification.
+    pub title: String,
+    /// How, and why.
+    pub text: String,
+}
+
+impl Attention {
+    /// The longest first sentence that is taken as the heading.
+    const TITLE_LIMIT: usize = 48;
+
+    /// A request with the words the page shows: a short first sentence is
+    /// the heading (`Restart the phone now.`), anything else gets a
+    /// general one.
+    pub fn of(serial: u64, said: &str) -> Self {
+        let (title, text) = match said.split_once(". ") {
+            Some((first, rest)) if first.chars().count() <= Self::TITLE_LIMIT => (first, rest),
+            _ => ("Windows Phone Internals waits for you", said),
+        };
+        Attention {
+            serial,
+            title: title.to_owned(),
+            text: text.to_owned(),
+        }
+    }
+}
+
+/// What a front end does about [`Frame::attention`] when it has a new frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tell<'a> {
+    /// A request the user was not told about yet: notify, and ask for
+    /// attention for the window.
+    Start(&'a Attention),
+    /// The request is over: take the notification away again.
+    Stop,
+    /// Nothing changed.
+    Keep,
+}
+
+/// Which request a front end told the user about, so that each one is told
+/// once and taken away once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Told {
+    serial: u64,
+    asking: bool,
+}
+
+impl Told {
+    /// What to do for the frame that is shown now.
+    pub fn next<'a>(&mut self, attention: Option<&'a Attention>) -> Tell<'a> {
+        match attention {
+            Some(attention) if attention.serial != self.serial => {
+                self.serial = attention.serial;
+                self.asking = true;
+                Tell::Start(attention)
+            }
+            None if std::mem::take(&mut self.asking) => Tell::Stop,
+            _ => Tell::Keep,
+        }
+    }
+
+    /// Whether a request is told at the moment.
+    pub fn asking(&self) -> bool {
+        self.asking
+    }
 }
 
 /// The phone that is worked with, in one line.
@@ -751,6 +830,8 @@ pub enum Input {
     DumpPartition(String),
     /// Whether only the needed part of an FFU file is downloaded. A flag.
     DownloadPartial,
+    /// Whether how custom flashes go is shared with other users. A flag.
+    ShareFlashResults,
     /// Whether the search result at this place is ticked. A flag.
     FoundFile(usize),
     /// "I have read this" of an assistant. A flag.
@@ -831,6 +912,7 @@ impl Input {
             Input::DumpCompress => Command::SetDumpCompress(flag()?),
             Input::DumpPartition(name) => Command::SetDumpPartition(name.clone(), flag()?),
             Input::DownloadPartial => lumiadb(LumiadbCommand::SetPartial(flag()?)),
+            Input::ShareFlashResults => lumiadb(LumiadbCommand::SetShare(flag()?)),
             Input::FoundFile(place) => lumiadb(LumiadbCommand::Select(*place, flag()?)),
             Input::AssistantRead => Command::Assistant(AssistantCommand::SetRead(flag()?)),
             Input::ProductType => lumiadb(LumiadbCommand::SetProductType(text()?)),

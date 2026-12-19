@@ -71,9 +71,12 @@ fn facts(spec_b: bool, repository: bool) -> UnlockFacts {
         root_key_hash: Some(ROOT_KEY_HASH.to_owned()),
         boot_loader_unlocked: false,
         already_unlocked: false,
+        unlock_stopped: false,
+        engineering_sbl3: false,
         profile_ffu: repository.then(|| PathBuf::from("repo/RM976_3058.50000.ffu")),
         profile_supported: repository.then_some(true),
         donor_ffu: None,
+        loaders: None,
         programmer: repository.then(|| PathBuf::from("repo/RM976_ede.hex")),
         recovery_ffu: repository,
     }
@@ -575,6 +578,28 @@ fn every_state_of_the_firmware_lines() {
         button(&loaders, "Choose a folder...").does,
         Does::Choose(FileChoice::Loaders)
     );
+    // They come with the firmware download.
+    assert_eq!(
+        button(&loaders, "Download from LumiaDB").does,
+        Does::Command(Command::Page(PageCommand::DownloadStockFfu))
+    );
+    // The folder that the download filled is taken, until the user
+    // chooses another.
+    let found = read(UnlockFacts {
+        loaders: Some(PathBuf::from("repo/RM-825")),
+        ..facts(false, true)
+    });
+    let line_found = line(&found, Task::Unlock, CheckItem::EmergencyFiles);
+    assert_eq!(line_found.state, LineState::Done);
+    assert!(
+        line_found
+            .explanation
+            .ends_with(", from the download folder."),
+        "{}",
+        line_found.explanation
+    );
+    assert!(line_found.buttons.is_empty());
+    assert_eq!(found.loaders(), Some(&PathBuf::from("repo/RM-825")));
     spec_a.command(Command::Page(PageCommand::ChooseLoaders(PathBuf::from(
         "loaders",
     ))));
@@ -605,6 +630,97 @@ fn every_state_of_the_firmware_lines() {
             CheckItem::DiskAccess,
             CheckItem::StockFfu
         ]
+    );
+}
+
+/// A phone whose unlock stopped between its two flashes has BACKUP_EFIESP,
+/// which the original takes for a phone that was unlocked before. The check
+/// says what it is, and the boot loader does not count as unlocked.
+#[test]
+fn an_unlock_that_stopped_half_way_is_named_in_the_check() {
+    let stopped = read(UnlockFacts {
+        already_unlocked: true,
+        unlock_stopped: true,
+        ..facts(true, true)
+    });
+    let phone = line(&stopped, Task::Unlock, CheckItem::PhoneRead);
+    assert!(
+        phone
+            .explanation
+            .ends_with("An earlier unlock of this phone stopped half way."),
+        "{}",
+        phone.explanation
+    );
+    assert!(!phone.explanation.contains("unlocked before"));
+    assert_eq!(
+        stopped.boot_loader_line(),
+        "An unlock of the boot loader stopped half way."
+    );
+
+    let before = read(UnlockFacts {
+        already_unlocked: true,
+        ..facts(true, true)
+    });
+    let phone = line(&before, Task::Unlock, CheckItem::PhoneRead);
+    assert!(
+        phone
+            .explanation
+            .ends_with("The phone was unlocked before."),
+        "{}",
+        phone.explanation
+    );
+    assert_eq!(before.boot_loader_line(), "The boot loader is unlocked.");
+
+    // An older phone that this tool unlocked with its own SBL3: the check
+    // says that it has no root access, and the root access page does not
+    // start (the Lumia 820 of 2026-12-15).
+    let mut older = read(UnlockFacts {
+        already_unlocked: true,
+        boot_loader_unlocked: true,
+        ..facts(false, true)
+    });
+    let phone = line(&older, Task::Unlock, CheckItem::PhoneRead);
+    assert!(
+        phone.explanation.ends_with(&format!(
+            "The phone was unlocked before. {}",
+            wpi_app::content::UNLOCKED_WITHOUT_ENGINEERING_SBL3
+        )),
+        "{}",
+        phone.explanation
+    );
+    let root_start = |state: &AppState| {
+        let mut state = state.clone();
+        state.command(Command::Navigate(Screen::EnableRootAccess));
+        wpi_app::ui::frame(&state)
+            .page
+            .cards
+            .iter()
+            .flat_map(|card| &card.items)
+            .filter_map(|item| match item {
+                wpi_app::ui::Item::Buttons(row) => Some(row.buttons.clone()),
+                _ => None,
+            })
+            .flatten()
+            .find(|button| button.label == "Unlock phone")
+            .expect("the start button")
+    };
+    let start = root_start(&older);
+    assert!(!start.enabled);
+    assert_eq!(
+        start.why_disabled.as_deref(),
+        Some(wpi_app::content::NO_ROOT_ON_THIS_PHONE)
+    );
+    // With an engineering SBL3 it has root access.
+    older.unlock.facts.as_mut().unwrap().engineering_sbl3 = true;
+    let phone = line(&older, Task::Unlock, CheckItem::PhoneRead);
+    assert!(
+        phone
+            .explanation
+            .ends_with("The phone was unlocked before.")
+    );
+    assert_ne!(
+        root_start(&older).why_disabled.as_deref(),
+        Some(wpi_app::content::NO_ROOT_ON_THIS_PHONE)
     );
 }
 
@@ -742,6 +858,59 @@ fn ready() -> AppState {
 }
 
 #[test]
+fn a_phone_unlocked_before_is_unlocked_again_only_on_purpose() {
+    // The Lumia 820 of 2026-12-15: Spec A, unlocked with its own SBL3.
+    let mut state = read(UnlockFacts {
+        already_unlocked: true,
+        boot_loader_unlocked: true,
+        ..facts(false, true)
+    });
+    state.command(Command::Navigate(Screen::UnlockAssistant));
+    state.apply(Event::RawAccess(Ok(())));
+    let AssistantBody::Check(check) = state.assistant_page(Task::Unlock).body else {
+        panic!("not the check");
+    };
+    assert!(check.ready, "{check:#?}");
+    assert_eq!(
+        check.summary,
+        format!(
+            "{} {}",
+            wpi_app::content::UNLOCKED_ALREADY,
+            wpi_app::content::UNLOCK_AGAIN_SAME_SBL3
+        )
+    );
+    assert_eq!(check.next.label, "Unlock again anyway");
+    assert!(check.next.enabled);
+
+    // With an engineering SBL3 chosen, unlocking again changes something.
+    let mut with_sbl3 = state.clone();
+    with_sbl3.unlock.sbl3 = Some(PathBuf::from("engineering-sbl3.bin"));
+    let AssistantBody::Check(check) = with_sbl3.assistant_page(Task::Unlock).body else {
+        panic!("not the check");
+    };
+    assert_eq!(check.summary, wpi_app::content::UNLOCKED_ALREADY);
+
+    // The confirmation says it at the top.
+    assistant(&mut state, AssistantCommand::Continue);
+    let AssistantBody::Confirm(confirm) = state.assistant_page(Task::Unlock).body else {
+        panic!("not the confirmation");
+    };
+    assert!(
+        confirm
+            .no_return
+            .starts_with("The boot loader is unlocked already, and this unlocks it again. Step"),
+        "{}",
+        confirm.no_return
+    );
+
+    // A first unlock reads as before.
+    let AssistantBody::Check(check) = ready().assistant_page(Task::Unlock).body else {
+        panic!("not the check");
+    };
+    assert_eq!(check.next.label, "Continue");
+}
+
+#[test]
 fn the_confirmation_wants_the_tick_and_sends_what_the_page_sends() {
     let mut state = ready();
     let AssistantBody::Check(check) = state.assistant_page(Task::Unlock).body else {
@@ -764,7 +933,7 @@ fn the_confirmation_wants_the_tick_and_sends_what_the_page_sends() {
         confirm
             .way_back
             .iter()
-            .any(|line| line.contains("not been proven on real phones"))
+            .any(|line| line.contains("only a few real phones"))
     );
     assert!(!confirm.start.enabled);
     assert_eq!(
@@ -839,7 +1008,6 @@ fn the_work_is_told_in_steps() {
     assert_eq!(step.fraction, Some(0.25));
     assert!(step.do_now.is_some());
     assert!(step.rules.iter().any(|rule| rule.contains("Do not unplug")));
-    assert_eq!(step.log.does, Does::Command(Command::SetShowLog(true)));
     // A line that is not known keeps the step.
     state.apply(Event::Step("Something new".to_owned()));
     assert_eq!(state.assistant.phase, 2);
@@ -863,6 +1031,34 @@ fn the_end_says_what_the_phone_is_and_what_to_do() {
     let labels: Vec<&str> = end.buttons.iter().map(|b| b.label.as_str()).collect();
     assert!(labels.contains(&"Enable root access..."));
     assert!(labels.contains(&"Back to Home"));
+
+    // An older phone unlocked with its own SBL3 has no mass storage mode,
+    // so it is not sent to root access.
+    let mut spec_a = done.clone();
+    spec_a.assistant.spec_b = false;
+    spec_a.unlock.sbl3 = None;
+    let AssistantBody::Finished(end) = spec_a.assistant_page(Task::Unlock).body else {
+        panic!("not finished");
+    };
+    assert!(
+        end.next
+            .contains(&wpi_app::content::ROOT_NEEDS_ENGINEERING_SBL3)
+    );
+    assert!(
+        !end.buttons
+            .iter()
+            .any(|button| button.label == "Enable root access...")
+    );
+    // With an engineering SBL3 it has.
+    spec_a.unlock.sbl3 = Some(PathBuf::from("engineering-sbl3.bin"));
+    let AssistantBody::Finished(end) = spec_a.assistant_page(Task::Unlock).body else {
+        panic!("not finished");
+    };
+    assert!(
+        end.buttons
+            .iter()
+            .any(|button| button.label == "Enable root access...")
+    );
 
     // Stopped before the first change.
     let mut early = working();
@@ -895,15 +1091,7 @@ fn the_end_says_what_the_phone_is_and_what_to_do() {
     assert!(changed.contains("The phone was changed"));
     assert!(end.next.iter().any(|line| line.contains("stock FFU")));
     let labels: Vec<&str> = end.buttons.iter().map(|b| b.label.as_str()).collect();
-    assert_eq!(
-        labels,
-        [
-            "Copy the log",
-            "Show the log",
-            "Check again",
-            "Back to Home"
-        ]
-    );
+    assert_eq!(labels, ["Copy the log", "Check again", "Back to Home"]);
     assert_eq!(end.buttons[0].does, Does::CopyLog);
 
     // Back to the check, then Home.

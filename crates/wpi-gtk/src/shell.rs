@@ -14,7 +14,9 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use wpi_app::model::{AppState, Command, Screen};
-use wpi_app::ui::{self, Action, DialogMode, Effect, FileDialog, Frame, Value};
+use wpi_app::ui::{
+    self, Action, Attention, DialogMode, Effect, FileDialog, Frame, Tell, Told, Value,
+};
 use wpi_app::{Options, Session};
 
 use crate::common::Sender;
@@ -24,6 +26,10 @@ use crate::{APP_ID, text};
 /// How often the session is looked at while something runs in the
 /// background, in addition to the wake-ups.
 const TICK: Duration = Duration::from_millis(250);
+
+/// The name of the one notification of the program: a new request takes
+/// the place of the one before.
+const NOTIFICATION: &str = "restart-the-phone";
 
 /// The program in its window.
 pub struct Shell {
@@ -40,6 +46,13 @@ pub struct Shell {
     waiting: RefCell<Option<adw::Dialog>>,
     /// When set, effects are kept here instead of carried out, for tests.
     kept: RefCell<Option<Vec<Effect>>>,
+    /// The application, for its notifications.
+    application: gio::Application,
+    /// Whether the user is told with a notification of the desktop what the
+    /// session waits for. The real program does; the tests do not.
+    notifies: Cell<bool>,
+    /// The request the user was told about.
+    told: Cell<Told>,
 }
 
 impl Shell {
@@ -70,6 +83,9 @@ impl Shell {
                 finished: Cell::new(false),
                 waiting: RefCell::new(None),
                 kept: RefCell::new(None),
+                application: application.clone().upcast::<gtk::Application>().upcast(),
+                notifies: Cell::new(false),
+                told: Cell::new(Told::default()),
             }
         });
         {
@@ -171,7 +187,38 @@ impl Shell {
             session.frame()
         };
         self.ui.show(&frame);
+        self.tell(frame.attention.as_ref());
         *self.frame.borrow_mut() = Some(frame);
+    }
+
+    /// Lets the shell tell the user with notifications of the desktop what
+    /// the session waits for.
+    pub fn notify_user(&self, on: bool) {
+        self.notifies.set(on);
+    }
+
+    /// Tells the user outside the window what the session waits for: to
+    /// restart the phone by hand. Someone who started an unlock and went on
+    /// with other work does not look at the page. Each request is one
+    /// notification, which is taken away when the request is over.
+    fn tell(&self, attention: Option<&Attention>) {
+        let mut told = self.told.get();
+        let what = told.next(attention);
+        self.told.set(told);
+        if !self.notifies.get() {
+            return;
+        }
+        match what {
+            Tell::Start(attention) => {
+                let notification = gio::Notification::new(&attention.title);
+                notification.set_body(Some(&attention.text));
+                notification.set_priority(gio::NotificationPriority::Urgent);
+                self.application
+                    .send_notification(Some(NOTIFICATION), &notification);
+            }
+            Tell::Stop => self.application.withdraw_notification(NOTIFICATION),
+            Tell::Keep => {}
+        }
     }
 
     /// Gives the session what the user did, carries out what comes back, and
@@ -436,6 +483,7 @@ pub fn run(options: Options) -> ExitCode {
             return;
         };
         let started = Shell::start(application, options);
+        started.notify_user(true);
         install_actions(application, &started);
         started.ui().window().present();
         *shell.borrow_mut() = Some(started);
