@@ -4,6 +4,8 @@ A Rust port of [Windows Phone Internals](https://github.com/ReneLergner/WPintern
 
 The goal is to have it running on Windows, Linux and macOS, with its parts usable as separate Rust libraries. It is ported from the C# code of [my fork](https://github.com/balcsida/WPinternals) (branch `unified`).
 
+![wpi-gtk on Linux showing the info of a Lumia 640 in normal mode, with the log below](docs/wpi-gtk.png)
+
 ## This is very-very alpha at the moment
 
 Nothing that writes to a phone has been run on real hardware yet. The only thing that worked on a real phone so far is reading its info (a Lumia 640 in normal mode, on macOS). Everything else was tested on simulated phones and on firmware image files only.
