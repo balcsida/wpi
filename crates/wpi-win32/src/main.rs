@@ -37,6 +37,8 @@ fn main() -> ExitCode {
     // The library is still used, so that the checks of the pure parts run
     // everywhere.
     let _ = wpi_win32::plan::RESTART_LABEL;
-    eprintln!("wpi-win32 is the interface for Windows. Use wpi-gtk or wpi-gui on this system.");
+    eprintln!(
+        "wpi-win32 is the interface for Windows. Use wpi-gtk on Linux, or the wpi command line tool."
+    );
     ExitCode::FAILURE
 }

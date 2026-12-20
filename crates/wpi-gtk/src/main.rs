@@ -32,6 +32,6 @@ fn main() -> ExitCode {
     // The library is still used, so that the checks of the pure parts run
     // everywhere.
     let _ = wpi_gtk::APP_ID;
-    eprintln!("wpi-gtk is the interface for Linux. Use wpi-gui on this system.");
+    eprintln!("wpi-gtk is the interface for Linux. Use the wpi command line tool on this system.");
     ExitCode::FAILURE
 }

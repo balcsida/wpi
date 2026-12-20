@@ -690,25 +690,6 @@ pub const ABOUT: &[Block] = &[
     Block::Para(&[Text(
         "Many thanks to X-Shadow, Cotulla, Rafael Rivera, Ultrashot and Gustave Monce for having enlighting discussions about Windows Mobile.",
     )]),
-    Block::Para(&[Text("This software uses the following libraries:")]),
-    Block::Bullets(&[
-        &[
-            Text("egui and eframe by Emil Ernerfeldt ("),
-            L(
-                "license",
-                Link::Url("https://github.com/emilk/egui/blob/main/LICENSE-MIT"),
-            ),
-            Text(")"),
-        ],
-        &[
-            Text("rfd by Bartłomiej Maryńczak ("),
-            L(
-                "license",
-                Link::Url("https://github.com/PolyMeilex/rfd/blob/master/LICENSE"),
-            ),
-            Text(")"),
-        ],
-    ]),
     Block::Para(&[Text(
         "The original program for Windows used WinUSBNet by Thomas Bleeker, Prism by Microsoft patterns & practices, the 7-zip LZMA SDK by Igor Pavlov and DiscUtils by Kenneth Bell.",
     )]),

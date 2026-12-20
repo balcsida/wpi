@@ -2,7 +2,7 @@
 //! overlay and the states of the controls that differ.
 //!
 //! The tests of the frames, the fixtures for the front ends in other
-//! languages and the pictures of the egui app are all made from these. They
+//! languages and the pictures of the apps are all made from these. They
 //! are built in memory, without a background thread, and they are the same
 //! on every run and every system: the paths in them are invented, and
 //! nothing in them comes from the clock.

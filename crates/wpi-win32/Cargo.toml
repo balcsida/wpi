@@ -12,7 +12,7 @@ build = "build.rs"
 name = "wpi-win32"
 path = "src/main.rs"
 
-# The screen without any toolkit: the same data that wpi-gui and wpi-gtk draw.
+# The screen without any toolkit: the same data that wpi-gtk and the macOS app draw.
 [dependencies]
 wpi-app.workspace = true
 

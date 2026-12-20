@@ -11,7 +11,7 @@ repository.workspace = true
 name = "wpi-gtk"
 path = "src/main.rs"
 
-# The screen without any toolkit: the same data that wpi-gui draws.
+# The screen without any toolkit: the same data that wpi-win32 and the macOS app draw.
 [dependencies]
 wpi-app.workspace = true
 
