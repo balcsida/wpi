@@ -1,7 +1,7 @@
 name: Release
 
-# Builds wpi and wpi-gui for Windows, Linux and macOS (and wpi-win32 for
-# Windows, wpi-gtk for Linux, WPInternals.app for macOS) when a release (or a
+# Builds wpi for Windows, Linux and macOS (and wpi-win32 for Windows,
+# wpi-gtk for Linux, WPInternals.app for macOS) when a release (or a
 # prerelease) is published, and attaches the archives to it. Started by hand
 # it only builds, and keeps the archives as artifacts of the run.
 on:
@@ -64,7 +64,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgtk-4-dev libadwaita-1-dev
+          sudo apt-get install -y pkg-config libgtk-4-dev libadwaita-1-dev
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -75,12 +75,12 @@ jobs:
         run: |
           for target in $TARGETS; do
             if [ "$RUNNER_OS" = Linux ]; then
-              cargo build --release --locked -p wpi-cli -p wpi-gui -p wpi-gtk --target "$target"
+              cargo build --release --locked -p wpi-cli -p wpi-gtk --target "$target"
             elif [ "$RUNNER_OS" = macOS ]; then
               # wpi-app has wpi-backend, the program that the macOS app starts.
-              cargo build --release --locked -p wpi-cli -p wpi-gui -p wpi-app --target "$target"
+              cargo build --release --locked -p wpi-cli -p wpi-app --target "$target"
             else
-              cargo build --release --locked -p wpi-cli -p wpi-gui -p wpi-win32 --target "$target"
+              cargo build --release --locked -p wpi-cli -p wpi-win32 --target "$target"
             fi
           done
 
@@ -91,14 +91,14 @@ jobs:
           mkdir -p "dist/$name"
           case "$RUNNER_OS" in
             Windows)
-              cp "target/$TARGETS/release/wpi.exe" "target/$TARGETS/release/wpi-gui.exe" "target/$TARGETS/release/wpi-win32.exe" "dist/$name/"
+              cp "target/$TARGETS/release/wpi.exe" "target/$TARGETS/release/wpi-win32.exe" "dist/$name/"
               ;;
             Linux)
-              cp "target/$TARGETS/release/wpi" "target/$TARGETS/release/wpi-gui" "target/$TARGETS/release/wpi-gtk" "dist/$name/"
+              cp "target/$TARGETS/release/wpi" "target/$TARGETS/release/wpi-gtk" "dist/$name/"
               cp packaging/linux/* "dist/$name/"
               ;;
             macOS)
-              for binary in wpi wpi-gui; do
+              for binary in wpi; do
                 lipo -create -output "dist/$name/$binary" \
                   "target/aarch64-apple-darwin/release/$binary" \
                   "target/x86_64-apple-darwin/release/$binary"

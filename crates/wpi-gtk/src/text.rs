@@ -237,8 +237,6 @@ fn collect_doc(doc: &Doc, out: &mut Credits, paragraphs: &mut Vec<String>) {
                 links(spans, out);
                 paragraphs.push(plain(spans));
             }
-            // The libraries of the egui app are not the libraries of this
-            // one, so the list is left out.
             _ => {}
         }
     }

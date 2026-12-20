@@ -27,9 +27,8 @@ What I know is missing or untested:
 ## What is in it
 
 - `wpi`, a command line tool with the commands of the original: `flash-ffu`, `unlock-bootloader`, `relock-phone`, `enable-root-access`, `backup`, `switch-mode` and so on. `wpi --help` lists all of them. The original names work as aliases, e.g. `flashffu`.
-- `wpi-gui`, a graphical interface built with [egui](https://github.com/emilk/egui).
-- `wpi-gtk`, a Linux interface built with GTK 4 and libadwaita. It draws the same screens as `wpi-gui` with the controls of GNOME.
-- `wpi-win32`, a Windows interface built with the controls of Windows itself. It draws the same screens as `wpi-gui` in a small program that needs nothing installed.
+- `wpi-gtk`, a Linux interface built with GTK 4 and libadwaita. It draws the screens with the controls of GNOME.
+- `wpi-win32`, a Windows interface built with the controls of Windows itself. It draws the same screens as `wpi-gtk` in a small program that needs nothing installed.
 - `macos/`, a macOS interface built with SwiftUI. It starts `wpi-backend`, which does the work, and draws what that describes.
 - The libraries below, one crate each.
 
@@ -59,7 +58,6 @@ What I know is missing or untested:
 | `wpi-bytes` | Byte helpers shared by the other crates |
 | `wpi-test-oracle` | Test support for the reference data, see below |
 | `wpi-cli` | The `wpi` command line tool |
-| `wpi-gui` | The graphical interface |
 | `wpi-gtk` | The Linux interface, with GTK 4 and libadwaita |
 | `wpi-win32` | The Windows interface, with the common controls of Windows |
 
@@ -75,7 +73,7 @@ xattr -dr com.apple.quarantine <folder>
 
 ## Getting firmware
 
-The firmware images come from [LumiaDB](https://lumiadb.com), which keeps the Lumia firmware that Microsoft no longer hosts. In `wpi-gui` this is the Download page. On the command line:
+The firmware images come from [LumiaDB](https://lumiadb.com), which keeps the Lumia firmware that Microsoft no longer hosts. In the apps this is the Download page. On the command line:
 
 ```
 wpi lumiadb-search --product-type RM-1077
@@ -95,16 +93,16 @@ You need Rust 1.92 or newer.
 cargo build --release
 ```
 
-This gives you `target/release/wpi` and `target/release/wpi-gui`.
+This gives you `target/release/wpi`, and the app of your system (see below).
 
 Two things you can try without a phone:
 
 ```
-wpi-gui --demo
+wpi-gtk --demo
 wpi show-ffu <image.ffu>
 ```
 
-`wpi-gui --demo` starts the interface with a simulated Lumia and a disk in memory, so you can look around without touching anything. Without `--demo` it talks to the phone that is plugged in.
+`--demo` starts an app with a simulated Lumia and a disk in memory, so you can look around without touching anything. Without `--demo` it talks to the phone that is plugged in.
 
 Linux app: `wpi-gtk` needs the development packages of GTK 4.14 and libadwaita 1.5 or newer. On Ubuntu 24.04 and Debian:
 
@@ -145,7 +143,7 @@ Everything that reads or writes the disk of a phone in mass storage mode needs a
 
 ## When it can't read your phone
 
-`wpi devices --verbose` lists the USB interfaces of the phone and marks the one the tool would use. It opens the phone to read its descriptors and sends nothing else. Please attach its output if you open an issue. In `wpi-gui` the Copy button of the log panel copies the whole log.
+`wpi devices --verbose` lists the USB interfaces of the phone and marks the one the tool would use. It opens the phone to read its descriptors and sends nothing else. Please attach its output if you open an issue. In the apps the Copy button of the log panel copies the whole log.
 
 A running phone has several USB interfaces and only one of them answers. The tool asks the phone which one it is, and takes the last vendor-specific one if the phone doesn't tell. If that is the wrong one for your phone, you can set the number by hand with the `WPI_CARE_INTERFACE` environment variable:
 
