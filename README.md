@@ -24,6 +24,7 @@ What I know is missing or untested:
 - On macOS the unlock needs the disk of the phone in mass storage mode, and for that administrator rights and Full Disk Access. The tool checks both before it writes anything. The app asks for them; run `wpi` with `sudo`, in a terminal that has Full Disk Access.
 - On macOS the Lumia 1520 could not be switched out of mass storage mode by the app. Hold its power button for about 10 seconds instead, until it vibrates.
 - Flashing MMOS is not ported. The Patcher is not ported either.
+- When the unlock assistant reads a phone in emergency download mode, a boot ROM that speaks Sahara (a Lumia 550 has one) is asked in Sahara for the hash of its root key, the serial number of its chip and its hardware ID. The original asks every phone in the older protocol there; a Lumia 550 took no more packets after that until it was restarted. The Sahara questions never ran on a phone.
 - Sharing flashing profiles is off until you tick it on the Download page. Looking a profile up and sending a report were both tried against the real service. The command line does not share or look up anything.
 - A backup archive can't be flashed back as a custom ROM. The original has the same problem.
 

@@ -40,5 +40,5 @@ pub use firehose::{
 };
 pub use flasher::{Flasher, sector_count};
 pub use frame::{FrameError, decode_frame, encode_frame};
-pub use sahara::{EndOfImage, Sahara, SaharaCommand, SaharaHello, SaharaMode};
+pub use sahara::{ChipInfo, EndOfImage, Sahara, SaharaCommand, SaharaHello, SaharaMode};
 pub use serial::{DEFAULT_RESPONSE_SIZE, QualcommSerial, SERIAL_PORT_TIMEOUT};

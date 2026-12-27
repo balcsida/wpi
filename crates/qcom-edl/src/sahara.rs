@@ -21,7 +21,10 @@ const MAX_BUFFER_SIZE: u32 = 0x7FFF_FFC7;
 /// Size of a root key hash (SHA-256).
 const HASH_SIZE: usize = 0x20;
 
-/// The client command that asks for the hashes of the root keys.
+/// The client commands of command mode that only read: the serial number of
+/// the chip, its hardware ID and the hashes of the root keys.
+const EXECUTE_READ_SERIAL_NUMBER: u32 = 1;
+const EXECUTE_READ_HARDWARE_ID: u32 = 2;
 const EXECUTE_READ_ROOT_KEY_HASHES: u32 = 3;
 
 /// The packets of Sahara, by the number in their first four bytes.
@@ -203,6 +206,19 @@ impl ImageSource for File {
     }
 }
 
+/// What the boot ROM tells about the chip of the phone in command mode. The
+/// serial number and the hardware ID are the bytes as the phone sent them:
+/// numbers with the lowest byte first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChipInfo {
+    /// The hashes of the root keys that the phone accepts a programmer from.
+    pub root_key_hashes: Vec<[u8; HASH_SIZE]>,
+    /// The serial number of the chip.
+    pub serial_number: Option<Vec<u8>>,
+    /// The hardware ID of the chip.
+    pub hardware_id: Option<Vec<u8>>,
+}
+
 /// A conversation in Sahara.
 #[derive(Debug)]
 pub struct Sahara<'a, T> {
@@ -258,7 +274,20 @@ impl<'a, T: Transport> Sahara<'a, T> {
     /// a multiple of 32 gives the whole hashes only, and a length below 32
     /// gives an empty list.
     pub fn get_rkhs(&mut self) -> Result<Vec<[u8; HASH_SIZE]>> {
-        let request = EXECUTE_READ_ROOT_KEY_HASHES.to_le_bytes();
+        let (size, data) = self.execute(EXECUTE_READ_ROOT_KEY_HASHES)?;
+        data.get(..size / HASH_SIZE * HASH_SIZE)
+            .ok_or_else(|| short(&data, size / HASH_SIZE * HASH_SIZE))?
+            .as_chunks::<HASH_SIZE>()
+            .0
+            .iter()
+            .map(|hash| Ok(*hash))
+            .collect()
+    }
+
+    /// Runs a client command of a phone that is in command mode. Gives the
+    /// length that the phone announced and what it sent.
+    fn execute(&mut self, command: u32) -> Result<(usize, Vec<u8>)> {
+        let request = command.to_le_bytes();
         self.serial
             .send_data(&command_packet(SaharaCommand::ExecuteRequest, &request))?;
         let response = self.expect_packet(SaharaCommand::ExecuteResponse)?;
@@ -270,28 +299,55 @@ impl<'a, T: Transport> Sahara<'a, T> {
             return Err(Error::TooLarge(length));
         }
         let size = usize::try_from(length).map_err(|_| Error::TooLarge(length))?;
-        let data = self.serial.get_response_sized(None, size)?;
+        Ok((size, self.serial.get_response_sized(None, size)?))
+    }
 
-        data.get(..size / HASH_SIZE * HASH_SIZE)
-            .ok_or_else(|| short(&data, size / HASH_SIZE * HASH_SIZE))?
-            .as_chunks::<HASH_SIZE>()
-            .0
-            .iter()
-            .map(|hash| Ok(*hash))
-            .collect()
+    /// Waits for the hello of the phone and switches it to command mode.
+    fn enter_command_mode(&mut self) -> Result<()> {
+        self.receive_hello()?;
+        self.serial
+            .send_data(&hello_response_packet(SaharaMode::Command))?;
+        self.expect_packet(SaharaCommand::CommandReady)?;
+        Ok(())
     }
 
     /// Waits for the hello of the phone, switches it to command mode and
     /// asks for the hash of its first root key. Port of `GetRKH`.
     pub fn get_rkh(&mut self) -> Result<[u8; HASH_SIZE]> {
-        self.receive_hello()?;
-        self.serial
-            .send_data(&hello_response_packet(SaharaMode::Command))?;
-        self.expect_packet(SaharaCommand::CommandReady)?;
+        self.enter_command_mode()?;
         self.get_rkhs()?
             .first()
             .copied()
             .ok_or(Error::NoRootKeyHash)
+    }
+
+    /// Waits for the hello of the phone, asks in command mode what the boot
+    /// ROM tells about the chip, and switches back to the mode in which the
+    /// phone waits for an image. The phone says hello again after that. That
+    /// hello is not read here: what comes next, such as a programmer, starts
+    /// as it does on a phone that was just connected.
+    ///
+    /// This is not in the original, which asks for the root key hash only
+    /// and leaves the phone in command mode.
+    ///
+    /// The hashes have to come. The serial number and the hardware ID are
+    /// asked for after them, and what does not come is left out: a boot ROM
+    /// that does not know a command takes no more commands after it.
+    pub fn chip_info(&mut self) -> Result<ChipInfo> {
+        self.enter_command_mode()?;
+        let root_key_hashes = self.get_rkhs()?;
+        let serial_number = self.execute(EXECUTE_READ_SERIAL_NUMBER).ok();
+        let hardware_id = serial_number
+            .as_ref()
+            .and_then(|_| self.execute(EXECUTE_READ_HARDWARE_ID).ok());
+        let pending = (SaharaMode::ImageTransferPending as u32).to_le_bytes();
+        self.serial
+            .send_data(&command_packet(SaharaCommand::SwitchMode, &pending))?;
+        Ok(ChipInfo {
+            root_key_hashes,
+            serial_number: serial_number.map(|(_, data)| data),
+            hardware_id: hardware_id.map(|(_, data)| data),
+        })
     }
 
     /// Waits for the hello of the phone and hands it the parts of `image`
@@ -621,6 +677,53 @@ mod tests {
                 data: hashes
             })
         );
+    }
+
+    #[test]
+    fn the_chip_is_asked_and_the_phone_is_left_to_say_hello_again() {
+        let hashes: Vec<u8> = (0..0x20).collect();
+        let mut phone = ScriptedTransport::new([
+            hello(),
+            packet(0x0B, &[]),
+            packet(0x0E, &[3, 0x20]),
+            hashes.clone(),
+            packet(0x0E, &[1, 4]),
+            vec![0x8C, 0xDC, 0x4C, 0x5B],
+            packet(0x0E, &[2, 8]),
+            vec![1, 2, 3, 4, 5, 6, 7, 8],
+            // The hello after the switch, which is for whoever comes next.
+            hello(),
+        ]);
+        let mut serial = QualcommSerial::new(&mut phone);
+        let info = Sahara::new(&mut serial).chip_info().unwrap();
+        assert_eq!(info.root_key_hashes[0][..], hashes[..]);
+        assert_eq!(info.serial_number, Some(vec![0x8C, 0xDC, 0x4C, 0x5B]));
+        assert_eq!(info.hardware_id, Some(vec![1, 2, 3, 4, 5, 6, 7, 8]));
+        assert_eq!(
+            phone.written().last().unwrap(),
+            &[0x0C, 0, 0, 0, 0x0C, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(phone.unread(), 1, "the new hello is not read");
+    }
+
+    #[test]
+    fn a_boot_rom_without_a_serial_number_still_gives_its_hashes() {
+        // It answers the question it does not know with the end of the
+        // transfer, and is not asked anything more.
+        let mut phone = ScriptedTransport::new([
+            hello(),
+            packet(0x0B, &[]),
+            packet(0x0E, &[3, 0x20]),
+            vec![0xAA; 0x20],
+            packet(0x04, &[13, 1]),
+        ]);
+        let mut serial = QualcommSerial::new(&mut phone);
+        let info = Sahara::new(&mut serial).chip_info().unwrap();
+        assert_eq!(info.root_key_hashes, [[0xAA; 0x20]]);
+        assert_eq!(info.serial_number, None);
+        assert_eq!(info.hardware_id, None);
+        let asked: Vec<u8> = phone.written().iter().map(|packet| packet[8]).collect();
+        assert_eq!(asked[1..], [3, 3, 1, 0], "the hardware ID is not asked for");
     }
 
     #[test]
