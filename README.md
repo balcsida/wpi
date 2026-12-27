@@ -25,7 +25,7 @@ What I know is missing or untested:
 - On macOS the Lumia 1520 could not be switched out of mass storage mode by the app. Hold its power button for about 10 seconds instead, until it vibrates.
 - Flashing MMOS is not ported. The Patcher is not ported either.
 - When the unlock assistant reads a phone in emergency download mode, a boot ROM that speaks Sahara (a Lumia 550 has one) is asked in Sahara for the hash of its root key, the serial number of its chip and its hardware ID. The original asks every phone in the older protocol there; a Lumia 550 took no more packets after that until it was restarted. The Sahara questions never ran on a phone.
-- Sharing flashing profiles is off until you tick it on the Download page. Looking a profile up and sending a report were both tried against the real service. The command line does not share or look up anything.
+- Sharing flashing profiles is on by default in the apps. They send how a custom flash went (phone type, platform ID, firmware versions, flashing settings, the result and a random number for your PC, but no serial number, IMEI or product code) to a service that I run. To turn it off, untick it on the Download page. The apps look up profiles that others shared also when it is off, which sends the platform ID and the firmware versions. Both work with the real service: a Lumia 550 has sent reports. The command line does not share or look up anything.
 - A backup archive can't be flashed back as a custom ROM. The original has the same problem.
 
 ## What is in it

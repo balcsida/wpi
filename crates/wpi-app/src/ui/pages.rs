@@ -1548,7 +1548,7 @@ fn download(state: &AppState) -> Vec<Card> {
     cards.push(card(
         "sharing",
         Some("Shared flashing profiles"),
-        share_items(state.lumiadb.share == Some(true)),
+        share_items(state.lumiadb.share),
     ));
     cards
 }

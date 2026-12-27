@@ -2127,45 +2127,39 @@ fn state_named_product_type(name: &str) -> String {
 }
 
 #[test]
-fn sharing_flashing_results_is_off_until_it_is_ticked() {
+fn sharing_flashing_results_is_on_until_it_is_unticked() {
     let mut state = given("download");
     let sharing = card(&frame(&state), "sharing").clone();
     assert_eq!(sharing.title.as_deref(), Some("Shared flashing profiles"));
     let share = check_of(&sharing.items, "share");
-    // Not answered yet counts as no.
-    assert_eq!(state.lumiadb.share, None);
-    assert!(!share.checked);
+    // Not answered yet counts as yes.
+    assert!(share.checked);
     assert!(
         text_of(&sharing.items, "share-hint")
             .text
-            .contains("Nothing is sent until you tick this.")
+            .contains("This is on by default; untick it and no results are sent.")
     );
     assert!(has_item(&sharing.items, "share-details"));
 
-    // The tick goes to the downloads, which store it.
-    let ticked = command_of(&share.action, Some(Value::Flag(true)));
+    // The choice goes to the downloads, which store it.
+    let unticked = command_of(&share.action, Some(Value::Flag(false)));
     assert_eq!(
-        ticked,
-        Command::Page(PageCommand::Lumiadb(LumiadbCommand::SetShare(true)))
+        unticked,
+        Command::Page(PageCommand::Lumiadb(LumiadbCommand::SetShare(false)))
     );
     assert_eq!(
-        state.command(ticked),
+        state.command(unticked),
         Some(crate::model::Request::Lumiadb(
-            crate::model::download::LumiadbRequest::SetShare(true)
+            crate::model::download::LumiadbRequest::SetShare(false)
         ))
     );
-    assert!(check_of(&card(&frame(&state), "sharing").items, "share").checked);
+    assert!(!check_of(&card(&frame(&state), "sharing").items, "share").checked);
 
-    // What is stored is what is shown: a choice that could not be saved
-    // does not stay ticked.
+    // What is stored is what is shown, also when a choice was not saved.
     state
         .lumiadb
-        .apply(crate::model::download::LumiadbEvent::Share(None));
-    assert!(!check_of(&card(&frame(&state), "sharing").items, "share").checked);
-    state
-        .lumiadb
-        .apply(crate::model::download::LumiadbEvent::Share(Some(false)));
-    assert!(!check_of(&card(&frame(&state), "sharing").items, "share").checked);
+        .apply(crate::model::download::LumiadbEvent::Share(true));
+    assert!(check_of(&card(&frame(&state), "sharing").items, "share").checked);
 }
 
 #[test]

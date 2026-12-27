@@ -1481,7 +1481,6 @@ fn shared_lookups_ask_what_the_original_asks() {
             };
             let client = SharedProfiles::new(&canned, version.as_str());
             let found = client.find(
-                &agreed(),
                 opt(&case["type"]),
                 opt(&case["platform"]),
                 opt(&case["phone"]),
@@ -1528,7 +1527,6 @@ fn shared_answers_are_read_as_by_the_original() {
             };
             let client = SharedProfiles::new(&canned, version.as_str());
             let found = client.find(
-                &agreed(),
                 opt(&record["type"]),
                 opt(&record["platform"]),
                 opt(&record["phone"]),
@@ -1653,18 +1651,14 @@ fn shared_reports_send_what_the_original_sends() {
 }
 
 #[test]
-fn nothing_is_shared_without_consent() {
-    // The original asks the service before every custom flash, also when the
-    // user said no to sharing. Here nothing leaves the PC without a stored yes.
+fn nothing_is_reported_after_a_no() {
     let canned = Canned::default();
     let client = SharedProfiles::new(&canned, "1.0");
-    for share in [None, Some(false)] {
+    {
         let mut settings = MemorySettings {
-            share_flash_results: share,
+            share_flash_results: Some(false),
             ..MemorySettings::default()
         };
-        let found = client.find(&settings, None, Some("P.1"), Some("1"), Some("2"));
-        assert_eq!(found.unwrap(), None);
         let report = FlashReport {
             phone_type: None,
             platform_id: Some("P.1"),

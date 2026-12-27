@@ -1106,7 +1106,7 @@ impl AppState {
             read_label: "I have read this",
             // Only the custom flash of the newer boot loader searches for a
             // flashing profile.
-            share: spec_b.then_some(self.lumiadb.share == Some(true)),
+            share: spec_b.then_some(self.lumiadb.share),
             start: Button::command(start, Command::Assistant(AssistantCommand::Start))
                 .enabled_if(possible && self.assistant.read),
             start_blocked,

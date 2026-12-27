@@ -3,9 +3,10 @@
 //! firmware, so that the next one can skip the search
 //! ([`wpi_repo::shared`]).
 //!
-//! Nothing goes to the service unless the user said yes to it, which is
-//! stored with the other settings of the user ([`Downloads`]). Without an
-//! answer the service is not asked either. What is sent is the product type
+//! Reports are sent until the user turns that off, which is stored with the
+//! other settings of the user ([`Downloads`]). None are sent after that, or
+//! while the settings cannot be read. Profiles are looked up in any case, by
+//! the platform ID and the firmware versions. A report has the product type
 //! and the platform ID of the phone, the two firmware versions, the settings
 //! of the flash and how it went, the version of this app and a random
 //! number that stands for this install. No serial number, no IMEI and no
@@ -64,9 +65,6 @@ impl ProfileSharing for Sharing {
         let Some(service) = self.downloads.service() else {
             return Ok(SharedLookup::NotAsked);
         };
-        if self.downloads.share_flash_results() != Some(true) {
-            return Ok(SharedLookup::NotAsked);
-        }
         // The service looks a profile up by all three.
         if !(given(phone.platform_id.as_deref())
             && given(phone.phone_firmware.as_deref())
@@ -74,14 +72,7 @@ impl ProfileSharing for Sharing {
         {
             return Ok(SharedLookup::NotAsked);
         }
-        // A copy of the answer, so that the settings are not locked while
-        // the service is asked.
-        let agreed = MemorySettings {
-            share_flash_results: Some(true),
-            ..MemorySettings::default()
-        };
         let found = SharedProfiles::new(&*service, APP_VERSION).find(
-            &agreed,
             phone.phone_type.as_deref(),
             phone.platform_id.as_deref(),
             phone.phone_firmware.as_deref(),
@@ -113,7 +104,7 @@ impl ProfileSharing for Sharing {
             if store
                 .share_flash_results()
                 .map_err(|error| error.to_string())?
-                != Some(true)
+                == Some(false)
             {
                 return Ok(false);
             }
@@ -199,30 +190,41 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_asked_or_sent_without_the_yes_of_the_user() {
+    fn after_the_no_of_the_user_profiles_are_only_looked_up() {
         let service = Arc::new(FakeService::default());
         let downloads = downloads(&service);
         let sharing = Sharing::of(&downloads);
         let phone = phone();
 
-        // Not answered yet counts as no.
-        assert_eq!(downloads.share_flash_results(), None);
-        assert_eq!(
-            sharing.find(&phone, Some("5.6.7.8")),
-            Ok(SharedLookup::NotAsked)
-        );
-        assert_eq!(sharing.report(&report(&phone, true)), Ok(false));
-
         downloads.set_share_flash_results(false).unwrap();
+        service.answers(200, r#"{"profiles":[]}"#);
         assert_eq!(
             sharing.find(&phone, Some("5.6.7.8")),
-            Ok(SharedLookup::NotAsked)
+            Ok(SharedLookup::Nothing)
         );
         assert_eq!(sharing.report(&report(&phone, false)), Ok(false));
 
-        assert!(service.requests().is_empty());
+        let requests = service.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "GET");
         // No number for this install was made either.
         assert_eq!(downloads.store().install_id().unwrap(), None);
+    }
+
+    #[test]
+    fn settings_that_cannot_be_read_send_no_report() {
+        // They may hold a no.
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        std::fs::write(&path, "{\"shareFlashResults\": false").unwrap();
+        let service = Arc::new(FakeService::default());
+        let downloads = downloads(&service);
+        *downloads.store() = Box::new(wpi_repo::settings::FileSettings::new(&path));
+        let sharing = Sharing::of(&downloads);
+        let phone = phone();
+        assert!(!downloads.share_flash_results());
+        assert!(sharing.report(&report(&phone, true)).is_err());
+        assert!(service.requests().is_empty());
     }
 
     #[test]
@@ -241,10 +243,10 @@ mod tests {
     }
 
     #[test]
-    fn with_a_yes_the_service_is_asked_and_told() {
+    fn without_an_answer_the_service_is_asked_and_told() {
         let service = Arc::new(FakeService::default());
         let downloads = downloads(&service);
-        downloads.set_share_flash_results(true).unwrap();
+        assert!(downloads.share_flash_results());
         let sharing = Sharing::of(&downloads);
         let phone = phone();
 

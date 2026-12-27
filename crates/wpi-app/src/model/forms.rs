@@ -862,6 +862,9 @@ impl AppState {
                 lines.push("The phone was unlocked before: the unlock is done again.".to_owned());
             }
             lines.push("You may be asked to restart the phone by hand.".to_owned());
+            if self.lumiadb.share {
+                lines.push(crate::content::SHARE_FLASH_RESULTS_NOTICE.to_owned());
+            }
         } else {
             lines.push(format!(
                 "The boot loaders of {} are patched and flashed (SecureBoot Unlock V1).",
