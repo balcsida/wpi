@@ -14,8 +14,9 @@ use crate::profile::{FlashProfile, ProfileSource};
 use crate::xml::{self, Reader, Writer};
 use crate::{Error, Result};
 
-/// The list that comes with the app: `assets/FlashProfiles.xml`, a copy of
-/// `Assets\FlashProfiles.xml` of the C# app.
+/// The list that comes with the app: `assets/FlashProfiles.xml`. It started as
+/// `Assets\FlashProfiles.xml` of the C# app; `tools/shared_profiles.py` adds
+/// the confirmed shared profiles.
 const BUILT_IN_XML: &str = include_str!("../../../assets/FlashProfiles.xml");
 
 /// The flashing profiles that come with the app. Entries of the list that

@@ -478,8 +478,8 @@ fn profile_matching_matches_the_original() {
 }
 
 /// The built-in list of the build of the original that made the records,
-/// when it is not the list that this crate embeds. The newer list may only
-/// add profiles to it.
+/// when it is not the list that this crate embeds. The newer list may add
+/// profiles and change settings, but has one for every phone of the older.
 fn older_built_in(oracle: &Oracle) -> Option<Vec<FlashProfile>> {
     let record = records(oracle, "profile-builtin").remove(0);
     let older: Vec<FlashProfile> = profiles::read_list(&unhex(text(&record, "resource").unwrap()))
@@ -497,8 +497,12 @@ fn older_built_in(oracle: &Oracle) -> Option<Vec<FlashProfile>> {
     }
     for profile in &older {
         assert!(
-            embedded.contains(profile),
-            "the original has a built-in profile that this crate does not: {profile:?}"
+            embedded.iter().any(|newer| newer.matches(
+                profile.platform_id.as_deref(),
+                profile.phone_firmware.as_deref(),
+                profile.ffu_firmware.as_deref()
+            )),
+            "the original has a built-in profile for a phone that this crate has none for: {profile:?}"
         );
     }
     Some(older)
