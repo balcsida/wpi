@@ -322,7 +322,15 @@ impl Write for DeviceFile {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.0.sync_data()
+        const ENOTTY: i32 = 25;
+        match self.0.sync_data() {
+            // A raw disk of macOS (`/dev/rdisk4`) has no F_FULLFSYNC, and
+            // needs none: writes to it do not go through a cache of macOS.
+            Err(error) if cfg!(target_os = "macos") && error.raw_os_error() == Some(ENOTTY) => {
+                Ok(())
+            }
+            result => result,
+        }
     }
 }
 
@@ -405,6 +413,45 @@ mod tests {
             .map(|index| (index / SECTOR_SIZE) as u8 ^ (index % 251) as u8)
             .collect();
         StreamDisk::new(Cursor::new(bytes))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_raw_disk_of_macos_can_be_written_and_flushed() {
+        use std::process::Command;
+
+        // A disk image that is attached and not mounted is a raw disk that
+        // needs no rights.
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("disk.img");
+        std::fs::write(&image, vec![0u8; 0x10_0000]).unwrap();
+        let attached = Command::new("hdiutil")
+            .args(["attach", "-nomount", "-imagekey"])
+            .arg("diskimage-class=CRawDiskImage")
+            .arg(&image)
+            .output()
+            .unwrap();
+        let said = String::from_utf8(attached.stdout).unwrap();
+        let device = said.split_whitespace().next().expect("a disk is attached");
+        let raw = device.replace("/dev/disk", "/dev/rdisk");
+
+        let result = FileDisk::open_device(&raw, Access::ReadWrite)
+            .map_err(|source| Error::file(&raw, source))
+            .and_then(|mut disk| {
+                disk.write_sectors(3, &[0xAB; SECTOR_SIZE])?;
+                disk.flush()?;
+                let mut sector = [0u8; SECTOR_SIZE];
+                disk.read_sectors(3, &mut sector)?;
+                Ok(sector)
+            });
+        let detached = Command::new("hdiutil")
+            .args(["detach", device])
+            .output()
+            .unwrap();
+        assert_eq!(result.unwrap(), [0xAB; SECTOR_SIZE]);
+        assert!(detached.status.success());
+        let bytes = std::fs::read(&image).unwrap();
+        assert_eq!(bytes[3 * SECTOR_SIZE..4 * SECTOR_SIZE], [0xAB; SECTOR_SIZE]);
     }
 
     #[test]
