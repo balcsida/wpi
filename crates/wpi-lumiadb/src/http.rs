@@ -331,9 +331,8 @@ pub(crate) fn unreachable(url: &str, error: &dyn std::fmt::Display) -> Error {
     }
 }
 
-/// The real client, with `ureq`: blocking, TLS by rustls with the Mozilla
-/// root certificates built in, so that it needs no system library. Proxies
-/// are taken from the usual environment variables. Every request carries
+/// The real client, with `ureq`: blocking, TLS by rustls with the
+/// certificates that the system trusts. Every request carries
 /// [`USER_AGENT`].
 #[derive(Debug, Clone)]
 pub struct UreqClient {
@@ -359,6 +358,7 @@ impl UreqClient {
             .unversioned_rustls_crypto_provider(std::sync::Arc::new(
                 rustls::crypto::ring::default_provider(),
             ))
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
             .build();
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
