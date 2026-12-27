@@ -4,6 +4,10 @@
 #
 #   macos/bundle.sh <wpi-backend> <wpi> <output folder>
 #
+# CODESIGN_IDENTITY names a certificate of the keychain to sign with instead.
+# macOS then keeps Full Disk Access for the next builds; an ad hoc signature
+# loses it with every build.
+#
 # Run it on a Mac with Xcode or the command line tools. The two Rust programs
 # are built before; for a release they should be universal too (lipo).
 set -eu
@@ -92,9 +96,10 @@ cat > "$app/Contents/Info.plist" <<EOF
 EOF
 plutil -lint "$app/Contents/Info.plist"
 
-# Ad hoc: the helpers first, then the app that holds them.
-codesign --force --sign - "$app/Contents/Helpers/wpi-backend"
-codesign --force --sign - "$app/Contents/Helpers/wpi"
-codesign --force --sign - "$app"
+# The helpers first, then the app that holds them.
+identity=${CODESIGN_IDENTITY:--}
+codesign --force --sign "$identity" "$app/Contents/Helpers/wpi-backend"
+codesign --force --sign "$identity" "$app/Contents/Helpers/wpi"
+codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 echo "$app ($version)"

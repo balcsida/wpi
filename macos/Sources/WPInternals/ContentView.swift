@@ -7,7 +7,9 @@ struct ContentView: View {
 
     var body: some View {
         Group {
-            if case .stopped(let notice) = store.phase {
+            if store.askingPermissions {
+                PermissionsView(store: store)
+            } else if case .stopped(let notice) = store.phase {
                 NoticeView(notice: notice, restart: { store.restart() })
             } else if store.switching {
                 StartingView()

@@ -447,8 +447,12 @@ fn macos_block_device(path: &Path) -> String {
 /// Whether some disk of `opener` can be opened for reading: whether this
 /// program has the rights to raw disks on a system that lists them all.
 fn some_disk_opens<O: DiskOpener>(opener: &O) -> Result<()> {
+    one_opens(opener, opener.candidates().map_err(Error::Enumeration)?)
+}
+
+fn one_opens<O: DiskOpener>(opener: &O, candidates: Vec<Candidate>) -> Result<()> {
     let mut first_failure = None;
-    for candidate in opener.candidates().map_err(Error::Enumeration)? {
+    for candidate in candidates {
         match opener.open(&candidate, Access::Read) {
             Ok(_) => return Ok(()),
             // Windows has no list of its drives: most names do not exist.
@@ -492,7 +496,7 @@ pub fn access_hint() -> &'static str {
     } else if cfg!(target_os = "linux") {
         "run the program as root, or install the udev rules of packaging/linux/60-wpinternals.rules and plug the phone in again"
     } else if cfg!(target_os = "macos") {
-        "run the program with sudo, after unmounting the volumes of the phone (diskutil unmountDisk)"
+        "run the program with sudo; if it has administrator rights already, macOS also wants Full Disk Access for it (System Settings > Privacy & Security), or for the terminal it runs in"
     } else {
         "run the program with the rights to open raw disks"
     }
@@ -787,7 +791,10 @@ impl DiskOpener for SystemDisks {
 
     fn check_raw_access(&self) -> Result<()> {
         match self.platform {
-            Platform::Windows | Platform::MacOs => some_disk_opens(self),
+            Platform::Windows => some_disk_opens(self),
+            // Only the disk inside the Mac tells: mounted disk images open
+            // without administrator rights or Full Disk Access.
+            Platform::MacOs => one_opens(self, vec![Candidate::new(self.dev.join("rdisk0"))]),
             Platform::Linux => self.linux_raw_access(),
             Platform::Other => Ok(()),
         }
@@ -1899,6 +1906,9 @@ map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
         fs::write(dir.path().join("rdisk0"), pc()).unwrap();
         let disks = SystemDisks::with_roots(Platform::MacOs, "unused", dir.path(), "unused");
         assert!(disks.check_raw_access().is_ok());
+        // A disk image opens without the rights that the phone needs.
+        fs::rename(dir.path().join("rdisk0"), dir.path().join("rdisk5")).unwrap();
+        assert!(disks.check_raw_access().is_err());
         let empty = tempfile::tempdir().unwrap();
         let disks = SystemDisks::with_roots(Platform::MacOs, "unused", empty.path(), "unused");
         assert!(disks.check_raw_access().is_err());

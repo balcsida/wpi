@@ -8,22 +8,23 @@ The goal is to have it running on Windows, Linux and macOS, with its parts usabl
 
 ## This is very-very alpha at the moment
 
-Nothing that writes to a phone has been run on real hardware yet. The only thing that worked on a real phone so far is reading its info (a Lumia 640 in normal mode, on macOS). Everything else was tested on simulated phones and on firmware image files only.
+Only three real phones were unlocked with it so far: a Lumia 640 and a Lumia 820 on Windows, and a Lumia 1520 on macOS. Everything else was tested on simulated phones and on firmware image files only.
 
 The tool writes to the bootloader and to the partitions of a phone, so a bug can brick it. Please don't use it on a phone you care about. For real work use the original Windows Phone Internals for now.
 
 What I know is missing or untested:
 
-- On real hardware, the Win32 interface unlocked a Lumia 640 (Bootloader Spec B) and a Lumia 820 (Bootloader Spec A) on Windows. On macOS only reading the info of a Lumia 640 in normal mode was tried. Nothing was tried on Linux.
+- On real hardware, the Win32 interface unlocked a Lumia 640 (Bootloader Spec B) and a Lumia 820 (Bootloader Spec A) on Windows. On macOS the app unlocked a Lumia 1520 (RM-937, Bootloader Spec B) and enabled root access on it. Nothing was tried on Linux.
 - The tests don't use USB.
 - Relock of the older phones (Bootloader Spec A) never ran on a real phone.
 - Root access needs mass storage mode. An older phone (Bootloader Spec A) only has it when it was unlocked with an engineering SBL3. The original asks such a phone for mass storage mode anyway, and a Lumia 820 unlocked without one fell to emergency download mode from that. This tool stops before it asks.
 - The unlock, relock, root access and mode switching flows are ported from the source and tested on simulated phones. Only the parts under them (payloads, image patching, flashing, backup) were compared with what the original program produces.
-- The firmware download from LumiaDB is new and was only tested against a local test server, not against the real one.
+- The firmware download from LumiaDB is new. Emergency files and the parts of images that unlocking needs were downloaded from the real one. A complete image was only downloaded from a local test server.
 - In a virtual machine a phone that runs Windows may not answer. See "When it can't read your phone".
-- On macOS the unlock needs the disk of the phone in mass storage mode. That part never ran on a Mac. The tool checks that it can open raw disks before it writes anything, so run it with `sudo` there.
+- On macOS the unlock needs the disk of the phone in mass storage mode, and for that administrator rights and Full Disk Access. The tool checks both before it writes anything. The app asks for them; run `wpi` with `sudo`, in a terminal that has Full Disk Access.
+- On macOS the Lumia 1520 could not be switched out of mass storage mode by the app. Hold its power button for about 10 seconds instead, until it vibrates.
 - Flashing MMOS is not ported. The Patcher is not ported either.
-- Sharing flashing profiles is off until you tick it on the Download page. Looking a profile up was tried against the real service, sending a report was not. The command line does not share or look up anything.
+- Sharing flashing profiles is off until you tick it on the Download page. Looking a profile up and sending a report were both tried against the real service. The command line does not share or look up anything.
 - A backup archive can't be flashed back as a custom ROM. The original has the same problem.
 
 ## What is in it
@@ -125,7 +126,7 @@ cargo run -p wpi-win32 -- --demo
 
 Without `--demo` it talks to the phone that is plugged in. Some tasks open the phone as a disk, which Windows allows only to an administrator: "Restart as administrator" at the bottom of the list of pages starts the program again with those rights, with the same arguments, while no operation runs. The new window opens on the page you were on. On Linux and macOS `wpi-win32` builds as a stub that says it is for Windows.
 
-macOS app: `macos/` has an interface built with SwiftUI, for macOS 14 or newer. It was written without a Mac. It builds in CI and was tried on a Mac in demo mode. With a real phone only its first pages were seen so far, and no unlock was done with it. It doesn't talk to the phone itself, it starts `wpi-backend` for that, which it looks for where `WPI_BACKEND` points, next to itself, or in `Contents/Helpers` of the app. The library under it builds on Linux too, and its tests run there. You need Swift 6:
+macOS app: `macos/` has an interface built with SwiftUI, for macOS 14 or newer. It unlocked a Lumia 1520. It doesn't talk to the phone itself, it starts `wpi-backend` for that, which it looks for where `WPI_BACKEND` points, next to itself, or in `Contents/Helpers` of the app. The library under it builds on Linux too, and its tests run there. You need Swift 6:
 
 ```
 cargo build -p wpi-app -p wpi-cli
@@ -135,15 +136,15 @@ swift test
 sh bundle.sh ../target/debug/wpi-backend ../target/debug/wpi ../dist
 ```
 
-`bundle.sh` makes `WPInternals.app` with `wpi-backend` and `wpi` inside. Start it with `open ../dist/WPInternals.app --args --demo` to look around without a phone. To unlock, the backend needs to open the disk of the phone; "Use Administrator Rights..." in the File menu starts it again as root, after asking for your password, and the assistants show a button for the same when the disk may not be opened. That restart was never tried. In the macOS archive of a release the app is next to the command line tools.
+`bundle.sh` makes `WPInternals.app` with `wpi-backend` and `wpi` inside. Start it with `open ../dist/WPInternals.app --args --demo` to look around without a phone. To unlock, the backend needs to open the disk of the phone. When the app starts without the right to do that, it shows what is missing: Full Disk Access, with the icon of the app to drag into System Settings, and administrator rights, for which macOS asks your password to start the backend as root. If you choose "Not Now", "Use Administrator Rights..." in the File menu shows the same page later, and the assistants show a button for the same when the disk may not be opened. A build that is not signed with a certificate needs Full Disk Access again after every update; set `CODESIGN_IDENTITY` to the name of a certificate to sign it. In the macOS archive of a release the app is next to the command line tools.
 
 ## Drivers and access
 
 - Windows: it uses the drivers that the original Windows Phone Internals needs and doesn't install or replace any. It also reads and writes the same settings file and repository as the original (`%ProgramData%\WPInternals`).
 - Linux: there is no kernel driver, the phone is used from user space. Copy `packaging/linux/60-wpinternals.rules` to `/etc/udev/rules.d/` so it works without root.
-- macOS: the same approach as on Linux, but as I wrote above, it never ran there.
+- macOS: the same approach as on Linux, and no driver or rule is needed. The disk of the phone needs administrator rights and Full Disk Access (System Settings > Privacy & Security).
 
-Everything that reads or writes the disk of a phone in mass storage mode needs administrator rights on Windows and root (or access to the disk device) on Linux and macOS.
+Everything that reads or writes the disk of a phone in mass storage mode needs administrator rights on Windows, root (or access to the disk device) on Linux, and root with Full Disk Access on macOS.
 
 ## When it can't read your phone
 

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use wpi_app::demo::firmware;
 use wpi_app::demo::{DEMO_PLATFORM, DemoConfig, DemoLumia, DemoMode};
-use wpi_app::model::assistant::{POINT_OF_NO_EASY_RETURN, RawAccess};
+use wpi_app::model::assistant::{DISK_NEEDS_FULL_ACCESS, POINT_OF_NO_EASY_RETURN, RawAccess};
 use wpi_app::model::guide::{FIND_ON_LUMIADB, nav_label, navigation};
 use wpi_app::model::unlock::READING_TITLE;
 use wpi_app::model::{
@@ -385,11 +385,16 @@ fn the_disk_line_follows_the_check_and_the_mounted_folder() {
     // The hint is said once, and the disk of this computer is not named.
     assert_eq!(
         disk.explanation,
-        format!(
-            "In mass storage mode the phone shows up as a disk, but this program may not open \
-             disks without administrator rights. Close the program and {}.",
-            wpi_storage::access_hint()
-        )
+        if cfg!(target_os = "macos") {
+            // The backend has administrator rights there already.
+            DISK_NEEDS_FULL_ACCESS.to_owned()
+        } else {
+            format!(
+                "In mass storage mode the phone shows up as a disk, but this program may not \
+                 open disks without administrator rights. Close the program and {}.",
+                wpi_storage::access_hint()
+            )
+        }
     );
     let labels: Vec<&str> = disk.buttons.iter().map(|b| b.label.as_str()).collect();
     assert_eq!(labels, ["Check again"]);

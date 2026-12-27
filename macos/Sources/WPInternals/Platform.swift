@@ -118,16 +118,22 @@ enum Platform {
         }
     }
 
-    /// Asks whether the backend may be started again with administrator
-    /// rights, and says why they are needed.
-    static func confirmAdministratorRights() -> Bool {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = Texts.adminQuestion
-        alert.informativeText = Texts.adminExplanation
-        alert.addButton(withTitle: Texts.adminContinue)
-        alert.addButton(withTitle: Texts.cancel)
-        return alert.runModal() == .alertFirstButtonReturn
+    /// Whether this process may open raw disks. The first disk is the one
+    /// inside the Mac: it never belongs to the user, as a mounted disk image
+    /// does.
+    static var mayOpenDisks: Bool {
+        access("/dev/rdisk0", R_OK) == 0
+    }
+
+    /// Whether the user gave this app Full Disk Access. macOS has no call
+    /// for that; this file of its own may be read by everybody who has it.
+    static var hasFullDiskAccess: Bool {
+        let file = Darwin.open("/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY)
+        guard file >= 0 else {
+            return false
+        }
+        Darwin.close(file)
+        return true
     }
 
     /// Asks whether to quit once the running operation has ended.
