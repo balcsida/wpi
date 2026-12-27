@@ -60,7 +60,8 @@ public enum Texts {
     /// Next to the icon that is dragged.
     public static let dragGuide =
         "Click Full Disk Access in System Settings and drag this icon into the list. If the list takes no "
-        + "icons, click + below it and drag the icon into the window that opens. Then confirm what macOS asks."
+        + "icons, click + below it and drag the icon into the window that opens. Then confirm what macOS asks. "
+        + "If the app is in the list already, that is an older copy: remove it with - first."
     /// The second permission.
     public static let adminRights = "Administrator rights"
     /// How it is given.
