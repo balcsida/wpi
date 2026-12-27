@@ -156,7 +156,7 @@ public struct Presenter: Sendable {
             kind: overlay.kind,
             placement: placement,
             title: overlay.title,
-            titleSymbol: Look.overlayTitle(overlay.tone),
+            titleSymbol: Look.toneSymbol(overlay.tone),
             titleTint: Look.tint(overlay.tone),
             items: items(overlay.items, prefix: "overlay/\(overlay.id)"),
             buttons: buttons,
@@ -195,7 +195,7 @@ public struct Presenter: Sendable {
         case .text(let text):
             return .text(
                 TextModel(
-                    id: text.id, text: text.text, font: Look.font(text.role),
+                    id: text.id, text: text.text, font: Look.font(text.role), symbol: Look.toneSymbol(text.tone),
                     tint: Look.textTint(role: text.role, tone: text.tone), help: term(text.help)))
         case .note(let note):
             let look = Look.note(note.tone)
@@ -211,8 +211,8 @@ public struct Presenter: Sendable {
                     id: rows.id,
                     rows: rows.rows.map { row in
                         RowModel(
-                            id: row.id, label: Look.label(row.label), value: row.value, tint: Look.tint(row.tone),
-                            monospace: row.monospace)
+                            id: row.id, label: Look.label(row.label), value: row.value,
+                            symbol: Look.toneSymbol(row.tone), tint: Look.tint(row.tone), monospace: row.monospace)
                     }))
         case .field(let field):
             return .field(

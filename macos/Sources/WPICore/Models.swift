@@ -49,7 +49,9 @@ public struct TextModel: Sendable, Equatable {
     public var text: String
     /// Its font.
     public var font: TextFont
-    /// Its colour.
+    /// The SF Symbol in front that shows its tone, if any.
+    public var symbol: String?
+    /// The colour of the symbol, or of the text when there is none.
     public var tint: Tint
     /// A term to explain next to it.
     public var help: TermModel?
@@ -129,7 +131,9 @@ public struct RowModel: Sendable, Equatable, Identifiable {
     public var label: String
     /// The value.
     public var value: String
-    /// The colour of the value.
+    /// The SF Symbol in front of the value that shows its tone, if any.
+    public var symbol: String?
+    /// The colour of the symbol, or of the value when there is none.
     public var tint: Tint
     /// Whether the value is in a fixed-width font.
     public var monospace: Bool

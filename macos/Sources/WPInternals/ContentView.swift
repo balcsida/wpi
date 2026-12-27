@@ -463,7 +463,6 @@ struct LogLineView: View {
                     .foregroundStyle(line.tint.color)
             }
             Text(line.text)
-                .foregroundStyle(line.tint.color)
         }
     }
 }

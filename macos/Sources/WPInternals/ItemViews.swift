@@ -154,14 +154,29 @@ struct ExplainButton: View {
     }
 }
 
+/// The symbol in front of a text that shows its tone, if it has one.
+struct ToneSymbol: View {
+    let symbol: String?
+    let tint: Tint
+
+    var body: some View {
+        if let symbol {
+            Image(systemName: symbol)
+                .foregroundStyle(tint.color)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 struct TextItemView: View {
     let model: TextModel
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
+            ToneSymbol(symbol: model.symbol, tint: model.tint)
             Text(model.text)
                 .font(model.font.font)
-                .foregroundStyle(model.tint.color)
+                .foregroundStyle(model.symbol == nil ? model.tint.color : .primary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             if let help = model.help {
@@ -183,7 +198,6 @@ struct NoteView: View {
                 if !model.label.isEmpty {
                     Text(model.label)
                         .font(.headline)
-                        .foregroundStyle(model.tint.color)
                 }
                 Text(model.text)
                     .textSelection(.enabled)
@@ -282,11 +296,14 @@ struct RowsView: View {
                 GridRow {
                     Text(row.label)
                         .foregroundStyle(.secondary)
-                    Text(row.value)
-                        .font(row.monospace ? Font.body.monospaced() : Font.body)
-                        .foregroundStyle(row.tint.color)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        ToneSymbol(symbol: row.symbol, tint: row.tint)
+                        Text(row.value)
+                            .font(row.monospace ? Font.body.monospaced() : Font.body)
+                            .foregroundStyle(row.symbol == nil ? row.tint.color : .primary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         }
@@ -499,7 +516,9 @@ struct CheckEntryView: View {
                         TermButton(term: help)
                     }
                     Spacer(minLength: Design.labelGap)
-                    StateTag(text: entry.stateLabel, tint: entry.stateTint)
+                    Text(entry.stateLabel)
+                        .font(.callout)
+                        .foregroundStyle(entry.stateTint.color)
                 }
                 if !entry.explanation.isEmpty {
                     Text(entry.explanation)
