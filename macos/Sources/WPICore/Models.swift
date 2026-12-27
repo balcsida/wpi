@@ -33,6 +33,11 @@ public struct TermModel: Sendable, Equatable {
     /// What it means.
     public var explanation: String
 
+    public init(name: String, explanation: String) {
+        self.name = name
+        self.explanation = explanation
+    }
+
     /// The text of the tooltip.
     public var tooltip: String { "\(name): \(explanation)" }
 }

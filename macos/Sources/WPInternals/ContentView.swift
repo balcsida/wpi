@@ -184,7 +184,8 @@ struct SidebarRows: View {
     }
 }
 
-/// The toolbar: the mode, the marks, the spinner and the log.
+/// The toolbar: the mode in the middle; at the end what goes on, which is
+/// only to be read, and then the buttons.
 struct WindowToolbar: ToolbarContent {
     let window: WindowModel
     let store: AppStore
@@ -193,19 +194,25 @@ struct WindowToolbar: ToolbarContent {
         ToolbarItem(placement: .principal) {
             ModePicker(mode: window.mode, choose: { store.chooseMode($0) })
         }
-        ToolbarItemGroup(placement: .primaryAction) {
-            if window.busy {
-                ProgressView()
-                    .controlSize(.small)
-                    .help(Texts.busy)
+        if window.busy || window.badges.contains(where: { $0.symbol == nil }) {
+            // Outside of the glass, which says that something can be clicked.
+            if #available(macOS 26, *) {
+                ToolbarItem(placement: .primaryAction) { status }
+                    .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .primaryAction) { status }
             }
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
             ForEach(window.badges) { badge in
-                BadgeView(badge: badge)
+                if let symbol = badge.symbol {
+                    ExplainButton(
+                        term: TermModel(name: badge.text, explanation: badge.help ?? badge.text), symbol: symbol)
+                        .foregroundStyle(badge.tint.color)
+                }
             }
             if let detail = window.phoneDetail {
-                Image(systemName: Symbol.phone)
-                    .help(detail)
-                    .accessibilityLabel(detail)
+                ExplainButton(term: TermModel(name: window.subtitle, explanation: detail), symbol: Symbol.phone)
             }
             Button {
                 store.toggleLog()
@@ -214,6 +221,22 @@ struct WindowToolbar: ToolbarContent {
             }
             .help(window.log.toggle.tooltip ?? window.log.toggle.label)
         }
+    }
+
+    private var status: some View {
+        HStack(spacing: Design.labelGap) {
+            if window.busy {
+                ProgressView()
+                    .controlSize(.small)
+                    .help(Texts.busy)
+                    .accessibilityLabel(Texts.busy)
+            }
+            ForEach(window.badges.filter { $0.symbol == nil }) { badge in
+                StateTag(text: badge.text, tint: badge.tint)
+                    .help(badge.help ?? badge.text)
+            }
+        }
+        .padding(.trailing, 4)
     }
 }
 
@@ -236,16 +259,6 @@ struct ModePicker: View {
 
     private var selection: Binding<Int> {
         Binding(get: { mode.selected ?? 0 }, set: { choose($0) })
-    }
-}
-
-/// A short mark, such as the demo or the administrator rights.
-struct BadgeView: View {
-    let badge: BadgeModel
-
-    var body: some View {
-        StateTag(text: badge.text, tint: badge.tint, symbol: badge.symbol)
-            .help(badge.help ?? badge.text)
     }
 }
 

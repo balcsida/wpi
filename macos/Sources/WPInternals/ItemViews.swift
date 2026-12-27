@@ -116,29 +116,40 @@ struct AnswerKeys: ViewModifier {
     }
 }
 
-/// The "?" next to a text: a tooltip, and the explanation on a click.
+/// The "?" next to a text.
 struct TermButton: View {
     let term: TermModel
+
+    var body: some View {
+        ExplainButton(term: term, symbol: Symbol.help)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+    }
+}
+
+/// A symbol that explains something: a tooltip, and a popover on a click.
+struct ExplainButton: View {
+    let term: TermModel
+    let symbol: String
     @State private var shown = false
 
     var body: some View {
-        Button {
+        Button(Texts.explains(term.name), systemImage: symbol) {
             shown.toggle()
-        } label: {
-            Image(systemName: Symbol.help)
         }
-        .buttonStyle(.borderless)
         .help(term.tooltip)
-        .accessibilityLabel(Texts.explains(term.name))
         .popover(isPresented: $shown, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(term.name)
                     .font(.headline)
                 Text(term.explanation)
+                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(14)
             .frame(width: 300, alignment: .leading)
+            // Not the colour of the symbol, which the popover would take over.
+            .foregroundStyle(Color.primary)
         }
     }
 }
