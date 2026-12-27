@@ -137,14 +137,10 @@ public enum Look {
         }
     }
 
-    /// The colour of the state word of a line of a checklist.
+    /// The colour of the state word of a line of a checklist. Only what
+    /// holds the task up stands out; the symbol shows the rest.
     public static func checkStateTint(_ state: CheckState, required: Bool) -> Tint {
-        switch state {
-        case .done, .notNeeded: return .green
-        case .missing: return required ? .red : .secondary
-        case .unknown: return .secondary
-        case .checking: return .primary
-        }
+        state == .missing && required ? .red : .secondary
     }
 
     /// The symbol and colour of a note, and whether its background is
@@ -159,8 +155,10 @@ public enum Look {
         }
     }
 
-    /// The symbol next to the title of an overlay, by its tone.
-    public static func overlayTitle(_ tone: Tone) -> String? {
+    /// The symbol next to a text or a title, by its tone. It carries the
+    /// colour: coloured letters are hard to read on a light background, and
+    /// some people cannot tell the colours apart.
+    public static func toneSymbol(_ tone: Tone) -> String? {
         switch tone {
         case .good: return "checkmark.circle.fill"
         case .bad: return "xmark.octagon.fill"

@@ -116,29 +116,54 @@ struct AnswerKeys: ViewModifier {
     }
 }
 
-/// The "?" next to a text: a tooltip, and the explanation on a click.
+/// The "?" next to a text.
 struct TermButton: View {
     let term: TermModel
+
+    var body: some View {
+        ExplainButton(term: term, symbol: Symbol.help)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+    }
+}
+
+/// A symbol that explains something: a tooltip, and a popover on a click.
+struct ExplainButton: View {
+    let term: TermModel
+    let symbol: String
     @State private var shown = false
 
     var body: some View {
-        Button {
+        Button(Texts.explains(term.name), systemImage: symbol) {
             shown.toggle()
-        } label: {
-            Image(systemName: Symbol.help)
         }
-        .buttonStyle(.borderless)
         .help(term.tooltip)
-        .accessibilityLabel(Texts.explains(term.name))
         .popover(isPresented: $shown, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(term.name)
                     .font(.headline)
                 Text(term.explanation)
+                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(14)
             .frame(width: 300, alignment: .leading)
+            // Not the colour of the symbol, which the popover would take over.
+            .foregroundStyle(Color.primary)
+        }
+    }
+}
+
+/// The symbol in front of a text that shows its tone, if it has one.
+struct ToneSymbol: View {
+    let symbol: String?
+    let tint: Tint
+
+    var body: some View {
+        if let symbol {
+            Image(systemName: symbol)
+                .foregroundStyle(tint.color)
+                .accessibilityHidden(true)
         }
     }
 }
@@ -148,9 +173,10 @@ struct TextItemView: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
+            ToneSymbol(symbol: model.symbol, tint: model.tint)
             Text(model.text)
                 .font(model.font.font)
-                .foregroundStyle(model.tint.color)
+                .foregroundStyle(model.symbol == nil ? model.tint.color : .primary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             if let help = model.help {
@@ -172,7 +198,6 @@ struct NoteView: View {
                 if !model.label.isEmpty {
                     Text(model.label)
                         .font(.headline)
-                        .foregroundStyle(model.tint.color)
                 }
                 Text(model.text)
                     .textSelection(.enabled)
@@ -271,11 +296,14 @@ struct RowsView: View {
                 GridRow {
                     Text(row.label)
                         .foregroundStyle(.secondary)
-                    Text(row.value)
-                        .font(row.monospace ? Font.body.monospaced() : Font.body)
-                        .foregroundStyle(row.tint.color)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        ToneSymbol(symbol: row.symbol, tint: row.tint)
+                        Text(row.value)
+                            .font(row.monospace ? Font.body.monospaced() : Font.body)
+                            .foregroundStyle(row.symbol == nil ? row.tint.color : .primary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         }
@@ -429,26 +457,35 @@ struct ProgressItemView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if model.label != nil || model.percent != nil {
+            if let label = model.label {
                 HStack {
-                    Text(model.label ?? "")
+                    Text(label)
                     Spacer()
-                    Text(model.percent ?? "")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                    percent
                 }
             }
-            if let fraction = model.fraction {
-                ProgressView(value: fraction)
-            } else {
-                ProgressView()
+            HStack(spacing: Design.labelGap) {
+                // Without a value it is a bar that only says that it runs.
+                ProgressView(value: model.fraction)
                     .progressViewStyle(.linear)
+                if model.label == nil {
+                    percent
+                }
             }
             if let detail = model.detail {
                 Text(detail)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var percent: some View {
+        if let percent = model.percent {
+            Text(percent)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -468,6 +505,8 @@ struct ChecklistView: View {
                     .padding(.vertical, Design.rowPadding)
             }
         }
+        // The card has its own space above the first row and below the last.
+        .padding(.vertical, -Design.rowPadding)
     }
 }
 
@@ -488,7 +527,9 @@ struct CheckEntryView: View {
                         TermButton(term: help)
                     }
                     Spacer(minLength: Design.labelGap)
-                    StateTag(text: entry.stateLabel, tint: entry.stateTint)
+                    Text(entry.stateLabel)
+                        .font(.callout)
+                        .foregroundStyle(entry.stateTint.color)
                 }
                 if !entry.explanation.isEmpty {
                     Text(entry.explanation)
@@ -558,6 +599,8 @@ struct ListItemView: View {
                 }
             }
         }
+        // The card has its own space above the first row and below the last.
+        .padding(.vertical, -Design.rowPadding)
         // Every row has a main button; drawn in colour they would be a
         // column of colour that points nowhere.
         .environment(\.quietButtons, true)

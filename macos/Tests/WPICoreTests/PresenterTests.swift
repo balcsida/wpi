@@ -85,6 +85,9 @@ final class PresenterTests: XCTestCase {
         let byID = Dictionary(uniqueKeysWithValues: checklist.entries.map { ($0.id, $0) })
         XCTAssertEqual(byID["phone"]?.symbol, "checkmark.circle.fill")
         XCTAssertEqual(byID["phone"]?.tint, .green)
+        XCTAssertEqual(byID["phone"]?.stateTint, .secondary, "the symbol has the colour")
+        XCTAssertEqual(Look.checkStateTint(.missing, required: true), .red)
+        XCTAssertEqual(Look.checkStateTint(.missing, required: false), .secondary)
         XCTAssertEqual(byID["donor-ffu"]?.symbol, "minus.circle")
         XCTAssertEqual(byID["donor-ffu"]?.stateLabel, "Not needed")
         XCTAssertEqual(byID["phone-read"]?.help?.name, "Flash mode")
@@ -297,6 +300,18 @@ final class PresenterTests: XCTestCase {
         XCTAssertEqual(Look.choice(options((1...9).map(String.init))), .menu)
     }
 
+    func testATextWithAToneShowsItWithASymbol() throws {
+        let card = try XCTUnwrap(try Fixtures.window("operation").card("flash"))
+        let texts = card.items.compactMap { item -> TextModel? in
+            if case .text(let model) = item { return model }
+            return nil
+        }
+        let byID = Dictionary(uniqueKeysWithValues: texts.map { ($0.id, $0) })
+        XCTAssertEqual(byID["fit"]?.symbol, "checkmark.circle.fill")
+        XCTAssertEqual(byID["fit"]?.tint, .green)
+        XCTAssertNil(try XCTUnwrap(byID["phone-line"]).symbol, "a plain text has none")
+    }
+
     func testSmallMappings() {
         XCTAssertEqual(Look.label("Product type:"), "Product type")
         XCTAssertEqual(Look.label("Folder : "), "Folder")
@@ -310,7 +325,7 @@ final class PresenterTests: XCTestCase {
         XCTAssertEqual(Look.note(.warning).tinted, true)
         XCTAssertEqual(Look.note(.plain).tinted, false)
         XCTAssertEqual(Look.page("no_such_page"), Symbol.page)
-        XCTAssertEqual(Look.overlayTitle(.bad), "xmark.octagon.fill")
+        XCTAssertEqual(Look.toneSymbol(.bad), "xmark.octagon.fill")
     }
 
     func testTheCreditsComeFromTheAboutPage() throws {
