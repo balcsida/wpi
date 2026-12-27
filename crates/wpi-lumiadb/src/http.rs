@@ -331,9 +331,9 @@ pub(crate) fn unreachable(url: &str, error: &dyn std::fmt::Display) -> Error {
     }
 }
 
-/// The real client, with `ureq`: blocking, TLS by rustls with the Mozilla
-/// root certificates built in, so that it needs no system library. Proxies
-/// are taken from the usual environment variables. Every request carries
+/// The real client, with `ureq`: blocking, TLS by rustls with the
+/// certificates that the system trusts. The proxy is taken from the usual
+/// environment variables, else from the settings of Windows or macOS. Every request carries
 /// [`USER_AGENT`].
 #[derive(Debug, Clone)]
 pub struct UreqClient {
@@ -359,16 +359,60 @@ impl UreqClient {
             .unversioned_rustls_crypto_provider(std::sync::Arc::new(
                 rustls::crypto::ring::default_provider(),
             ))
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
             .build();
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .user_agent(USER_AGENT)
             .tls_config(tls)
+            .proxy(system_proxy())
             .build();
         UreqClient {
             agent: ureq::Agent::new_with_config(config),
         }
     }
+}
+
+/// The proxy of the environment variables or of the Windows settings, which
+/// `ureq` reads, else the one of the macOS settings: an app that is started
+/// from the Finder does not get the variables of the shell.
+fn system_proxy() -> Option<ureq::Proxy> {
+    let proxy = ureq::Proxy::try_from_env();
+    #[cfg(target_os = "macos")]
+    let proxy = proxy.or_else(|| {
+        let output = std::process::Command::new("/usr/sbin/scutil")
+            .arg("--proxy")
+            .output()
+            .ok()?;
+        macos_proxy(&String::from_utf8_lossy(&output.stdout))
+    });
+    proxy
+}
+
+/// The HTTPS proxy, else the HTTP proxy, in the output of `scutil --proxy`.
+// shortcut: no automatic configuration (PAC) and no SOCKS, add them when a
+// network has nothing else.
+#[cfg(any(target_os = "macos", test))]
+fn macos_proxy(settings: &str) -> Option<ureq::Proxy> {
+    let entries: Vec<(&str, &str)> = settings
+        .lines()
+        .filter_map(|line| line.split_once(" : "))
+        .map(|(key, value)| (key.trim(), value.trim()))
+        .collect();
+    let value = |key: String| entries.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+    let kind = ["HTTPS", "HTTP"]
+        .into_iter()
+        .find(|kind| value(format!("{kind}Enable")) == Some("1"))?;
+    let mut proxy =
+        ureq::Proxy::builder(ureq::ProxyProtocol::Http).host(value(format!("{kind}Proxy"))?);
+    if let Some(port) = value(format!("{kind}Port")).and_then(|port| port.parse().ok()) {
+        proxy = proxy.port(port);
+    }
+    // The exceptions are an array, whose keys are the indexes.
+    for (_, host) in entries.iter().filter(|(k, _)| k.parse::<u32>().is_ok()) {
+        proxy = proxy.no_proxy(host);
+    }
+    proxy.build().ok()
 }
 
 fn header<'a>(headers: &'a ureq::http::HeaderMap, name: &str) -> Option<&'a str> {
@@ -488,6 +532,35 @@ impl wpi_repo::shared::HttpExchange for UreqClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_proxy_settings() {
+        let settings = "<dictionary> {
+  ExceptionsList : <array> {
+    0 : *.local
+    1 : intranet.example
+  }
+  HTTPEnable : 1
+  HTTPPort : 8080
+  HTTPProxy : plain.example
+  HTTPSEnable : 1
+  HTTPSPort : 8443
+  HTTPSProxy : secure.example
+}";
+        let proxy = macos_proxy(settings).unwrap();
+        assert_eq!((proxy.host(), proxy.port()), ("secure.example", 8443));
+        assert!(proxy.is_no_proxy(&"https://printer.local/".parse().unwrap()));
+        assert!(proxy.is_no_proxy(&"https://intranet.example/".parse().unwrap()));
+        assert!(!proxy.is_no_proxy(&"https://lumiadb.com/".parse().unwrap()));
+
+        let http_only = settings.replace("HTTPSEnable : 1", "HTTPSEnable : 0");
+        let proxy = macos_proxy(&http_only).unwrap();
+        assert_eq!((proxy.host(), proxy.port()), ("plain.example", 8080));
+
+        let off = http_only.replace("HTTPEnable : 1", "HTTPEnable : 0");
+        assert!(macos_proxy(&off).is_none());
+        assert!(macos_proxy("").is_none());
+    }
 
     #[test]
     fn content_ranges() {
