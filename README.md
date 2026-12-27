@@ -34,6 +34,7 @@ What I know is missing or untested:
 - `wpi-gtk`, a Linux interface built with GTK 4 and libadwaita. It draws the screens with the controls of GNOME.
 - `wpi-win32`, a Windows interface built with the controls of Windows itself. It draws the same screens as `wpi-gtk` in a small program that needs nothing installed.
 - `macos/`, a macOS interface built with SwiftUI. It starts `wpi-backend`, which does the work, and draws what that describes.
+- `wpi-tui`, a terminal interface built with ratatui, for Windows, Linux and macOS. It draws the same screens as text, so it also works over SSH.
 - The libraries below, one crate each.
 
 | Crate | What it does |
@@ -64,6 +65,7 @@ What I know is missing or untested:
 | `wpi-cli` | The `wpi` command line tool |
 | `wpi-gtk` | The Linux interface, with GTK 4 and libadwaita |
 | `wpi-win32` | The Windows interface, with the common controls of Windows |
+| `wpi-tui` | The terminal interface, with ratatui |
 
 ## Download
 
@@ -109,6 +111,14 @@ wpi show-ffu <image.ffu>
 ```
 
 `--demo` starts an app with a simulated Lumia and a disk in memory, so you can look around without touching anything. Without `--demo` it talks to the phone that is plugged in.
+
+Terminal app: `wpi-tui` draws the same screens as text in a terminal, on Windows, Linux and macOS:
+
+```
+cargo run -p wpi-tui -- --demo
+```
+
+Without `--demo` it talks to the phone that is plugged in. The arrow keys move between the things that can be chosen, Tab goes to the next part of the screen, Enter chooses, PgUp and PgDn scroll the page, and `q` ends the program. While an operation runs, `q` ends the program when the operation has ended. Where the other apps open a file dialog, it asks for the path at the bottom of the screen, and Tab completes it. "Copy" hands the text to the terminal, which has to allow programs to set the clipboard (OSC 52). It was only tried with the simulated phone, on Linux.
 
 Linux app: `wpi-gtk` needs the development packages of GTK 4.14 and libadwaita 1.5 or newer. On Ubuntu 24.04 and Debian:
 
