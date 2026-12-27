@@ -85,6 +85,8 @@ wpi download-donor-ffu
 
 Without `--product-type` the commands ask the phone that is plugged in. A download that was interrupted goes on where it stopped.
 
+Downloads trust the certificates that your system trusts, including the ones you or your company added. The proxy comes from `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, or else from the system settings of Windows and macOS. Automatic proxy configuration (PAC) is not supported.
+
 The interfaces fill in the product type and code from the phone. A phone tells them while Windows runs, but not in flash mode. For that case they take the type from the name the phone gives over USB, like `Lumia 640 Dual SIM (RM-1077)`, and they remember what a phone told before in `wpi-phones.txt` next to the settings, by its Public ID. The phone is never switched to another mode for it. `download-ffu --partial` fetches only the 20 to 30 MB of an image that unlocking and mass storage mode need, but you can't restore a phone from that. `download-donor-ffu` gets such a part of an image with an OS version that the unlock patches support, for phones whose own firmware is too old for them.
 
 ## Building

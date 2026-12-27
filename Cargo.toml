@@ -54,7 +54,7 @@ thiserror = "2.0"
 # trusts, so that the ones a company or a user adds work. The crypto of rustls
 # is ring, given to ureq by hand: the "rustls" feature of ureq brings
 # aws-lc-rs, which needs CMake to build.
-ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier", "win-system-proxy"] }
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
