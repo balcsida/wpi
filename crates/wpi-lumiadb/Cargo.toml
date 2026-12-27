@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+proxyres.workspace = true
 rustls.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -15,6 +16,11 @@ ureq.workspace = true
 wpi-ffu.workspace = true
 wpi-repo.workspace = true
 zip.workspace = true
+
+# Windows and macOS run PAC scripts themselves. Linux has no engine for them that
+# is always there.
+[target.'cfg(target_os = "linux")'.dependencies]
+proxyres = { workspace = true, features = ["quickjs"] }
 
 [dev-dependencies]
 tempfile.workspace = true

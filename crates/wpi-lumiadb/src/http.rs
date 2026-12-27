@@ -6,8 +6,10 @@
 //! The functions of this module add what every caller wants on top: waiting
 //! for `Retry-After`, reading a text, and reading a range into a buffer.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::catalog::USER_AGENT;
@@ -333,11 +335,12 @@ pub(crate) fn unreachable(url: &str, error: &dyn std::fmt::Display) -> Error {
 
 /// The real client, with `ureq`: blocking, TLS by rustls with the
 /// certificates that the system trusts. The proxy is taken from the usual
-/// environment variables, else from the settings of Windows or macOS. Every request carries
+/// environment variables, else from the settings of the system. Every request carries
 /// [`USER_AGENT`].
 #[derive(Debug, Clone)]
 pub struct UreqClient {
     agent: ureq::Agent,
+    proxies: Arc<Mutex<Proxies>>,
 }
 
 impl Default for UreqClient {
@@ -356,63 +359,73 @@ impl UreqClient {
         #[allow(deprecated)]
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(std::sync::Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
+            .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
             .build();
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .user_agent(USER_AGENT)
             .tls_config(tls)
-            .proxy(system_proxy())
             .build();
         UreqClient {
             agent: ureq::Agent::new_with_config(config),
+            proxies: Arc::default(),
         }
     }
+
+    /// The proxy for an address: the one of the environment variables, else
+    /// the one of the system settings. The own computer needs none.
+    fn proxy(&self, url: &str) -> Option<ureq::Proxy> {
+        if let Some(proxy) = ureq::Proxy::try_from_env() {
+            return Some(proxy);
+        }
+        let uri: ureq::http::Uri = url.parse().ok()?;
+        if matches!(uri.host()?, "localhost" | "127.0.0.1" | "[::1]") {
+            return None;
+        }
+        let origin = format!("{}://{}/", uri.scheme_str()?, uri.authority()?);
+        let mut proxies = self.proxies.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((asked, proxy)) = proxies.get(&origin)
+            && asked.elapsed() < PROXY_KEPT
+        {
+            return proxy.clone();
+        }
+        let proxy = system_proxy(&origin);
+        proxies.insert(origin, (Instant::now(), proxy.clone()));
+        proxy
+    }
 }
 
-/// The proxy of the environment variables or of the Windows settings, which
-/// `ureq` reads, else the one of the macOS settings: an app that is started
-/// from the Finder does not get the variables of the shell.
-fn system_proxy() -> Option<ureq::Proxy> {
-    let proxy = ureq::Proxy::try_from_env();
-    #[cfg(target_os = "macos")]
-    let proxy = proxy.or_else(|| {
-        let output = std::process::Command::new("/usr/sbin/scutil")
-            .arg("--proxy")
-            .output()
-            .ok()?;
-        macos_proxy(&String::from_utf8_lossy(&output.stdout))
-    });
-    proxy
+/// How long the answer of the system about a proxy is used again: a download
+/// makes many requests, and a PAC script can take a while.
+const PROXY_KEPT: Duration = Duration::from_secs(60);
+
+/// How long the system may take to find the proxy.
+const PROXY_LIMIT: Duration = Duration::from_secs(10);
+
+/// The proxies that the system gave, by the scheme and host they are for.
+type Proxies = HashMap<String, (Instant, Option<ureq::Proxy>)>;
+
+/// Asks the system for the proxy of an address, `None` for a direct
+/// connection. A PAC script that fails means a direct connection too, as in
+/// the browsers.
+fn system_proxy(origin: &str) -> Option<ureq::Proxy> {
+    let mut resolver = proxyres::resolver::Resolver::new();
+    resolver.get_proxies_for_url(origin).ok()?;
+    resolver.wait(Some(PROXY_LIMIT));
+    first_proxy(&resolver.proxies())
 }
 
-/// The HTTPS proxy, else the HTTP proxy, in the output of `scutil --proxy`.
-// shortcut: no automatic configuration (PAC) and no SOCKS, add them when a
-// network has nothing else.
-#[cfg(any(target_os = "macos", test))]
-fn macos_proxy(settings: &str) -> Option<ureq::Proxy> {
-    let entries: Vec<(&str, &str)> = settings
-        .lines()
-        .filter_map(|line| line.split_once(" : "))
-        .map(|(key, value)| (key.trim(), value.trim()))
-        .collect();
-    let value = |key: String| entries.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
-    let kind = ["HTTPS", "HTTP"]
-        .into_iter()
-        .find(|kind| value(format!("{kind}Enable")) == Some("1"))?;
-    let mut proxy =
-        ureq::Proxy::builder(ureq::ProxyProtocol::Http).host(value(format!("{kind}Proxy"))?);
-    if let Some(port) = value(format!("{kind}Port")).and_then(|port| port.parse().ok()) {
-        proxy = proxy.port(port);
-    }
-    // The exceptions are an array, whose keys are the indexes.
-    for (_, host) in entries.iter().filter(|(k, _)| k.parse::<u32>().is_ok()) {
-        proxy = proxy.no_proxy(host);
-    }
-    proxy.build().ok()
+/// The first entry of a list of proxies that can be used.
+// shortcut: the entries after it are not tried when it does not answer, do
+// that when a network relies on it.
+fn first_proxy(list: &[&str]) -> Option<ureq::Proxy> {
+    list.iter()
+        .find_map(|entry| match *entry {
+            "direct://" => Some(None),
+            entry => ureq::Proxy::new(entry).ok().map(Some),
+        })
+        .flatten()
 }
 
 fn header<'a>(headers: &'a ureq::http::HeaderMap, name: &str) -> Option<&'a str> {
@@ -427,9 +440,14 @@ fn retry_after(headers: &ureq::http::HeaderMap) -> Option<Duration> {
     number(headers, "retry-after").map(Duration::from_secs)
 }
 
-fn with_limits<B>(request: ureq::RequestBuilder<B>, limits: Limits) -> ureq::RequestBuilder<B> {
+fn with_limits<B>(
+    request: ureq::RequestBuilder<B>,
+    limits: Limits,
+    proxy: Option<ureq::Proxy>,
+) -> ureq::RequestBuilder<B> {
     request
         .config()
+        .proxy(proxy)
         .timeout_global(limits.whole)
         .timeout_connect(limits.headers)
         .timeout_send_request(limits.headers)
@@ -440,7 +458,7 @@ fn with_limits<B>(request: ureq::RequestBuilder<B>, limits: Limits) -> ureq::Req
 
 impl HttpClient for UreqClient {
     fn head(&self, url: &str, limits: Limits) -> Result<Head> {
-        let response = with_limits(self.agent.head(url), limits)
+        let response = with_limits(self.agent.head(url), limits, self.proxy(url))
             .call()
             .map_err(|error| unreachable(url, &error))?;
         let headers = response.headers();
@@ -461,7 +479,7 @@ impl HttpClient for UreqClient {
         if let Some(range) = range {
             request = request.header("Range", format!("bytes={}-{}", range.first, range.last));
         }
-        let response = with_limits(request, limits)
+        let response = with_limits(request, limits, self.proxy(url))
             .call()
             .map_err(|error| unreachable(url, &error))?;
         let headers = response.headers();
@@ -499,6 +517,7 @@ impl wpi_repo::shared::HttpExchange for UreqClient {
                     call = call.header(*name, value);
                 }
                 call.config()
+                    .proxy(self.proxy(&request.url))
                     .timeout_global(Some(request.timeout))
                     .max_redirects(0)
                     .build()
@@ -510,6 +529,7 @@ impl wpi_repo::shared::HttpExchange for UreqClient {
                     call = call.header(*name, value);
                 }
                 call.config()
+                    .proxy(self.proxy(&request.url))
                     .timeout_global(Some(request.timeout))
                     .max_redirects(0)
                     .build()
@@ -534,32 +554,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn macos_proxy_settings() {
-        let settings = "<dictionary> {
-  ExceptionsList : <array> {
-    0 : *.local
-    1 : intranet.example
-  }
-  HTTPEnable : 1
-  HTTPPort : 8080
-  HTTPProxy : plain.example
-  HTTPSEnable : 1
-  HTTPSPort : 8443
-  HTTPSProxy : secure.example
-}";
-        let proxy = macos_proxy(settings).unwrap();
-        assert_eq!((proxy.host(), proxy.port()), ("secure.example", 8443));
-        assert!(proxy.is_no_proxy(&"https://printer.local/".parse().unwrap()));
-        assert!(proxy.is_no_proxy(&"https://intranet.example/".parse().unwrap()));
-        assert!(!proxy.is_no_proxy(&"https://lumiadb.com/".parse().unwrap()));
-
-        let http_only = settings.replace("HTTPSEnable : 1", "HTTPSEnable : 0");
-        let proxy = macos_proxy(&http_only).unwrap();
-        assert_eq!((proxy.host(), proxy.port()), ("plain.example", 8080));
-
-        let off = http_only.replace("HTTPEnable : 1", "HTTPEnable : 0");
-        assert!(macos_proxy(&off).is_none());
-        assert!(macos_proxy("").is_none());
+    fn first_usable_proxy() {
+        let uri = |list: &[&str]| first_proxy(list).map(|proxy| (proxy.protocol(), proxy.port()));
+        assert_eq!(
+            uri(&["http://a.example:8080", "direct://"]),
+            Some((ureq::ProxyProtocol::Http, 8080))
+        );
+        assert_eq!(
+            uri(&["ftp://a.example:21", "socks://b.example:1080"]),
+            Some((ureq::ProxyProtocol::Socks5, 1080))
+        );
+        assert_eq!(uri(&["direct://", "http://a.example:8080"]), None);
+        assert_eq!(uri(&[]), None);
     }
 
     #[test]
