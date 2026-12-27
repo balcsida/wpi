@@ -422,7 +422,9 @@ fn a_missing_file_is_an_error_when_it_is_reached() {
     // The first file matches no version, so the second file is never opened.
     let mut target = MemTarget::with(&[(A_DLL, &original(0x77))]);
     assert!(engine.patch(&mut target, "Demo").unwrap().is_none());
-    assert_eq!(target.log, [format!("read {A_DLL}")]);
+    // It is read for its hash, and to look for a run that stopped inside it.
+    let read = format!("read {A_DLL}");
+    assert_eq!(target.log, [read.clone(), read]);
 
     // No file at all.
     let mut target = MemTarget::default();
@@ -651,11 +653,39 @@ fn a_failed_write_leaves_the_earlier_writes() {
     assert_eq!(target.content(B_DLL), partial);
     // The target is told that the writes to the file are over.
     assert_eq!(target.log.last().unwrap(), &format!("finish {B_DLL}"));
+}
 
-    // The file that is patched in part belongs to no version any more.
-    target.fail_write = None;
-    assert!(engine.patch(&mut target, "Demo").unwrap().is_none());
-    assert!(engine.restore(&mut target, "Demo").unwrap().is_none());
+#[test]
+fn a_run_that_stopped_inside_a_file_can_be_repeated() {
+    let engine = demo();
+    let files = &demo_files()[0];
+    let stopped = || {
+        // The first patch of the first file is written, the second is not.
+        let mut target = MemTarget::with(&[(A_DLL, &files[0]), (B_DLL, &files[1])]);
+        let patch = &engine.definitions()[0].target_versions[0].target_files[0].patches[1];
+        target.fail_write = Some((key(A_DLL).unwrap(), u64::from(patch.address)));
+        engine.patch(&mut target, "Demo").unwrap_err();
+        target.fail_write = None;
+        assert_ne!(target.content(A_DLL), files[0]);
+        target
+    };
+
+    let mut target = stopped();
+    let report = engine.patch(&mut target, "Demo").unwrap().unwrap();
+    assert_eq!(report.version_index, 0);
+    let wanted = demo_patched(0);
+    assert_eq!(target.content(A_DLL), wanted[0]);
+    assert_eq!(target.content(B_DLL), wanted[1]);
+
+    let mut target = stopped();
+    engine.restore(&mut target, "Demo").unwrap().unwrap();
+    assert_eq!(target.content(A_DLL), files[0]);
+    assert_eq!(target.content(B_DLL), files[1]);
+
+    // A file that differs anywhere else is still not known.
+    let mut target = stopped();
+    target.files.get_mut(&key(A_DLL).unwrap()).unwrap()[1] ^= 1;
+    assert_eq!(engine.patch(&mut target, "Demo").unwrap(), None);
 }
 
 #[test]

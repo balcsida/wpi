@@ -1,7 +1,10 @@
 //! Matching, applying and restoring patch definitions.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
 use crate::target::{FileDigest, PatchTarget, eq_ignore_case, fits, split_relative_path};
-use crate::{Error, PatchDefinition, Result, TargetVersion, xml};
+use crate::{Error, PatchDefinition, Result, TargetFile, TargetVersion, xml};
 
 /// The patch definitions, and the operations that apply them to a target.
 ///
@@ -18,6 +21,11 @@ use crate::{Error, PatchDefinition, Result, TargetVersion, xml};
 /// file ends the check of that version: later files of it are not read. A
 /// file is known when its SHA-1 is the original hash, the patched hash, or
 /// the patched hash of one of the obsolete entries. Every file is read once.
+///
+/// When no version is found that way, a file is also known when an earlier
+/// run stopped between its patches: with the original bytes put back it has
+/// the original hash. It is read once more for that. The C# does not know
+/// such a file.
 ///
 /// A file that a checked version names and that is not in the target is an
 /// error, not a version that does not match: the C# throws there.
@@ -180,8 +188,8 @@ impl PatchEngine {
     /// the operation stops. Like the C#, it leaves everything that was
     /// written before in place: earlier files of the version stay patched
     /// and the failing file may be patched in part. Run `patch` or `restore`
-    /// again after the cause is solved only if the hashes still match;
-    /// a file that is patched in part matches no version.
+    /// again after the cause is solved: both finish such a file. One that
+    /// stopped while an obsolete patch was replaced matches no version.
     ///
     /// A patch that lies outside its file is found before the first write.
     pub fn patch(
@@ -234,8 +242,9 @@ impl PatchEngine {
     /// The files of the matched version are handled in order. A file with
     /// the original hash is left alone. In a file with the patched hash the
     /// original bytes of all patches are written, in the order of the
-    /// definition. In a file that carries an obsolete patch the original
-    /// bytes of that obsolete patch are written.
+    /// definition, also in a file that is patched in part. In a file that
+    /// carries an obsolete patch the original bytes of that obsolete patch
+    /// are written.
     ///
     /// # Errors
     ///
@@ -260,22 +269,22 @@ impl PatchEngine {
             if hash != target_file.hash_original.as_slice() {
                 plan.open = true;
 
-                if hash == target_file.hash_patched.as_slice() {
-                    plan.action = FileAction::Written;
-                    for patch in &target_file.patches {
-                        plan.writes.push((patch.address, &patch.original_bytes));
-                    }
-                } else {
-                    let obsolete = target_file
-                        .obsolete
-                        .iter()
-                        .find(|obsolete| hash == obsolete.hash_patched.as_slice());
-                    if let Some(obsolete) = obsolete {
+                let obsolete = target_file
+                    .obsolete
+                    .iter()
+                    .find(|obsolete| hash == obsolete.hash_patched.as_slice());
+                let patches = match obsolete {
+                    Some(obsolete) if hash != target_file.hash_patched.as_slice() => {
                         plan.action = FileAction::ObsoleteReverted;
-                        for patch in &obsolete.patches {
-                            plan.writes.push((patch.address, &patch.original_bytes));
-                        }
+                        &obsolete.patches
                     }
+                    _ => {
+                        plan.action = FileAction::Written;
+                        &target_file.patches
+                    }
+                };
+                for patch in patches {
+                    plan.writes.push((patch.address, &patch.original_bytes));
                 }
             }
             plans.push(plan);
@@ -297,8 +306,15 @@ impl PatchEngine {
         // its path without regard to case. A file is hashed once, also when
         // several versions name it.
         let mut loaded: Vec<(&'a str, FileDigest)> = Vec::new();
+        let mut contents: BTreeMap<&'a str, Vec<u8>> = BTreeMap::new();
 
-        for (index, version) in definition.target_versions.iter().enumerate() {
+        let versions = || definition.target_versions.iter().enumerate();
+        // Files that an earlier run left patched in part come last, so that
+        // a version that the C# finds is still the one that is taken.
+        let passes = versions()
+            .map(|version| (version, false))
+            .chain(versions().map(|version| (version, true)));
+        for ((index, version), accept_unfinished) in passes {
             let mut files = Vec::with_capacity(version.target_files.len());
             let mut is_match = true;
 
@@ -325,7 +341,15 @@ impl PatchEngine {
                         .obsolete
                         .iter()
                         .any(|obsolete| hash == obsolete.hash_patched.as_slice());
-                    if !is_obsolete {
+                    let is_known = is_obsolete
+                        || accept_unfinished && {
+                            let content = match contents.entry(path) {
+                                Entry::Occupied(entry) => entry.into_mut(),
+                                Entry::Vacant(entry) => entry.insert(target.read(path)?),
+                            };
+                            is_unfinished(content, target_file)
+                        };
+                    if !is_known {
                         is_match = false;
                         break;
                     }
@@ -344,6 +368,22 @@ impl PatchEngine {
 
         Ok(None)
     }
+}
+
+/// Returns whether an earlier run stopped between the patches of a file: it
+/// is the original file once the original bytes are put back.
+fn is_unfinished(content: &[u8], file: &TargetFile) -> bool {
+    let mut content = content.to_vec();
+    for patch in &file.patches {
+        let place = content
+            .get_mut(patch.address as usize..)
+            .and_then(|rest| rest.get_mut(..patch.original_bytes.len()));
+        match place {
+            Some(place) => place.copy_from_slice(&patch.original_bytes),
+            None => return false,
+        }
+    }
+    FileDigest::of(&content).sha1 == file.hash_original.as_slice()
 }
 
 /// Writes the planned changes, file by file.
