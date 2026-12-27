@@ -135,7 +135,7 @@ swift test
 sh bundle.sh ../target/debug/wpi-backend ../target/debug/wpi ../dist
 ```
 
-`bundle.sh` makes `WPInternals.app` with `wpi-backend` and `wpi` inside. Start it with `open ../dist/WPInternals.app --args --demo` to look around without a phone. To unlock, the backend needs to open the disk of the phone; "Use Administrator Rights..." in the File menu starts it again as root, after asking for your password, and the assistants show a button for the same when the disk may not be opened. That restart was never tried. In the macOS archive of a release the app is next to the command line tools.
+`bundle.sh` makes `WPInternals.app` with `wpi-backend` and `wpi` inside. Start it with `open ../dist/WPInternals.app --args --demo` to look around without a phone. To unlock, the backend needs to open the disk of the phone. When the app starts without the right to do that, it offers to start the backend as root, after asking for your password. If you decline, "Use Administrator Rights..." in the File menu does the same later, and the assistants show a button for the same when the disk may not be opened. That restart was never tried. In the macOS archive of a release the app is next to the command line tools.
 
 ## Drivers and access
 

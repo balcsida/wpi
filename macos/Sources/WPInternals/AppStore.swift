@@ -106,6 +106,22 @@ final class AppStore {
 
     // MARK: - The backend
 
+    /// Starts the backend when the app opens. Without the right to open the
+    /// disk of a phone it offers to start it as root right away, before a
+    /// phone is switched to mass storage mode for nothing.
+    func launch() {
+        let location = locateBackend()
+        // The demo has arguments, and its disk is in memory.
+        guard arguments.problem == nil, arguments.backendArguments.isEmpty, location.exists,
+            !Platform.mayOpenDisks, Platform.confirmAdministratorRights()
+        else {
+            start()
+            return
+        }
+        switching = true
+        launchAsAdministrator(location.path)
+    }
+
     /// Starts the backend, unless one runs.
     func start() {
         guard backend == nil else {

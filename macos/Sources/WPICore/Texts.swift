@@ -49,7 +49,7 @@ public enum Texts {
     public static let adminExplanation =
         "Unlocking reads and writes the disk of the phone directly, in mass storage mode. "
         + "On macOS only the administrator may open a disk like that. "
-        + "The part of this program that talks to the phone starts again with administrator rights; "
+        + "The part of this program that talks to the phone is started with administrator rights; "
         + "the window stays as it is. macOS asks for your password."
     /// The button that agrees.
     public static let adminContinue = "Continue"

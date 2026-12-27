@@ -118,6 +118,13 @@ enum Platform {
         }
     }
 
+    /// Whether this process may open raw disks. The first disk is the one
+    /// inside the Mac: it never belongs to the user, as a mounted disk image
+    /// does.
+    static var mayOpenDisks: Bool {
+        access("/dev/rdisk0", R_OK) == 0
+    }
+
     /// Asks whether the backend may be started again with administrator
     /// rights, and says why they are needed.
     static func confirmAdministratorRights() -> Bool {
