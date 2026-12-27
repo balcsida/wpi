@@ -44,11 +44,16 @@ short_version=$(printf '%s' "$version" | sed 's/[^0-9.].*$//')
 # one is reported to refuse the language mode 5 of the app target. Each binary
 # is copied before the next build, because newer versions of SwiftPM put every
 # architecture into the same folder.
+#
+# The build system of SwiftPM 6.4 writes the oldest macOS of the package into
+# the program as the SDK it was built with. macOS then draws the app the way
+# that version did, without the design of macOS 26, so the SDK is put right.
+sdk=$(xcrun --sdk macosx --show-sdk-version)
 mkdir -p "$output"
 for arch in arm64 x86_64; do
     (cd "$here" && swift build -c release --arch "$arch" --product WPInternals)
     binaries=$(cd "$here" && swift build -c release --arch "$arch" --show-bin-path)
-    cp "$binaries/WPInternals" "$output/WPInternals-$arch"
+    vtool -set-build-version macos 14.0 "$sdk" -replace -output "$output/WPInternals-$arch" "$binaries/WPInternals"
 done
 
 app="$output/WPInternals.app"
