@@ -55,6 +55,8 @@ final class AppStore {
     private(set) var administrator = false
     /// Whether the backend is being started again as root.
     private(set) var switching = false
+    /// Whether the window shows what the disk of a phone needs.
+    private(set) var askingPermissions = false
 
     @ObservationIgnored private var state = ClientState()
     @ObservationIgnored private var backend: Backend?
@@ -82,7 +84,7 @@ final class AppStore {
 
     /// Whether "Use Administrator Rights..." can be used now.
     var canUseAdministratorRights: Bool {
-        phase == .running && !administrator && !switching
+        phase == .running && !administrator && !switching && !askingPermissions
     }
 
     /// Whether "Start Again" can be used now.
@@ -107,19 +109,17 @@ final class AppStore {
     // MARK: - The backend
 
     /// Starts the backend when the app opens. Without the right to open the
-    /// disk of a phone it offers to start it as root right away, before a
-    /// phone is switched to mass storage mode for nothing.
+    /// disk of a phone it asks for the permissions first, before a phone is
+    /// switched to mass storage mode for nothing.
     func launch() {
-        let location = locateBackend()
         // The demo has arguments, and its disk is in memory.
-        guard arguments.problem == nil, arguments.backendArguments.isEmpty, location.exists,
-            !Platform.mayOpenDisks, Platform.confirmAdministratorRights()
+        guard arguments.problem == nil, arguments.backendArguments.isEmpty, locateBackend().exists,
+            !Platform.mayOpenDisks
         else {
             start()
             return
         }
-        switching = true
-        launchAsAdministrator(location.path)
+        askingPermissions = true
     }
 
     /// Starts the backend, unless one runs.
@@ -369,29 +369,48 @@ final class AppStore {
 
     // MARK: - Administrator rights
 
-    /// Starts the backend again as root, after asking. The app stays a
-    /// normal process; only the backend gets the rights, and it is reached
-    /// over two named pipes.
+    /// Asks for what the disk of a phone needs. The answer comes to
+    /// `answerPermissions`.
     func useAdministratorRights() {
-        guard canUseAdministratorRights, let backend else {
+        guard canUseAdministratorRights else {
             return
         }
         guard !isBusy else {
-            Platform.showProblem(title: Texts.adminQuestion, message: Texts.adminWhileBusy)
+            Platform.showProblem(title: Texts.permissionsTitle, message: Texts.adminWhileBusy)
+            return
+        }
+        askingPermissions = true
+    }
+
+    /// Starts the backend as root, in place of the one that runs, if any.
+    /// The app stays a normal process; only the backend gets the rights, and
+    /// it is reached over two named pipes. Declined, all goes on without.
+    func answerPermissions(_ agreed: Bool) {
+        guard askingPermissions else {
+            return
+        }
+        if agreed && isBusy {
+            Platform.showProblem(title: Texts.permissionsTitle, message: Texts.adminWhileBusy)
+            return
+        }
+        askingPermissions = false
+        guard agreed else {
+            start()
             return
         }
         let location = locateBackend()
         guard location.exists else {
+            start()
             Platform.showProblem(title: Texts.adminFailedTitle, message: location.problem)
             return
         }
-        guard Platform.confirmAdministratorRights() else {
+        switching = true
+        guard let backend else {
+            launchAsAdministrator(location.path)
             return
         }
-        switching = true
-        let path = location.path
         afterEnd.append { [weak self] in
-            self?.launchAsAdministrator(path)
+            self?.launchAsAdministrator(location.path)
         }
         backend.quit()
     }

@@ -43,14 +43,36 @@ public enum Texts {
 
     // MARK: Administrator rights
 
-    /// The question before the backend is started as root.
-    public static let adminQuestion = "Use administrator rights?"
-    /// Why the rights are needed.
-    public static let adminExplanation =
+    /// The headline of the page that asks for the permissions.
+    public static let permissionsTitle = "Permissions for the disk of the phone"
+    /// Why they are needed.
+    public static let permissionsExplanation =
         "Unlocking reads and writes the disk of the phone directly, in mass storage mode. "
-        + "On macOS only the administrator may open a disk like that. "
-        + "The part of this program that talks to the phone is started with administrator rights; "
-        + "the window stays as it is. macOS asks for your password."
+        + "macOS allows that only with both of these. Without them an unlock would stop half way."
+    /// The first permission, as System Settings calls it.
+    public static let fullDiskAccess = "Full Disk Access"
+    /// How to give it.
+    public static let fullDiskAccessExplanation =
+        "Open System Settings, click Full Disk Access and drag the icon that appears under the window into the list. "
+        + "If macOS wants to quit and reopen the program, let it."
+    /// The button that opens the list.
+    public static let openSystemSettings = "Open System Settings"
+    /// Next to the icon that is dragged.
+    public static let dragGuide =
+        "Click Full Disk Access in System Settings and drag this icon into the list. If the list takes no "
+        + "icons, click + below it and drag the icon into the window that opens. Then confirm what macOS asks."
+    /// The second permission.
+    public static let adminRights = "Administrator rights"
+    /// How it is given.
+    public static let adminExplanation =
+        "After \"Continue\" macOS asks for your password. "
+        + "Only the part of this program that talks to the phone runs with these rights."
+    /// The state of a permission, for VoiceOver.
+    public static let granted = "Granted"
+    /// The state of a permission, for VoiceOver.
+    public static let needed = "Needed"
+    /// The button that goes on without the permissions.
+    public static let notNow = "Not Now"
     /// The button that agrees.
     public static let adminContinue = "Continue"
     /// The button that does not.
