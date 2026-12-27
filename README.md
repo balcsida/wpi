@@ -147,6 +147,8 @@ swift test
 sh bundle.sh ../target/debug/wpi-backend ../target/debug/wpi ../dist
 ```
 
+To build the app and start it in one step, run `macos/run.sh`, or `macos/run.sh --demo` to look around without a phone.
+
 `bundle.sh` makes `WPInternals.app` with `wpi-backend` and `wpi` inside. Start it with `open ../dist/WPInternals.app --args --demo` to look around without a phone. To unlock, the backend needs to open the disk of the phone. When the app starts without the right to do that, it shows what is missing: Full Disk Access, with the icon of the app to drag into System Settings, and administrator rights, for which macOS asks your password to start the backend as root. If you choose "Not Now", "Use Administrator Rights..." in the File menu shows the same page later, and the assistants show a button for the same when the disk may not be opened. A build that is not signed with a certificate needs Full Disk Access again after every update; set `CODESIGN_IDENTITY` to the name of a certificate to sign it. In the macOS archive of a release the app is next to the command line tools.
 
 ## Drivers and access
