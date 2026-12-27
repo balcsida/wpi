@@ -315,6 +315,16 @@ pub const DISK_REFUSED: &str = "In mass storage mode the phone shows up as a dis
 pub const DISK_ELEVATE: &str = "\"Use administrator rights...\" restarts the part of this program \
                                 that talks to the phone with administrator rights.";
 
+/// What the line about the disk says on macOS when the front end cannot get
+/// more rights: the backend has those of the administrator then.
+pub const DISK_NEEDS_FULL_ACCESS: &str = "In mass storage mode the phone shows up as a disk. This \
+                                          program has administrator rights, but macOS lets it \
+                                          open disks only with Full Disk Access too. Turn that \
+                                          on for this app in System Settings > Privacy & \
+                                          Security and start the app again. An entry of an older \
+                                          copy of the app does not count: remove it and add this \
+                                          one.";
+
 /// The step after which the phone is not simply as it was, counted from 1.
 pub const POINT_OF_NO_EASY_RETURN: usize = 2;
 
@@ -622,16 +632,17 @@ impl AppState {
                 // The reason is in the log: it may name a disk of this
                 // computer, which says nothing about the phone.
                 line.state = LineState::Missing;
-                line.explanation = format!("{DISK_REFUSED} ");
-                if self.can_elevate {
-                    line.explanation.push_str(DISK_ELEVATE);
+                line.explanation = if self.can_elevate {
                     line.buttons.push(Button::use_administrator_rights());
+                    format!("{DISK_REFUSED} {DISK_ELEVATE}")
+                } else if cfg!(target_os = "macos") {
+                    DISK_NEEDS_FULL_ACCESS.to_owned()
                 } else {
-                    line.explanation.push_str(&format!(
-                        "Close the program and {}.",
+                    format!(
+                        "{DISK_REFUSED} Close the program and {}.",
                         wpi_storage::access_hint()
-                    ));
-                }
+                    )
+                };
                 line.buttons.push(check_again);
             }
         }
