@@ -10,6 +10,9 @@ enum Design {
     static let cardSpacing: CGFloat = 20
     /// Inside a card, around its items.
     static let cardPadding: CGFloat = 10
+    /// What the title of a card needs to stand over its text: a group box
+    /// has a margin of its own.
+    static let titleInset: CGFloat = 5
     /// Between the items of a card.
     static let itemSpacing: CGFloat = 10
     /// Between a name and its control or value.

@@ -457,26 +457,35 @@ struct ProgressItemView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if model.label != nil || model.percent != nil {
+            if let label = model.label {
                 HStack {
-                    Text(model.label ?? "")
+                    Text(label)
                     Spacer()
-                    Text(model.percent ?? "")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                    percent
                 }
             }
-            if let fraction = model.fraction {
-                ProgressView(value: fraction)
-            } else {
-                ProgressView()
+            HStack(spacing: Design.labelGap) {
+                // Without a value it is a bar that only says that it runs.
+                ProgressView(value: model.fraction)
                     .progressViewStyle(.linear)
+                if model.label == nil {
+                    percent
+                }
             }
             if let detail = model.detail {
                 Text(detail)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var percent: some View {
+        if let percent = model.percent {
+            Text(percent)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -496,6 +505,8 @@ struct ChecklistView: View {
                     .padding(.vertical, Design.rowPadding)
             }
         }
+        // The card has its own space above the first row and below the last.
+        .padding(.vertical, -Design.rowPadding)
     }
 }
 
@@ -588,6 +599,8 @@ struct ListItemView: View {
                 }
             }
         }
+        // The card has its own space above the first row and below the last.
+        .padding(.vertical, -Design.rowPadding)
         // Every row has a main button; drawn in colour they would be a
         // column of colour that points nowhere.
         .environment(\.quietButtons, true)

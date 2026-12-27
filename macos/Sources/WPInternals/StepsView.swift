@@ -17,6 +17,7 @@ struct StepsView: View {
                 StepMark(step: step)
             }
         }
+        .padding(.top, 4)
     }
 }
 

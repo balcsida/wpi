@@ -312,6 +312,7 @@ struct CardView: View {
             if let title = card.title {
                 Text(title)
                     .font(.title3.bold())
+                    .padding(.leading, Design.titleInset)
                     .padding(.bottom, 2)
             }
         }
@@ -340,7 +341,6 @@ struct OperationBand: View {
         .padding(.horizontal, Design.pagePadding)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.bar)
     }
 }
 
@@ -370,12 +370,14 @@ struct SheetView: View {
                             .font(.title2.bold())
                     }
                 }
-                ScrollView {
-                    ItemList(items: sheet.items, actions: store.actions)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                if !sheet.items.isEmpty {
+                    ScrollView {
+                        ItemList(items: sheet.items, actions: store.actions)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 420)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(maxHeight: 420)
-                .fixedSize(horizontal: false, vertical: true)
                 AnswerRow(buttons: sheet.buttons, actions: store.actions)
             }
             .padding(20)
