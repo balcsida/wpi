@@ -1,0 +1,25 @@
+[package]
+name = "wpi-tui"
+description = "The terminal interface of the Rust port of WPinternals, with ratatui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "wpi-tui"
+path = "src/main.rs"
+
+# The screen without any toolkit: the same data that wpi-gtk, wpi-win32 and the macOS app draw.
+[dependencies]
+wpi-app.workspace = true
+# Without the widgets that are not used, which bring a calendar and its crates.
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+# To give a text to the clipboard of the terminal (OSC 52). ureq has it already.
+base64 = "0.23"
+# The width of a text in cells, to break lines. ratatui has it already.
+unicode-width = "0.2"
+
+[lints]
+workspace = true

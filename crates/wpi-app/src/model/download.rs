@@ -242,10 +242,9 @@ pub struct LumiadbForm {
     pub partial: bool,
     /// The download folder, once the downloads told it.
     pub folder: Option<PathBuf>,
-    /// Whether the user agreed to share how custom flashes go, and to use
-    /// the flashing profiles others shared. `None`: not answered yet,
-    /// which counts as no.
-    pub share: Option<bool>,
+    /// Whether how custom flashes go is shared. On until the user turns it
+    /// off.
+    pub share: bool,
     /// Whether a search runs.
     pub searching: bool,
     /// What the last search said, if anything.
@@ -275,7 +274,7 @@ impl Default for LumiadbForm {
             product_code: String::new(),
             partial: true,
             folder: None,
-            share: None,
+            share: true,
             searching: false,
             status: None,
             found: Vec::new(),
@@ -476,8 +475,7 @@ pub enum LumiadbCommand {
     DownloadAll,
     /// Another download folder was chosen.
     ChooseFolder(PathBuf),
-    /// Whether how custom flashes go is shared with other users, and the
-    /// flashing profiles they shared are used.
+    /// Whether how custom flashes go is shared with other users.
     SetShare(bool),
     /// Stop a download.
     Stop(u64),
@@ -549,9 +547,9 @@ pub enum LumiadbRequest {
 pub enum LumiadbEvent {
     /// The download folder: at the start, and when it was changed.
     Folder(PathBuf),
-    /// Whether the user agreed to share flashing results, as it is stored:
-    /// at the start, and when it was changed.
-    Share(Option<bool>),
+    /// Whether flashing results are shared, as it is stored: at the start,
+    /// and when it was changed.
+    Share(bool),
     /// A search ended.
     Found {
         /// The serial of the request.
@@ -697,7 +695,7 @@ impl AppState {
             LumiadbCommand::ChooseFolder(folder) => LumiadbRequest::SetFolder(folder),
             LumiadbCommand::SetShare(share) => {
                 // Shown at once; the stored answer follows.
-                form.share = Some(share);
+                form.share = share;
                 LumiadbRequest::SetShare(share)
             }
             LumiadbCommand::FindDonor(spec_b) => {
@@ -898,13 +896,15 @@ impl Downloads {
         self.service.clone()
     }
 
-    /// Whether the user agreed to share how custom flashes go. `None`: not
-    /// answered yet, or the settings cannot be read; both count as no.
-    pub fn share_flash_results(&self) -> Option<bool> {
-        self.store().share_flash_results().ok().flatten()
+    /// Whether how custom flashes go is shared: on until the user turns it
+    /// off. Settings that cannot be read may hold a no, so they count as one.
+    pub fn share_flash_results(&self) -> bool {
+        self.store()
+            .share_flash_results()
+            .is_ok_and(|answer| answer != Some(false))
     }
 
-    /// Stores whether the user agrees to share how custom flashes go.
+    /// Stores whether the user wants to share how custom flashes go.
     pub fn set_share_flash_results(&self, share: bool) -> Result<(), String> {
         self.store()
             .set_share_flash_results(Some(share))
@@ -1044,9 +1044,12 @@ impl Downloader {
             latest_search: AtomicU64::new(0),
         });
         shared.emit(LumiadbEvent::Folder(shared.environment.downloads.folder()));
-        shared.emit(LumiadbEvent::Share(
-            shared.environment.downloads.share_flash_results(),
-        ));
+        let share = shared.environment.downloads.share_flash_results();
+        shared.emit(LumiadbEvent::Share(share));
+        // Some custom flashes start without a question, so it is said here.
+        if share && shared.environment.downloads.service().is_some() {
+            shared.log(Severity::Info, crate::content::SHARE_FLASH_RESULTS_NOTICE);
+        }
 
         let (queue, waiting) = mpsc::channel::<u64>();
         let on_thread = Arc::clone(&shared);
@@ -1445,9 +1448,9 @@ impl Shared {
             Ok(()) => self.log(
                 Severity::Info,
                 if share {
-                    "Flashing results are shared from now on, and shared flashing profiles are used."
+                    "Flashing results are shared from now on."
                 } else {
-                    "Flashing results are not shared, and shared flashing profiles are not asked for."
+                    "Flashing results are not shared from now on. Shared flashing profiles are still looked up."
                 },
             ),
             Err(error) => self.log(

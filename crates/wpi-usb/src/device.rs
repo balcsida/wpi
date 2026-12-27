@@ -19,6 +19,9 @@ use crate::{Connection, Error};
 /// Windows) shows up on the bus a moment before they are loaded.
 #[cfg(windows)]
 const FUNCTION_DRIVERS_LIMIT: std::time::Duration = std::time::Duration::from_secs(6);
+/// How long a device that refuses access is tried again, while udev grants it.
+#[cfg(not(windows))]
+const ACCESS_GRANT_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The driver of a USB device with several interfaces on Windows: each
 /// interface has a driver of its own below it.
@@ -308,8 +311,20 @@ impl PhoneDevice {
                 }
             }
         }
+        // udev grants the "uaccess" ACL a moment after the device node appears: a phone
+        // opened right as it comes back (the switch to mass storage mode of an unlock) is refused until then.
         #[cfg(not(windows))]
-        self.open_once(interface, pipes)
+        {
+            let started = std::time::Instant::now();
+            loop {
+                match self.open_once(interface, pipes) {
+                    Err(Error::PermissionDenied) if started.elapsed() < ACCESS_GRANT_LIMIT => {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    result => return result,
+                }
+            }
+        }
     }
 
     fn open_once(

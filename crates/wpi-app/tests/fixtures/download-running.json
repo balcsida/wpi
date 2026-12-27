@@ -936,8 +936,8 @@
           {
             "kind": "check",
             "id": "share",
-            "label": "Share how custom flashes go on my phone, and use the flashing profiles that others shared",
-            "checked": false,
+            "label": "Share how custom flashes go on my phone",
+            "checked": true,
             "enabled": true,
             "action": {
               "kind": "input",
@@ -947,7 +947,7 @@
           {
             "kind": "text",
             "id": "share-hint",
-            "text": "Finding the flashing profile of a phone takes many tries, and every try restarts the phone. When people share the profiles that worked, the next person with the same phone firmware can skip that search. No serial number, IMEI or product code is sent. Nothing is sent until you tick this.",
+            "text": "Finding the flashing profile of a phone takes many tries, and every try restarts the phone. When people share the profiles that worked, the next person with the same phone firmware can skip that search. No serial number, IMEI or product code is sent. This is on by default; untick it and no results are sent. Shared profiles are still looked up then, which sends the platform ID and the firmware versions.",
             "role": "hint",
             "tone": "plain",
             "help": null
@@ -966,7 +966,7 @@
                     "entries": [
                       [
                         {
-                          "text": "To ask for a profile: the platform ID of the phone and the firmware versions of the phone and of the FFU-file.",
+                          "text": "To look up a profile, also when the box is not ticked: the platform ID of the phone and the firmware versions of the phone and of the FFU-file.",
                           "style": "plain",
                           "link": null
                         }

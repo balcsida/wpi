@@ -24,7 +24,8 @@ What I know is missing or untested:
 - On macOS the unlock needs the disk of the phone in mass storage mode, and for that administrator rights and Full Disk Access. The tool checks both before it writes anything. The app asks for them; run `wpi` with `sudo`, in a terminal that has Full Disk Access.
 - On macOS the Lumia 1520 could not be switched out of mass storage mode by the app. Hold its power button for about 10 seconds instead, until it vibrates.
 - Flashing MMOS is not ported. The Patcher is not ported either.
-- Sharing flashing profiles is off until you tick it on the Download page. Looking a profile up and sending a report were both tried against the real service. The command line does not share or look up anything.
+- When the unlock assistant reads a phone in emergency download mode, a boot ROM that speaks Sahara (a Lumia 550 has one) is asked in Sahara for the hash of its root key, the serial number of its chip and its hardware ID. The original asks every phone in the older protocol there; a Lumia 550 took no more packets after that until it was restarted. The Sahara questions never ran on a phone.
+- Sharing flashing profiles is on by default in the apps. They send how a custom flash went (phone type, platform ID, firmware versions, flashing settings, the result and a random number for your PC, but no serial number, IMEI or product code) to a service that I run. To turn it off, untick it on the Download page. The apps look up profiles that others shared also when it is off, which sends the platform ID and the firmware versions. Both work with the real service: a Lumia 550 has sent reports. The command line does not share or look up anything.
 - A backup archive can't be flashed back as a custom ROM. The original has the same problem.
 
 ## What is in it
@@ -33,6 +34,7 @@ What I know is missing or untested:
 - `wpi-gtk`, a Linux interface built with GTK 4 and libadwaita. It draws the screens with the controls of GNOME.
 - `wpi-win32`, a Windows interface built with the controls of Windows itself. It draws the same screens as `wpi-gtk` in a small program that needs nothing installed.
 - `macos/`, a macOS interface built with SwiftUI. It starts `wpi-backend`, which does the work, and draws what that describes.
+- `wpi-tui`, a terminal interface built with ratatui, for Windows, Linux and macOS. It draws the same screens as text, so it also works over SSH.
 - The libraries below, one crate each.
 
 | Crate | What it does |
@@ -63,6 +65,7 @@ What I know is missing or untested:
 | `wpi-cli` | The `wpi` command line tool |
 | `wpi-gtk` | The Linux interface, with GTK 4 and libadwaita |
 | `wpi-win32` | The Windows interface, with the common controls of Windows |
+| `wpi-tui` | The terminal interface, with ratatui |
 
 ## Download
 
@@ -108,6 +111,14 @@ wpi show-ffu <image.ffu>
 ```
 
 `--demo` starts an app with a simulated Lumia and a disk in memory, so you can look around without touching anything. Without `--demo` it talks to the phone that is plugged in.
+
+Terminal app: `wpi-tui` draws the same screens as text in a terminal, on Windows, Linux and macOS:
+
+```
+cargo run -p wpi-tui -- --demo
+```
+
+Without `--demo` it talks to the phone that is plugged in. The arrow keys move between the things that can be chosen, Tab goes to the next part of the screen, Enter chooses, PgUp and PgDn scroll the page, and `q` ends the program. While an operation runs, `q` ends the program when the operation has ended. Where the other apps open a file dialog, it asks for the path at the bottom of the screen, and Tab completes it. "Copy" hands the text to the terminal, which has to allow programs to set the clipboard (OSC 52). It was only tried with the simulated phone, on Linux.
 
 Linux app: `wpi-gtk` needs the development packages of GTK 4.14 and libadwaita 1.5 or newer. On Ubuntu 24.04 and Debian:
 

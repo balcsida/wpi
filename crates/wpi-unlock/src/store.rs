@@ -50,7 +50,7 @@ pub struct AttemptReport<'a> {
 /// What the shared profiles answered to a lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SharedLookup {
-    /// The user did not agree to sharing: nothing was asked.
+    /// There is no service, or the phone did not tell enough to ask it.
     NotAsked,
     /// The service has no profile that worked for this phone firmware and
     /// FFU image.
@@ -73,7 +73,7 @@ pub trait ProfileSharing: std::fmt::Debug {
         ffu_firmware: Option<&str>,
     ) -> std::result::Result<SharedLookup, String>;
 
-    /// Sends how a custom flash went. `Ok(false)`: the user did not agree,
+    /// Sends how a custom flash went. `Ok(false)`: reports are off,
     /// nothing was sent. `Err` says why the report did not arrive.
     fn report(&self, report: &FlashReport<'_>) -> std::result::Result<bool, String>;
 }
@@ -413,7 +413,7 @@ impl ProfileStore for MemoryStore {
 /// With [`ConfigStore::with_sharing`] it also uses the shared profiles, as
 /// the original does: when neither this PC nor the app has a profile, the
 /// service is asked for one, and how every custom flash went is sent to it.
-/// Both only when the user agreed, which the service given here knows.
+/// The user can turn the reports off, which the service given here knows.
 #[derive(Debug)]
 pub struct ConfigStore {
     /// The settings.

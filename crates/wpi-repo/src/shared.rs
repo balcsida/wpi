@@ -8,11 +8,11 @@
 //! many chunks. A shared profile that does not work costs one failed try,
 //! after that the app scans as usual.
 //!
-//! Nothing is sent unless the user agreed to it. The C# app asks before the
+//! Reports are sent until the user turns that off. The C# app asks before the
 //! first custom flash ([`SHARE_QUESTION`]) and stores the answer; here the
-//! answer is read from a [`SettingsStore`], and without a stored "yes"
-//! neither a lookup nor a report leaves the PC. (The C# app sends lookups in
-//! any case, and only holds back the reports.)
+//! answer is read from a [`SettingsStore`], and with a stored "no", or when
+//! the settings cannot be read, no report leaves the PC. Lookups are sent in
+//! any case, as the C# app does it.
 //!
 //! This crate does not talk to the network itself. The requests are handed
 //! to an [`HttpExchange`], which the app implements with the HTTP library of
@@ -208,16 +208,14 @@ impl<H: HttpExchange> SharedProfiles<H> {
 
     /// Asks the service for the best profile for a phone and an FFU.
     ///
-    /// Returns `Ok(None)` without asking when the user did not agree to
-    /// sharing, or when one of platform ID and firmware versions is missing
-    /// or empty. Otherwise the first profile of the answer that is valid is
+    /// Returns `Ok(None)` without asking when one of platform ID and firmware
+    /// versions is missing or empty. Otherwise the first profile of the answer that is valid is
     /// returned, with the texts that were asked for.
     ///
     /// The C# app treats every failure as "no profile" and scans as it
     /// always did. A caller can do the same with the errors of this method.
     pub fn find(
         &self,
-        settings: &dyn SettingsStore,
         phone_type: Option<&str>,
         platform_id: Option<&str>,
         phone_firmware: Option<&str>,
@@ -230,9 +228,6 @@ impl<H: HttpExchange> SharedProfiles<H> {
         ) else {
             return Ok(None);
         };
-        if settings.share_flash_results()? != Some(true) {
-            return Ok(None);
-        }
         let query = format!(
             "/v1/profiles?platform={}&phoneFirmware={}&ffuFirmware={}",
             escape_data_string(platform_id),
@@ -275,15 +270,15 @@ impl<H: HttpExchange> SharedProfiles<H> {
 
     /// Sends what happened with a custom flash.
     ///
-    /// Returns `Ok(false)` without sending anything when the user did not
-    /// agree to sharing, and `Ok(true)` when the service took the report.
+    /// Returns `Ok(false)` without sending anything when the user
+    /// turned reports off, and `Ok(true)` when the service took the report.
     /// The install ID is made and stored at the first report.
     pub fn report(
         &self,
         settings: &mut dyn SettingsStore,
         report: &FlashReport<'_>,
     ) -> Result<bool> {
-        if settings.share_flash_results()? != Some(true) {
+        if settings.share_flash_results()? == Some(false) {
             return Ok(false);
         }
         let install_id = settings::install_id(settings)?;
@@ -645,7 +640,7 @@ mod tests {
     const GOOD: &str = r#"{"profile":"AQAABgAAAAgAAw==","installs":3,"networks":2,"failures":0,"maxChunks":2048,"confirmed":true}"#;
 
     #[test]
-    fn nothing_is_sent_without_a_stored_yes() {
+    fn after_a_stored_no_only_lookups_are_sent() {
         let service = Service {
             profiles: format!("[{GOOD}]"),
             ..Service::default()
@@ -662,41 +657,30 @@ mod tests {
             chunks_done: 10,
             chunks_total: 10,
         };
-        for answer in [None, Some(false)] {
+        {
             let mut settings = MemorySettings {
-                share_flash_results: answer,
+                share_flash_results: Some(false),
                 ..MemorySettings::default()
             };
             let found = client
                 .find(
-                    &settings,
                     None,
                     report.platform_id,
                     report.phone_firmware,
                     report.ffu_firmware,
                 )
                 .unwrap();
-            assert_eq!(found, None);
+            assert!(found.is_some());
             assert!(!client.report(&mut settings, &report).unwrap());
             // Not even an install ID is made.
             assert_eq!(settings.install_id, None);
         }
-        assert!(service.requests.borrow().is_empty());
+        assert_eq!(service.requests.borrow().len(), 1);
+        assert_eq!(service.requests.borrow()[0].method, "GET");
 
-        let mut settings = agreed();
+        // Never answered counts as yes.
+        let mut settings = MemorySettings::default();
         assert!(client.report(&mut settings, &report).unwrap());
-        assert!(
-            client
-                .find(
-                    &settings,
-                    None,
-                    report.platform_id,
-                    report.phone_firmware,
-                    report.ffu_firmware
-                )
-                .unwrap()
-                .is_some()
-        );
         assert_eq!(service.requests.borrow().len(), 2);
     }
 
@@ -709,7 +693,6 @@ mod tests {
         let client = SharedProfiles::new(&service, "3.0.1.2");
         let found = client
             .find(
-                &agreed(),
                 Some("RM-1045"),
                 Some("Nokia.MSM8974.P6180.2.2"),
                 Some("02540.00019.14522.26000"),
@@ -755,7 +738,6 @@ mod tests {
             ..Service::default()
         };
         let client = SharedProfiles::new(&service, "3.0.1.2");
-        let settings = agreed();
         for (platform, phone, ffu) in [
             (None, Some("1"), Some("2")),
             (Some(""), Some("1"), Some("2")),
@@ -764,22 +746,19 @@ mod tests {
             (Some("P.1"), Some("1"), None),
             (Some("P.1"), Some("1"), Some("")),
         ] {
-            assert_eq!(
-                client.find(&settings, None, platform, phone, ffu).unwrap(),
-                None
-            );
+            assert_eq!(client.find(None, platform, phone, ffu).unwrap(), None);
         }
         assert!(service.requests.borrow().is_empty());
 
         // Nothing is known for this phone.
         assert_eq!(
             client
-                .find(&settings, None, Some("P.1"), Some("1"), Some("2"))
+                .find(None, Some("P.1"), Some("1"), Some("2"))
                 .unwrap(),
             None
         );
         // The service refuses texts that cannot be platform IDs.
-        let refused = client.find(&settings, None, Some("P 1 é"), Some("1"), Some("2"));
+        let refused = client.find(None, Some("P 1 é"), Some("1"), Some("2"));
         assert!(
             matches!(refused, Err(Error::ServiceStatus { status: 400, .. })),
             "{refused:?}"
@@ -800,7 +779,7 @@ mod tests {
                 ..Service::default()
             };
             SharedProfiles::new(&service, "1")
-                .find(&agreed(), None, Some("P.1"), Some("1"), Some("2"))
+                .find(None, Some("P.1"), Some("1"), Some("2"))
                 .map(|found| found.map(|profile| profile.settings.fill_size))
         };
         let item = |profile: &str| {
@@ -907,7 +886,7 @@ mod tests {
             }
         }
         let client = SharedProfiles::new(Offline, "1");
-        let found = client.find(&agreed(), None, Some("P.1"), Some("1"), Some("2"));
+        let found = client.find(None, Some("P.1"), Some("1"), Some("2"));
         assert!(matches!(found, Err(Error::Http(message)) if message == "No such host is known."));
     }
 

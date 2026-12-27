@@ -490,6 +490,16 @@
                 "link": null
               }
             ]
+          },
+          {
+            "kind": "para",
+            "spans": [
+              {
+                "text": "This software shares how custom flashes go with other users: the phone type, the platform ID, the firmware versions, the flashing settings and the result, with a random number for this computer. No serial number, IMEI or product code is sent. This is on by default. You can turn it off on the Download page, where you also see what is sent. The software also looks up the flashing profiles that others shared, by the platform ID and the firmware versions. It does that also when sharing is off.",
+                "style": "plain",
+                "link": null
+              }
+            ]
           }
         ]
       }

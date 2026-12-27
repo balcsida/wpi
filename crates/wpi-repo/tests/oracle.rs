@@ -478,8 +478,8 @@ fn profile_matching_matches_the_original() {
 }
 
 /// The built-in list of the build of the original that made the records,
-/// when it is not the list that this crate embeds. The newer list may only
-/// add profiles to it.
+/// when it is not the list that this crate embeds. The newer list may add
+/// profiles and change settings, but has one for every phone of the older.
 fn older_built_in(oracle: &Oracle) -> Option<Vec<FlashProfile>> {
     let record = records(oracle, "profile-builtin").remove(0);
     let older: Vec<FlashProfile> = profiles::read_list(&unhex(text(&record, "resource").unwrap()))
@@ -497,8 +497,12 @@ fn older_built_in(oracle: &Oracle) -> Option<Vec<FlashProfile>> {
     }
     for profile in &older {
         assert!(
-            embedded.contains(profile),
-            "the original has a built-in profile that this crate does not: {profile:?}"
+            embedded.iter().any(|newer| newer.matches(
+                profile.platform_id.as_deref(),
+                profile.phone_firmware.as_deref(),
+                profile.ffu_firmware.as_deref()
+            )),
+            "the original has a built-in profile for a phone that this crate has none for: {profile:?}"
         );
     }
     Some(older)
@@ -1481,7 +1485,6 @@ fn shared_lookups_ask_what_the_original_asks() {
             };
             let client = SharedProfiles::new(&canned, version.as_str());
             let found = client.find(
-                &agreed(),
                 opt(&case["type"]),
                 opt(&case["platform"]),
                 opt(&case["phone"]),
@@ -1528,7 +1531,6 @@ fn shared_answers_are_read_as_by_the_original() {
             };
             let client = SharedProfiles::new(&canned, version.as_str());
             let found = client.find(
-                &agreed(),
                 opt(&record["type"]),
                 opt(&record["platform"]),
                 opt(&record["phone"]),
@@ -1653,18 +1655,14 @@ fn shared_reports_send_what_the_original_sends() {
 }
 
 #[test]
-fn nothing_is_shared_without_consent() {
-    // The original asks the service before every custom flash, also when the
-    // user said no to sharing. Here nothing leaves the PC without a stored yes.
+fn nothing_is_reported_after_a_no() {
     let canned = Canned::default();
     let client = SharedProfiles::new(&canned, "1.0");
-    for share in [None, Some(false)] {
+    {
         let mut settings = MemorySettings {
-            share_flash_results: share,
+            share_flash_results: Some(false),
             ..MemorySettings::default()
         };
-        let found = client.find(&settings, None, Some("P.1"), Some("1"), Some("2"));
-        assert_eq!(found.unwrap(), None);
         let report = FlashReport {
             phone_type: None,
             platform_id: Some("P.1"),

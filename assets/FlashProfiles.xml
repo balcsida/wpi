@@ -39,15 +39,48 @@
     <Profile>AQAABgAAAAgAAw==</Profile>
   </FlashProfile>
   <!--
-    Lumia 950. Fill 0x20000, header 0x40000, image header in the gap, async buffers on the phone.
-    On this phone only small flashes use the profile: the first stage of the unlock and the switch to Mass Storage mode.
-    The long flashes go through the newer flash method, which needs no profile. The scan needed 11 tries to find it.
+    Lumia 950 and 950 XL. Fill 0x80000, header 0xA0000, image header in the gap, async buffers on the phone.
+    On these phones only small flashes use the profile: the first stage of the unlock and the switch to Mass Storage mode.
+    The long flashes go through the newer flash method, which needs no profile.
+    From the shared profiles: worked on a 950 and on two 950 XL (RM-1118), failed on none. The two models have the same platform ID,
+    so they get the same entry. The one here before, AQAAAgAAAAQAAw== (fill 0x20000, header 0x40000), worked on another 950 but failed
+    on both 950 XL.
   -->
   <FlashProfile>
     <Type>RM-1104</Type>
     <PlatformID>Microsoft.MSM8992.P6218.1.0</PlatformID>
     <PhoneFirmware>01078.00053.16236.35000</PhoneFirmware>
     <FfuFirmware>01078.00053.16236.35000</FfuFirmware>
-    <Profile>AQAAAgAAAAQAAw==</Profile>
+    <Profile>AQAACAAAAAoAAw==</Profile>
+  </FlashProfile>
+  <!--
+    From the shared profiles: worked on 2 PCs in 2 networks, failed on 0. The longest flash had 130 chunks.
+  -->
+  <FlashProfile>
+    <Type>RM-974</Type>
+    <PlatformID>Nokia.MSM8926.P6112.1.1</PlatformID>
+    <PhoneFirmware>01061.00066.14235.36000</PhoneFirmware>
+    <FfuFirmware>02040.00019.15235.28000</FfuFirmware>
+    <Profile>AQAADAAAAA4AAw==</Profile>
+  </FlashProfile>
+  <!--
+    From the shared profiles: worked on 2 PCs in 2 networks, failed on 1. The longest flash had 258 chunks.
+  -->
+  <FlashProfile>
+    <Type>RM-974</Type>
+    <PlatformID>Nokia.MSM8926.P6112.1.1</PlatformID>
+    <PhoneFirmware>02040.00019.15235.28000</PhoneFirmware>
+    <FfuFirmware>02040.00019.15235.28000</FfuFirmware>
+    <Profile>AQAABgAAAAgAAw==</Profile>
+  </FlashProfile>
+  <!--
+    From the shared profiles: worked on 2 PCs in 2 networks, failed on 0. The longest flash had 258 chunks.
+  -->
+  <FlashProfile>
+    <Type>RM-937</Type>
+    <PlatformID>Nokia.MSM8974.P6081.2.2</PlatformID>
+    <PhoneFirmware>02540.00019.15236.45000</PhoneFirmware>
+    <FfuFirmware>02540.00019.15236.45000</FfuFirmware>
+    <Profile>AQAABgAAAAgAAw==</Profile>
   </FlashProfile>
 </FlashProfiles>

@@ -659,6 +659,9 @@ pub const DISCLAIMER: &[Block] = &[
     Block::Para(&[Text(
         "This software may only be used for research purposes for gaining a more comprehensive understanding of your target device. It is your responsibility to ensure that this software is not used in a manner which is unlawful.",
     )]),
+    Block::Para(&[Text(
+        "This software shares how custom flashes go with other users: the phone type, the platform ID, the firmware versions, the flashing settings and the result, with a random number for this computer. No serial number, IMEI or product code is sent. This is on by default. You can turn it off on the Download page, where you also see what is sent. The software also looks up the flashing profiles that others shared, by the platform ID and the firmware versions. It does that also when sharing is off.",
+    )]),
 ];
 
 /// The About screen. The version line comes from [`version`].
@@ -924,18 +927,23 @@ pub const ROOT_ON_SPEC_A: &str = "This phone has the older boot loader (Bootload
 
 /// The box about sharing flashing results: on the Download page, and
 /// before a custom flash that uses a flashing profile.
-pub const SHARE_FLASH_RESULTS: &str = "Share how custom flashes go on my phone, and use the \
-    flashing profiles that others shared";
+pub const SHARE_FLASH_RESULTS: &str = "Share how custom flashes go on my phone";
 
 /// What sharing flashing results is for.
 pub const SHARE_FLASH_RESULTS_WHY: &str = "Finding the flashing profile of a phone takes many \
     tries, and every try restarts the phone. When people share the profiles that worked, the \
     next person with the same phone firmware can skip that search. No serial number, IMEI or \
-    product code is sent. Nothing is sent until you tick this.";
+    product code is sent. This is on by default; untick it and no \
+    results are sent. Shared profiles are still looked up then, which sends the platform ID and \
+    the firmware versions.";
+
+/// The line about sharing in the question before an unlock with a custom flash.
+pub const SHARE_FLASH_RESULTS_NOTICE: &str = "How the custom flash goes is shared, without serial \
+    number or IMEI, to help others with the same phone. You can turn this off on the Download page.";
 
 /// What is sent when flashing results are shared.
 pub const SHARE_FLASH_RESULTS_SENT: [&str; 4] = [
-    "To ask for a profile: the platform ID of the phone and the firmware versions of the phone \
+    "To look up a profile, also when the box is not ticked: the platform ID of the phone and the firmware versions of the phone \
      and of the FFU-file.",
     "After each custom flash: the phone type (like RM-1045), the platform ID, both firmware \
      versions, the flashing settings that were used, whether the flash got through, how many \

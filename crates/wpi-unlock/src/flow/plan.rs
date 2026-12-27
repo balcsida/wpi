@@ -3,11 +3,14 @@
 //! which files of the repository it gets when none were given.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use qcom_edl::{BadAnswer, Download, QualcommSerial, Sahara};
 use wpi_core::switch::{ENGINEERING_SBL3_PARTITION, SPEC_A_HACK_PARTITION};
-use wpi_core::{Bus, Mode, Phone, Session};
+use wpi_core::{Bus, DEFAULT_TRANSFER_TIMEOUT, Mode, Phone, Session};
 use wpi_ffu::{Ffu, FileSource};
 use wpi_gpt::Gpt;
+use wpi_transport::Transport;
 
 use super::Run;
 use crate::error::{Error, Result};
@@ -19,10 +22,11 @@ use crate::store::ProfileStore;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Generation {
     /// Bootloader Spec A with a flash application of protocol 1, or a phone
-    /// in emergency mode: [`super::unlock_firmware_v1`] and
-    /// [`super::relock_firmware_v1`].
+    /// in emergency mode whose boot ROM does not speak Sahara:
+    /// [`super::unlock_firmware_v1`] and [`super::relock_firmware_v1`].
     SpecA,
-    /// Bootloader Spec B: [`super::unlock_uefi_and_boot`] and
+    /// Bootloader Spec B, or a phone in emergency mode whose boot ROM speaks
+    /// Sahara: [`super::unlock_uefi_and_boot`] and
     /// [`super::relock_uefi_and_boot`].
     SpecB,
 }
@@ -142,16 +146,16 @@ pub fn inspect<B: Bus>(
             }
         }
         Some(mode @ (Mode::QualcommDownload | Mode::QualcommFlash)) => {
-            let root_key_hash = match run.t.phone_mut() {
-                Some(Phone::QualcommDownload(serial)) => qcom_edl::Download::new(serial)
-                    .get_rkh()
-                    .ok()
-                    .map(|hash| hash.to_vec()),
-                _ => None,
+            let (generation, root_key_hash, told) = match run.t.phone_mut() {
+                Some(Phone::QualcommDownload(serial)) => ask_boot_rom(serial),
+                _ => (Generation::SpecA, None, Vec::new()),
             };
+            for line in told {
+                run.log(&line);
+            }
             PhoneFacts {
                 mode,
-                generation: Generation::SpecA,
+                generation,
                 platform_id: None,
                 root_key_hash,
                 boot_loader_unlocked: false,
@@ -168,6 +172,72 @@ pub fn inspect<B: Bus>(
         }
     };
     Ok((facts, run.t.into_phone()))
+}
+
+/// How long the hello of a boot ROM that speaks Sahara is waited for. It
+/// sends it by itself when the phone is connected.
+const HELLO_WAIT: Duration = Duration::from_secs(3);
+
+/// A number that the boot ROM sent with its lowest byte first, as it is
+/// usually written.
+fn number(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .rev()
+        .map(|byte| format!("{byte:02X}"))
+        .collect()
+}
+
+/// Asks the boot ROM of a phone in emergency download mode for the hash of
+/// its root key, and tells which kind of phone it is by the protocol that
+/// the boot ROM speaks. Also gives lines for the log.
+///
+/// The boot ROM of the newer chips (Spec B) speaks Sahara and says hello by
+/// itself. It is asked in Sahara, which the original does not do here: the
+/// request of the older protocol is a packet that such a boot ROM does not
+/// know, and after it a Lumia 550 took no more packets until it was
+/// restarted. A boot ROM that says nothing is asked as before.
+fn ask_boot_rom<T: Transport>(
+    serial: &mut QualcommSerial<T>,
+) -> (Generation, Option<Vec<u8>>, Vec<String>) {
+    let _ = serial.set_timeout(HELLO_WAIT);
+    let mut sahara = Sahara::new(serial);
+    let answer = sahara.chip_info();
+    let said_hello = sahara.hello().is_some();
+    let _ = serial.set_timeout(DEFAULT_TRANSFER_TIMEOUT);
+    match answer {
+        Ok(info) => {
+            let mut told = vec!["The boot ROM of the phone speaks Sahara.".to_owned()];
+            if let Some(serial_number) = &info.serial_number {
+                told.push(format!("Chip serial number: {}", number(serial_number)));
+            }
+            // The ID is the first eight bytes; some chips repeat it.
+            if let Some(id) = info.hardware_id.as_deref().and_then(|id| id.get(..8)) {
+                told.push(format!("Hardware ID: {}", number(id)));
+            }
+            let hash = info.root_key_hashes.first().map(|hash| hash.to_vec());
+            (Generation::SpecB, hash, told)
+        }
+        Err(qcom_edl::Error::BadConnection(BadAnswer::Receive(_))) if !said_hello => {
+            // Sahara has no frames; the older protocol has.
+            serial.set_encode_commands(true);
+            serial.set_decode_responses(true);
+            let hash = Download::new(serial).get_rkh().ok();
+            (
+                Generation::SpecA,
+                hash.map(|hash| hash.to_vec()),
+                Vec::new(),
+            )
+        }
+        Err(error) => (
+            Generation::SpecB,
+            None,
+            vec![format!(
+                "The boot ROM of the phone speaks Sahara, but it could not be asked: {error}. \
+                 Restart the phone to ask it again."
+            )],
+        ),
+    }
 }
 
 /// Whether an FFU image is for the phone: its platform ID starts the one of
@@ -251,4 +321,82 @@ pub fn find_programmer(
     phone_type: Option<&str>,
 ) -> Option<PathBuf> {
     store.programmer(root_key_hash, phone_type)
+}
+
+#[cfg(test)]
+mod tests {
+    use qcom_edl::{decode_frame, encode_frame};
+    use wpi_transport::testing::{RespondingTransport, ScriptedTransport};
+
+    use super::*;
+
+    fn packet(command: u32, body: &[u32]) -> Vec<u8> {
+        let length = 8 + 4 * body.len() as u32;
+        let words = [command, length].into_iter().chain(body.iter().copied());
+        words.flat_map(u32::to_le_bytes).collect()
+    }
+
+    fn hello() -> Vec<u8> {
+        packet(1, &[2, 1, 0x400, 0, 0, 0, 0, 0, 0, 0])
+    }
+
+    #[test]
+    fn a_boot_rom_that_says_hello_is_asked_in_sahara() {
+        let mut phone = ScriptedTransport::new([
+            hello(),
+            packet(0x0B, &[]),
+            packet(0x0E, &[3, 0x20]),
+            vec![0x11; 0x20],
+            packet(0x0E, &[1, 4]),
+            vec![0x8C, 0xDC, 0x4C, 0x5B],
+            packet(0x0E, &[2, 0x18]),
+            [[0xE1, 0x60, 0x09, 0x00, 0x2A, 0x00, 0x00, 0x00]; 3].concat(),
+        ]);
+        let mut serial = QualcommSerial::new(&mut phone);
+        let (generation, hash, told) = ask_boot_rom(&mut serial);
+        assert_eq!(generation, Generation::SpecB);
+        assert_eq!(hash, Some(vec![0x11; 0x20]));
+        assert_eq!(
+            told,
+            [
+                "The boot ROM of the phone speaks Sahara.",
+                "Chip serial number: 5B4CDC8C",
+                "Hardware ID: 0000002A000960E1",
+            ]
+        );
+        // Nothing of the older protocol went to it, and it is left waiting
+        // for an image.
+        let written = phone.written();
+        assert!(written.iter().all(|sent| sent[0] != 0x7E), "{written:02X?}");
+        assert_eq!(written.last().unwrap()[..4], [0x0C, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_silent_boot_rom_is_asked_as_before() {
+        let mut phone = RespondingTransport::new(|data: &[u8]| {
+            assert_eq!(decode_frame(data).expect("a frame"), [0x18]);
+            let mut answer = vec![0x18, 0x01, 0x00];
+            answer.extend([0x22; 0x20]);
+            vec![encode_frame(&answer).unwrap()]
+        });
+        let mut serial = QualcommSerial::new(&mut phone);
+        let (generation, hash, told) = ask_boot_rom(&mut serial);
+        assert_eq!(generation, Generation::SpecA);
+        assert_eq!(hash, Some(vec![0x22; 0x20]));
+        assert!(told.is_empty());
+        assert_eq!(phone.written().len(), 1);
+    }
+
+    #[test]
+    fn a_sahara_boot_rom_that_is_past_its_hello_gets_nothing_sent() {
+        // What a Lumia 550 had waiting after it was asked in the older
+        // protocol: the end of the transfer, "invalid command".
+        let mut phone = ScriptedTransport::new([packet(0x04, &[13, 1])]);
+        let mut serial = QualcommSerial::new(&mut phone);
+        let (generation, hash, told) = ask_boot_rom(&mut serial);
+        assert_eq!(generation, Generation::SpecB);
+        assert_eq!(hash, None);
+        assert!(told[0].contains("Restart the phone"), "{told:?}");
+        assert!(phone.written().is_empty());
+    }
 }
