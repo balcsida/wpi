@@ -45,6 +45,43 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  # The oldest Rust that Cargo.toml (rust-version) and the README promise.
+  # Only on Linux: the code for Windows and macOS is not checked with it.
+  msrv:
+    name: Rust 1.92
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.92 --profile minimal
+          rustup default 1.92
+
+      - name: Install Linux packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libgtk-4-dev libadwaita-1-dev
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check
+        run: cargo check --workspace --all-targets --locked
+
+  # Fails when a crate of Cargo.lock has a known vulnerability.
+  audit:
+    name: Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Audit
+        run: cargo audit
+
   test:
     name: Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
