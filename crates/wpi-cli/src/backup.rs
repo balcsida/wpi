@@ -59,7 +59,8 @@ pub(crate) enum BackupCommand {
     },
 
     /// Back up the partitions of the operating system and the partition table of the phone to a
-    /// ZIP archive that can be flashed as a custom ROM. The phone is restarted in Mass Storage mode
+    /// ZIP archive. The custom ROM flash does not take such an archive yet. The phone is restarted
+    /// in Mass Storage mode
     #[command(name = "backup-archive")]
     BackupArchive {
         /// ZIP archive to write

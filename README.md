@@ -8,13 +8,20 @@ The goal is to have it running on Windows, Linux and macOS, with its parts usabl
 
 ## This is very-very alpha at the moment
 
-Only three real phones were unlocked with it so far: a Lumia 640 and a Lumia 820 on Windows, and a Lumia 1520 on macOS. Everything else was tested on simulated phones and on firmware image files only.
+Only three real phones were unlocked with it so far. Everything else was tested on simulated phones and on firmware image files only.
+
+| Phone | Bootloader | System | Interface | What ran |
+| --- | --- | --- | --- | --- |
+| Lumia 640 | Spec B | Windows | `wpi-win32` | Unlock |
+| Lumia 820 | Spec A | Windows | `wpi-win32` | Unlock |
+| Lumia 1520 (RM-937) | Spec B | macOS | `WPInternals.app` | Unlock, root access |
+
+Nothing was tried on Linux. If you try it on another phone, please [open an issue](https://github.com/balcsida/wpi/issues/new/choose) and tell how it went, also when it worked.
 
 The tool writes to the bootloader and to the partitions of a phone, so a bug can brick it. Please don't use it on a phone you care about. For real work use the original Windows Phone Internals for now.
 
 What I know is missing or untested:
 
-- On real hardware, the Win32 interface unlocked a Lumia 640 (Bootloader Spec B) and a Lumia 820 (Bootloader Spec A) on Windows. On macOS the app unlocked a Lumia 1520 (RM-937, Bootloader Spec B) and enabled root access on it. Nothing was tried on Linux.
 - The normal tests don't use USB. Only the tests on a real phone do, and you have to ask for them.
 - Relock of the older phones (Bootloader Spec A) never ran on a real phone.
 - When the relock can't put the patched files back, it stops before it flashes. The original goes on and says that the phone is relocked, and Windows may not start after that. This part of the relock was only tried on simulated phones.
@@ -36,7 +43,7 @@ What I know is missing or untested:
 - `wpi-win32`, a Windows interface built with the controls of Windows itself. It draws the same screens as `wpi-gtk` in a small program that needs nothing installed.
 - `macos/`, a macOS interface built with SwiftUI. It starts `wpi-backend`, which does the work, and draws what that describes.
 - `wpi-tui`, a terminal interface built with ratatui, for Windows, Linux and macOS. It draws the same screens as text, so it also works over SSH.
-- The libraries below, one crate each.
+- The libraries below, one crate each. Their API is not stable, it can change with any release.
 
 | Crate | What it does |
 | --- | --- |
@@ -91,7 +98,7 @@ wpi download-donor-ffu
 
 Without `--product-type` the commands ask the phone that is plugged in. A download that was interrupted goes on where it stopped.
 
-Downloads trust the certificates that your system trusts, including the ones you or your company added. The proxy comes from `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, or else from the settings of Windows, macOS, GNOME or KDE. Automatic configuration (PAC) works too, but on Linux only with a script that is served over plain HTTP.
+Downloads trust the certificates that your system trusts, including the ones you or your company added. The proxy comes from `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, or else from the settings of Windows, macOS, GNOME or KDE. Automatic configuration (PAC) works too. On Linux it needs JavaScriptCoreGTK installed (it comes with WebKitGTK) and a script that is served over plain HTTP; without them the connection is direct.
 
 The interfaces fill in the product type and code from the phone. A phone tells them while Windows runs, but not in flash mode. For that case they take the type from the name the phone gives over USB, like `Lumia 640 Dual SIM (RM-1077)`, and they remember what a phone told before in `wpi-phones.txt` next to the settings, by its Public ID. The phone is never switched to another mode for it. `download-ffu --partial` fetches only the 20 to 30 MB of an image that unlocking and mass storage mode need, but you can't restore a phone from that. `download-donor-ffu` gets such a part of an image with an OS version that the unlock patches support, for phones whose own firmware is too old for them.
 
@@ -164,7 +171,7 @@ To build the app and start it in one step, run `macos/run.sh`, or `macos/run.sh 
 ## Drivers and access
 
 - Windows: it uses the drivers that the original Windows Phone Internals needs and doesn't install or replace any. It also reads and writes the same settings file and repository as the original (`%ProgramData%\WPInternals`).
-- Linux: there is no kernel driver, the phone is used from user space. Copy `packaging/linux/60-wpinternals.rules` to `/etc/udev/rules.d/` so it works without root.
+- Linux: there is no kernel driver, the phone is used from user space. Copy `packaging/linux/60-wpinternals.rules` to `/etc/udev/rules.d/` so it works without root. In the Linux archive of a release, `sudo sh install.sh` does that and puts the programs under `/usr/local`.
 - macOS: the same approach as on Linux, and no driver or rule is needed. The disk of the phone needs administrator rights and Full Disk Access (System Settings > Privacy & Security).
 
 Everything that reads or writes the disk of a phone in mass storage mode needs administrator rights on Windows, root (or access to the disk device) on Linux, and root with Full Disk Access on macOS.
@@ -198,7 +205,7 @@ A phone that runs Windows can also stop answering altogether: every request then
 cargo test --workspace
 ```
 
-These tests don't need a phone. There are a bit more than 1,100 of them.
+These tests don't need a phone. There are a bit more than 1,500 of them.
 
 Most crates also have tests that compare the port with the original program. The scripts in `tools/oracle/` run the compiled original against scripted phones and image files and record what it does, and the tests read those records when `WPI_ORACLE_DIR` points to them. Recording needs Windows, PowerShell 7, a build of the original and a few FFU images, so the records are not in this repository. Without them these tests skip themselves.
 

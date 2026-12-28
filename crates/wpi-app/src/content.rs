@@ -1,6 +1,5 @@
-//! The texts of the program: Getting started, About, the disclaimer and the
-//! notes on the parts that are not ported yet. Taken from the screens of the
-//! original, as data that the view lays out.
+//! The texts of the program: Getting started, About and the disclaimer.
+//! Taken from the screens of the original, as data that the view lays out.
 
 use crate::model::Screen;
 
@@ -69,7 +68,7 @@ pub const GETTING_STARTED: Doc = &[
         Block::Para(&[
             Bold("NOTE: "),
             Text(
-                "This is the Rust port of Windows Phone Internals. It reads the phone in every mode, switches modes, flashes original FFU images, dumps FFU images, saves the partition table and downloads firmware from LumiaDB. Unlocking the bootloader, root access and custom flashing are not ported yet; their pages say so.",
+                "This is the Rust port of Windows Phone Internals. It reads the phone in every mode, switches modes, unlocks and restores the bootloader, enables Root Access, flashes FFU images and custom ROMs, makes backups and downloads firmware from LumiaDB. Flashing MMOS and the Patcher are not ported.",
             ),
         ]),
     ],
