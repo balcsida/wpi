@@ -16,6 +16,11 @@ fn pac_script_names_the_proxy() {
         eprintln!("skipped: the environment variables name a proxy, which comes first");
         return;
     }
+    // Linux without JavaScriptCoreGTK, see Cargo.toml.
+    if !proxyres::execute::is_available() {
+        eprintln!("skipped: this system has nothing that runs a PAC script");
+        return;
+    }
 
     // A proxy that answers every request itself, also through a tunnel.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

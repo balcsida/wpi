@@ -17,10 +17,11 @@ wpi-ffu.workspace = true
 wpi-repo.workspace = true
 zip.workspace = true
 
-# Windows and macOS run PAC scripts themselves. Linux has no engine for them that
-# is always there.
-[target.'cfg(target_os = "linux")'.dependencies]
-proxyres = { workspace = true, features = ["quickjs"] }
+# Windows and macOS run PAC scripts themselves. On Linux proxyres runs them with
+# JavaScriptCoreGTK when that is installed. Its own engine (the feature
+# "quickjs") is left out: rquickjs 0.14 has use-after-free bugs
+# (RUSTSEC-2026-0709), and a PAC script comes over plain HTTP. Give Linux that
+# feature again once proxyres takes rquickjs 0.15.
 
 [dev-dependencies]
 tempfile.workspace = true
