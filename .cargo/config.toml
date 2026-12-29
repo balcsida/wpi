@@ -1,6 +1,6 @@
-# `cargo phone-tests` runs the tour of each interface on the real phone that is
+# `cargo phone-tests` runs the tour of each interface on the real phones that are
 # plugged in, one test binary after the other. `cargo phone-report` makes a
-# table of their results. `cargo phone-write-tests` ERASES the phone; a
+# table of their results. `cargo phone-write-tests` ERASES the listed phones; a
 # debug build would need an hour for the backup of one with 32 GB. See "Tests on
 # a real phone" in README.md.
 [alias]
