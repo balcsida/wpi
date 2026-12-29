@@ -22,7 +22,11 @@ What changed in each release, newest first. The notes of the releases before the
 - On Linux, a phone that udev has not granted yet is opened again a bit later.
 - A file that an earlier run patched in part is finished.
 - Raw disks are flushed on macOS.
-- The help of `backup-archive` no longer says that the archive can be flashed as a custom ROM.
+- The custom ROM flash takes an archive of `backup-archive`. The original refuses its own backup archives.
+- The Getting started text no longer links to the Windows Device Recovery Tool. The link of the original is dead.
+- The relock says so when it could not put the patched files back. Windows may not start then.
+- Turning Root Access off no longer reports success when a file could not be put back.
+- The help of `--mounted` says which folder it wants, and two errors say what to do: a file that Windows stores compressed, and a phone that cannot leave mass storage mode.
 
 ### Removed
 
