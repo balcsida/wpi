@@ -37,6 +37,7 @@ mod linux {
     use wpi_app::model::{Preferences, PreferencesFile, UiMode};
     use wpi_app::ui::{self, Action, Frame, Value};
     use wpi_gtk::Ui;
+    use wpi_phone_report::Report;
 
     type Done = Rc<RefCell<Vec<(Action, Option<Value>)>>>;
 
@@ -997,7 +998,8 @@ mod linux {
 
     /// The part of the tour that a phone in normal mode starts and that may
     /// leave it in another one.
-    fn read_the_phone(shell: &Rc<wpi_gtk::Shell>, limit: Duration, name: &str) {
+    fn read_the_phone(shell: &Rc<wpi_gtk::Shell>, limit: Duration, name: &str, report: &Report) {
+        report.step("read the info");
         go_to(shell, "info");
         // Reading does not make the session busy and gives the same page
         // again. The log says that the phone answered once more.
@@ -1030,8 +1032,10 @@ mod linux {
         let shown = shown_texts(shell.ui());
         assert!(shown.contains(&normal(&firmware.value)), "{shown:?}");
 
+        report.step("switch to Flash mode");
         switch_to(shell, limit, "mode-flash", IN_FLASH);
 
+        report.step("save the partition table");
         go_to(shell, "backup");
         press(shell, "partition-table", "choose");
         let effects = shell.take_effects();
@@ -1074,7 +1078,8 @@ mod linux {
         pump(Duration::from_secs(5));
     }
 
-    fn save_log(shell: &Rc<wpi_gtk::Shell>, name: &str) {
+    /// Writes the log of the program to a file, and gives it.
+    fn save_log(shell: &Rc<wpi_gtk::Shell>, name: &str) -> String {
         let frame = shell.frame().expect("a frame");
         let copy = frame.log.buttons.iter().find(|button| button.id == "copy");
         click(shell, copy.expect("the log can be copied"));
@@ -1085,6 +1090,7 @@ mod linux {
         let path = tour_folder().join(format!("{name}.log"));
         std::fs::write(&path, text).expect("the log is written");
         println!("Log: {}", path.display());
+        text.clone()
     }
 
     /// Reads a phone in normal and in flash mode and brings it back to normal
@@ -1096,6 +1102,8 @@ mod linux {
         } else {
             "gtk"
         };
+        let report = Report::start(&tour_folder(), "gtk", options.demo.is_some());
+        report.step("find the phone");
         set_dark(false);
         let shell = wpi_gtk::Shell::start(&application(), tour_options(options));
         shell.keep_effects();
@@ -1105,31 +1113,37 @@ mod linux {
         let catch = |step: &dyn Fn()| std::panic::catch_unwind(AssertUnwindSafe(step));
         let back = || switch_to(&shell, patience.boot, "mode-normal", IN_NORMAL);
         let mut result = catch(&|| {
-            pump_until(
+            let frame = pump_until(
                 &shell,
                 patience.short,
                 "a phone on USB: plug in exactly one",
                 |frame| frame.phone_line.detail.is_some(),
             );
+            report.learn(&frame.phone_line.detail.expect("what the phone is"));
+            report.step("go to Normal mode");
             back();
         });
         if result.is_ok() {
-            result = catch(&|| read_the_phone(&shell, patience.short, name));
+            result = catch(&|| read_the_phone(&shell, patience.short, name, &report));
             // Also after a failed step: the phone goes back to Windows.
             let failed = result.is_err();
             let returned = catch(&|| {
                 if failed {
+                    report.failed();
                     clear_up(&shell, patience.boot);
                 }
+                report.step("back to Normal mode");
                 back();
+                report.step("save the log");
             });
             result = result.and(returned);
         }
-        let saved = catch(&|| save_log(&shell, name));
+        let saved = catch(&|| report.learn(&save_log(&shell, name)));
         finish(shell);
         if let Err(panic) = result.and(saved) {
             std::panic::resume_unwind(panic);
         }
+        report.passed();
     }
 
     fn the_tour_goes_through_the_demo_phone() {

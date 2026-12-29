@@ -3544,6 +3544,7 @@ dependencies = [
  "libadwaita",
  "serde_json",
  "wpi-app",
+ "wpi-phone-report",
 ]
 
 [[package]]
