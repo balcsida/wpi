@@ -349,17 +349,34 @@ pub struct RelockFindings {
     pub undo_efiesp_padding: bool,
 }
 
+/// The step of a restore, or its failure. A file that is not there is none:
+/// the definitions also name files that only other versions of Windows have.
+fn restore_step(
+    definition: &'static str,
+    outcome: Result<Option<PatchReport>>,
+) -> Result<RestoreStep> {
+    match outcome {
+        Err(error) if !matches!(error, Error::Patch(wpi_patch::Error::FileNotFound(_))) => {
+            Err(error)
+        }
+        outcome => Ok(RestoreStep {
+            definition,
+            outcome,
+        }),
+    }
+}
+
 /// The Mass Storage part of `LumiaRelockUEFI`.
 ///
 /// Unless MainOS is encrypted, the patches are restored and the BCD change
-/// is undone, as [`relock_volumes`](crate::relock_volumes) does. A restore
-/// that fails is recorded; a volume that cannot be opened is an error. Then EFIESP is read, at the place that
-/// `gpt` gives, which is the partition table that the original read in
+/// is undone, as [`relock_volumes`](crate::relock_volumes) does, but the
+/// first restore that fails is an error. Then EFIESP is read, at the place
+/// that `gpt` gives, which is the partition table that the original read in
 /// Flash mode, and the two findings are made.
 ///
 /// The original catches every error of this part, writes it to its log and
-/// goes on without findings. A caller that wants the same uses
-/// `RelockFindings::default()` on an error.
+/// goes on. The flash after it turns Secure Boot on again, which does not
+/// start Windows with files that are still patched.
 ///
 /// Afterwards the phone has to be switched to Flash mode, and
 /// [`relock_flash_parts`] says what to flash there.
@@ -379,19 +396,17 @@ pub fn relock_mass_storage<D: SectorDisk>(
         let mut restores = Vec::new();
         with_efiesp(storage, access, |volume| {
             for definition in EFIESP_DEFINITIONS {
-                restores.push(RestoreStep {
+                restores.push(restore_step(
                     definition,
-                    outcome: volume.restore(engine, definition),
-                });
+                    volume.restore(engine, definition),
+                )?);
             }
             Ok(())
         })?;
         with_main_os(storage, access, |target| {
             for definition in MAIN_OS_DEFINITIONS {
-                restores.push(RestoreStep {
-                    definition,
-                    outcome: engine.restore(target, definition).map_err(Error::from),
-                });
+                let outcome = engine.restore(target, definition).map_err(Error::from);
+                restores.push(restore_step(definition, outcome)?);
             }
             Ok(())
         })?;
@@ -966,6 +981,19 @@ pub fn restore_gpt_from_file<D: SectorDisk>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_missing_file_is_no_failed_restore() {
+        let missing = wpi_patch::Error::FileNotFound("SecRuntime.dll".into());
+        let step = restore_step(ROOT_ACCESS_MAIN_OS, Err(missing.into())).unwrap();
+        assert!(step.outcome.is_err());
+        assert!(restore_step(ROOT_ACCESS_MAIN_OS, Ok(None)).is_ok());
+        let unreadable = wpi_patch::Error::Io {
+            path: "winload.efi".into(),
+            source: std::io::ErrorKind::Other.into(),
+        };
+        assert!(restore_step(SECURE_BOOT_HACK_MAIN_OS, Err(unreadable.into())).is_err());
+    }
 
     #[test]
     fn partition_names_drop_every_img() {
