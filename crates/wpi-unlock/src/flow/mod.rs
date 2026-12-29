@@ -646,6 +646,20 @@ mod tests {
     }
 
     #[test]
+    fn a_patched_phone_that_reconnected_restarts_without_the_user() {
+        let patched = || lumia(OnEject::Restart, Mode::MassStorage);
+        let (result, mode, log) = leave_by(patched(), |run| {
+            let bus = run.t.bus_mut();
+            bus.rename_on_reconnect();
+            bus.plug("1", patched());
+            run.leave_mass_storage("relock")
+        });
+        result.unwrap();
+        assert_eq!(mode, Some(Mode::BootManager));
+        assert!(!asked_the_user(&log), "{log:?}");
+    }
+
+    #[test]
     fn the_newer_unlock_goes_on_after_a_phone_dropped_off_the_bus() {
         for back in [
             // Back a moment later, and then the user holds the button.

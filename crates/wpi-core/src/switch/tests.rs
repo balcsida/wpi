@@ -1212,6 +1212,37 @@ fn a_phone_with_only_a_disk_restarts_when_that_is_ejected() {
 }
 
 #[test]
+fn a_phone_that_reconnected_before_the_eject_is_asked_once_more() {
+    // The eject goes to the connection from before, where nobody listens.
+    let reconnected = |on_eject| {
+        let mut rig = ejected(on_eject);
+        rig.bus.rename_on_reconnect();
+        rig.phone = Some(rig.session.connect(Duration::ZERO).unwrap().phone);
+        let profile = LumiaProfile {
+            on_eject: Some(on_eject),
+            ..LumiaProfile::default()
+        };
+        let phone = SimLumia::new(profile, Mode::MassStorage);
+        rig.journal = phone.journal();
+        rig.bus.plug("port-1", phone);
+        rig
+    };
+    for to in [Mode::BootManager, Mode::Normal] {
+        let mut rig = reconnected(OnEject::Restart);
+        assert_eq!(rig.switch(to, &mut SwitchOptions::default()).unwrap(), to);
+        assert_eq!(rig.sent()[0], "MS:1B0000000200");
+    }
+    let mut rig = reconnected(OnEject::Restart);
+    rig.off(&mut SwitchOptions::default()).unwrap();
+
+    // One without the patch is not asked for ever.
+    let mut rig = reconnected(OnEject::Refuse);
+    let error = rig.switch(Mode::BootManager, &mut SwitchOptions::default());
+    assert!(matches!(error, Err(Error::Supplied(_))), "{error:?}");
+    assert_eq!(rig.sent(), ["MS:1B0000000200"]);
+}
+
+#[test]
 fn a_phone_that_stays_after_the_eject_needs_the_power_button() {
     // One that answers is hardly waited for; one that does not may restart.
     for (on_eject, took) in [(OnEject::Refuse, secs(3.0)), (OnEject::Hang, LEAVE_TIMEOUT)] {
