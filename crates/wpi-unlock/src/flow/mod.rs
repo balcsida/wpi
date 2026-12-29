@@ -649,7 +649,7 @@ mod tests {
     fn a_patched_phone_that_reconnected_restarts_without_the_user() {
         let patched = || lumia(OnEject::Restart, Mode::MassStorage);
         let (result, mode, log) = leave_by(patched(), |run| {
-            let bus = run.t.bus_mut();
+            let bus = run.t.session_mut().bus_mut();
             bus.rename_on_reconnect();
             bus.plug("1", patched());
             run.leave_mass_storage("relock")
