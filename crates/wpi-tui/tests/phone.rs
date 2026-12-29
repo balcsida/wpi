@@ -22,9 +22,8 @@ use std::time::{Duration, Instant};
 use tui_test::{Backend, CellColor, KeyAction, Operation, OperationResult, RunOptions, Session};
 use wpi_repo::{Locations, Os};
 
-/// Big enough that no pane cuts what the tour looks for.
+/// Wide enough that no line the tour looks for is broken.
 const COLUMNS: u16 = 160;
-const ROWS: u16 = 60;
 /// Where the page starts, after the navigation.
 const PAGE: usize = 26;
 /// The first and the last column of a dialog, which is 76 wide.
@@ -44,6 +43,12 @@ const SAVED: &str = "Partition table saved";
 const READ: Duration = Duration::from_secs(120);
 /// A phone may take up to 600 s to start Windows.
 const BOOT: Duration = Duration::from_secs(660);
+
+/// The height of the terminal. The Info page of a real phone is longer than
+/// the screen, and that of the demo is too on a screen that is lower.
+fn rows(demo: bool) -> u16 {
+    if demo { 48 } else { 60 }
+}
 
 /// What the terminal shows.
 #[derive(PartialEq)]
@@ -66,6 +71,14 @@ impl Screen {
     fn log_top(&self) -> usize {
         let log = |row: &Vec<char>| row.starts_with(&['┌', 'L', 'o', 'g']);
         self.rows.iter().position(log).unwrap_or(self.rows.len())
+    }
+
+    /// The lines of the log. Its end is always in view, a long page is not.
+    fn log(&self) -> Vec<String> {
+        let rows = self.rows[self.log_top()..].iter();
+        rows.map(|row| row.iter().collect::<String>())
+            .map(|row| row.trim_matches([' ', '│']).to_owned())
+            .collect()
     }
 
     /// The page without the log, which has some of the same texts.
@@ -164,7 +177,7 @@ impl Tour {
                 args: demo.then(|| "--demo".to_owned()).into_iter().collect(),
                 profile: Default::default(),
                 cols: COLUMNS,
-                rows: ROWS,
+                rows: rows(demo),
                 cwd: None,
                 env,
                 wait_ready: None,
@@ -205,12 +218,12 @@ impl Tour {
             x: 0,
             y: 0,
             w: COLUMNS,
-            h: ROWS,
+            h: rows(self.demo),
         };
         let OperationResult::Cells(cells) = self.ask(whole)? else {
             return Err("no cells".to_owned());
         };
-        let mut rows = vec![vec![' '; COLUMNS.into()]; ROWS.into()];
+        let mut rows = vec![vec![' '; COLUMNS.into()]; rows(self.demo).into()];
         let mut focus: Option<(usize, usize, String)> = None;
         let mut cards: Vec<(usize, String)> = Vec::new();
         for cell in &cells {
@@ -311,16 +324,15 @@ impl Tour {
         self.key("enter")
     }
 
-    /// Moves the focus to `label` (see [`Screen::is_on`]), one key at a time,
-    /// and presses it.
-    fn press(&self, label: &str, card: Option<&str>) -> Result<(), String> {
+    /// Moves the focus to `label` (see [`Screen::is_on`]), one key at a time.
+    fn focus(&self, label: &str, card: Option<&str>) -> Result<(), String> {
         let start = Instant::now();
         loop {
             let screen = self.look()?;
             if screen.is_on(label, card) {
-                return self.enter(label, |screen| screen.is_on(label, card));
+                return Ok(());
             }
-            if start.elapsed() > Duration::from_secs(20) {
+            if start.elapsed() > self.limit(READ) {
                 return Err(format!("nothing to press is called {label}"));
             }
             self.key("down")?;
@@ -328,6 +340,11 @@ impl Tour {
                 next.focus.is_some() && next.focus != screen.focus
             })?;
         }
+    }
+
+    fn press(&self, label: &str, card: Option<&str>) -> Result<(), String> {
+        self.focus(label, card)?;
+        self.enter(label, |screen| screen.is_on(label, card))
     }
 
     fn open_page(&self, title: &str) -> Result<(), String> {
@@ -396,31 +413,29 @@ impl Tour {
     }
 
     fn read_the_info(&self) -> Result<(), String> {
+        const BUTTON: &str = "[ Read again ]";
+        const CARD: Option<&str> = Some("Service");
         self.open_page("Info")?;
+        // The button is there once the phone was read a first time.
+        self.focus(BUTTON, CARD)?;
+        let before = self.look()?.log();
+        self.enter(BUTTON, |screen| screen.is_on(BUTTON, CARD))?;
         // The page does not show that it is read again, the log does: a read
         // starts with the operator and always comes to the hardware ID.
-        let log = |screen: &Screen| screen.rows[screen.log_top()..].to_vec();
-        let last = |log: &[Vec<char>], what: &str| {
-            log.iter()
-                .rposition(|row| row.iter().collect::<String>().contains(what))
+        let read = |screen: &Screen| {
+            let mut log = screen.log();
+            let start = log.iter().rposition(|line| line.contains(" Operator:"));
+            log.split_off(start.unwrap_or(0))
         };
-        self.wait("the info", READ, |screen| {
-            screen.page().contains("Brand / model: ")
-        })?;
-        let before = log(&self.look()?);
-        self.press("[ Read again ]", Some("Service"))?;
         let screen = self.wait("the info in the log again", READ, |screen| {
-            let now = log(screen);
-            now != before && last(&now, " HWID: ") > last(&now, " Operator: ")
+            screen.log() != before && read(screen).iter().any(|line| line.contains(" HWID:"))
         })?;
-        // Only a phone that answered gives these.
-        let page = screen.page();
-        for row in ["Brand / model: Nokia Lumia ", "Firmware version: "] {
-            if !page.contains(row) || page.contains(&format!("{row}Not reported")) {
-                return Err(format!("the page has no \"{row}\""));
-            }
+        let said = read(&screen);
+        let firmware = said.iter().find_map(|line| line.split_once(" Firmware:"));
+        if firmware.is_none_or(|(_, version)| version.trim().is_empty()) {
+            return Err("the phone did not tell its firmware version".to_owned());
         }
-        if page.contains("The phone stopped answering") {
+        if said.iter().any(|line| line.contains("stopped answering")) {
             return Err("the info is not complete".to_owned());
         }
         Ok(())
