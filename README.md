@@ -63,6 +63,7 @@ What I know is missing or untested:
 | `wpi-core` | Follows a phone through its modes and switches between them |
 | `wpi-bytes` | Byte helpers shared by the other crates |
 | `wpi-test-oracle` | Test support for the reference data, see below |
+| `wpi-phone-report` | Test support for the results of the tests on a real phone, see below |
 | `wpi-cli` | The `wpi` command line tool |
 | `wpi-gtk` | The Linux interface, with GTK 4 and libadwaita |
 | `wpi-win32` | The Windows interface, with the common controls of Windows |
@@ -209,7 +210,7 @@ cargo phone-tests
 
 This runs a tour through `wpi`, `wpi-tui` and the app of your system on the phone that is plugged in, one after the other. A tour reads the phone info, goes to flash mode, saves the partition table and goes back to normal mode. It writes nothing to the phone. It does not try unlock, relock, root access, flashing, backup or mass storage mode, because those write to the phone or can leave it stuck. If an app asks you to confirm something during a tour, the tour cancels it and fails.
 
-Plug in exactly one phone. No administrator rights are needed. A phone can take up to ten minutes to start Windows, so a full run takes a while. The logs are in `target/tmp/phone-tests/`. They hold the IMEI and other numbers of your phone, so look at them before you share them.
+Plug in exactly one phone. No administrator rights are needed. A phone can take up to ten minutes to start Windows, so a full run takes a while. The logs are in `target/tmp/phone-tests/`. They hold the IMEI and other numbers of your phone, so look at them before you share them. The results without those numbers are in files of their own, see "The results".
 
 - Windows: the phone needs the drivers from "Drivers and access".
 - Linux: install the udev rule from "Drivers and access" and run it in your desktop session, because `wpi-gtk` needs a display.
@@ -231,6 +232,42 @@ Some tours also run on the simulated phone. `cargo test --workspace` does that f
 
 ```
 WPI_TEST_BACKEND=$PWD/../target/debug/wpi-backend WPI_APP_TOUR=demo swift test --filter AppTourTests
+```
+
+### The results
+
+Every tour leaves a small file in `target/tmp/phone-tests/results/`, also when it fails, such as `phone-test-RM-1040-linux-gtk.json`. A new run with the same type of phone, system and interface replaces it. If a tour fails before it knows the phone, the type in the name is `unknown`. Delete such a file when you know why it failed, because no later run replaces it once the phone is known. The tours of the simulated phone write to `results-demo/` instead.
+
+These files are made to be published. They have:
+
+- whether the tour passed, its steps with their times, and the step that failed
+- the name and type of the phone, its product code, its firmware version, and what `wpi phone-info` says about the flash app, SecureBoot and JTAG
+- the system with its version, and the version and commit of the source, and whether it had changes that were not committed
+
+They never have the IMEI, a serial number, a MAC address, the Public ID, the root key hash, the text of an error or a path of your computer. Those stay in the logs next to the folder.
+
+```
+cargo phone-report
+```
+
+This prints the results as a Markdown table, with a row for each type of phone. It reads the folder above, or the folders you give it. If there are two results for the same phone, system and interface, the later one counts. If the results are from more than one commit, or from source with changes, the first lines say so.
+
+### For a release
+
+The tests build and test the source that is checked out, not the files of the release. So check out the tag first, on every machine:
+
+```
+git checkout <tag>
+cargo phone-tests
+gh release upload <tag> target/tmp/phone-tests/results/phone-test-*.json --clobber
+```
+
+The folder keeps the results of earlier runs. Delete those of another version before you upload. When all machines are done, make the table on one of them:
+
+```
+gh release download <tag> --pattern 'phone-test-*.json' --dir <folder>
+cargo phone-report <folder> > phone-tests.md
+gh release upload <tag> phone-tests.md --clobber
 ```
 
 ## License and credits
