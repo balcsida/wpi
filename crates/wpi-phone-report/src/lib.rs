@@ -106,6 +106,9 @@ struct Phone {
     name: Option<String>,
     #[serde(rename = "type")]
     product_type: Option<String>,
+    /// The USB port, when phones of the same type were plugged in together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    port: Option<String>,
     facts: BTreeMap<String, String>,
 }
 
@@ -174,6 +177,17 @@ impl Report {
                 ended: false,
             }),
         }
+    }
+
+    /// Says which of several phones this is about, so that also a tour that
+    /// fails at once has a file of its own.
+    pub fn on(self, phone: &PluggedIn) -> Self {
+        if !phone.alone {
+            let known = &mut self.state.borrow_mut().record.phone;
+            known.product_type = phone.product_type.clone();
+            known.port = phone.port.clone();
+        }
+        self
     }
 
     /// Makes this the report of a life cycle, which has a file of its own.
@@ -274,9 +288,11 @@ impl Drop for Report {
         record.finished = utc(SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |time| time.as_secs()));
+        let port = record.phone.port.as_ref();
         let file = self.folder.join(format!(
-            "phone-test-{}-{}-{}{}.json",
+            "phone-test-{}{}-{}-{}{}.json",
             record.phone.product_type.as_deref().unwrap_or("unknown"),
+            port.map(|port| format!("-port-{port}")).unwrap_or_default(),
             record.host.os,
             record.interface,
             match record.test {
@@ -534,6 +550,36 @@ mod tests {
         assert!(record.person_acted);
         assert_eq!(record.skipped[0].name, "two");
         assert_eq!(record.skipped[0].why, "older boot loader");
+    }
+
+    #[test]
+    fn phones_of_one_type_have_files_of_their_own() {
+        let names = |found: &[(&str, &str)]| {
+            let folder = tempfile::tempdir().unwrap();
+            let found = found
+                .iter()
+                .map(|(socket, name)| ((*socket).to_owned(), Some((*name).to_owned())));
+            for phone in PluggedIn::all(found.collect()) {
+                // Dropped before it learned anything: a tour that failed.
+                drop(Report::start(folder.path(), "cli", false).on(&phone));
+            }
+            let files = fs::read_dir(folder.path().join("results")).unwrap();
+            let mut names: Vec<_> = files
+                .map(|file| file.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let file = |which: &str| format!("phone-test-{which}-{}-cli.json", consts::OS);
+        assert_eq!(names(&[("02:1", "RM-1040")]), [file("unknown")]);
+        assert_eq!(
+            names(&[("02:1", "RM-1040"), ("02:2", "RM-1077")]),
+            [file("RM-1040"), file("RM-1077")]
+        );
+        assert_eq!(
+            names(&[("02:1", "RM-1040"), ("02:2", "RM-1040")]),
+            [file("RM-1040-port-1"), file("RM-1040-port-2")]
+        );
     }
 
     #[test]

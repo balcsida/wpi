@@ -56,10 +56,8 @@ fn table(records: Vec<Record>, left_out: &[String]) -> String {
     // The last run of each test and interface on each system, by phone.
     let mut phones: BTreeMap<String, BTreeMap<(String, Test, String), Record>> = BTreeMap::new();
     for record in records {
-        let phone = record.phone.product_type.clone();
-        let runs = phones
-            .entry(phone.unwrap_or_else(|| "unknown".to_owned()))
-            .or_default();
+        let phone = type_and_port(&record, "unknown");
+        let runs = phones.entry(phone).or_default();
         let key = (
             record.host.os.clone(),
             record.test,
@@ -80,7 +78,7 @@ fn table(records: Vec<Record>, left_out: &[String]) -> String {
         text += &format!(" {title} |");
     }
     text += "\n| --- | --- | --- | --- | --- | --- | --- |\n";
-    for (product_type, runs) in &phones {
+    for (type_and_port, runs) in &phones {
         let names = joined(runs.values().filter_map(|run| run.phone.name.as_deref()));
         let fact = |key| {
             joined(
@@ -91,7 +89,7 @@ fn table(records: Vec<Record>, left_out: &[String]) -> String {
         let firmware = fact(FIRMWARE).or_else(|| fact(FLASH_FIRMWARE));
         for cell in [
             names,
-            Some(product_type.clone()),
+            Some(type_and_port.clone()),
             fact(PRODUCT_CODE),
             firmware,
         ] {
@@ -133,11 +131,10 @@ fn table(records: Vec<Record>, left_out: &[String]) -> String {
     }
 
     let which = |run: &Record| {
-        let phone = &run.phone;
         format!(
             "{} ({}), {}, {}",
-            phone.name.as_deref().unwrap_or("Unknown phone"),
-            phone.product_type.as_deref().unwrap_or("type unknown"),
+            run.phone.name.as_deref().unwrap_or("Unknown phone"),
+            type_and_port(run, "type unknown"),
             title_of(&run.host.os),
             name_of(run)
         )
@@ -172,6 +169,16 @@ fn table(records: Vec<Record>, left_out: &[String]) -> String {
     text += &list("Run on", hosts);
     text += &list("Left out, because it could not be read", left_out.to_vec());
     text
+}
+
+/// The type of the phone, and its USB port when others of that type were
+/// plugged in with it.
+fn type_and_port(run: &Record, unknown: &str) -> String {
+    let product_type = run.phone.product_type.as_deref().unwrap_or(unknown);
+    match &run.phone.port {
+        Some(port) => format!("{product_type}, port {port}"),
+        None => product_type.to_owned(),
+    }
 }
 
 fn outcome(run: &Record) -> &'static str {
@@ -318,6 +325,24 @@ Run on:
 - macOS (27.3, aarch64)
 "
         );
+    }
+
+    #[test]
+    fn two_phones_of_one_type_have_two_rows() {
+        let on_port = |port: &str, outcome: &str| {
+            let mut result = result("linux", "cli");
+            result["phone"]["port"] = json!(port);
+            result["result"] = json!(outcome);
+            result
+        };
+        let table = table_of(&[on_port("1.2", "passed"), on_port("1.3", "failed")]);
+        for part in [
+            "| RM-1040, port 1.2 | 059W5Q2 | 02040.1 | not run | cli passed, ",
+            "| RM-1040, port 1.3 | 059W5Q2 | 02040.1 | not run | cli FAILED, ",
+            "- Lumia 730 Dual SIM (RM-1040, port 1.3), Linux, cli: failed",
+        ] {
+            assert!(table.contains(part), "no {part}\n{table}");
+        }
     }
 
     #[test]
