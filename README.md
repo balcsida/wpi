@@ -22,7 +22,7 @@ What I know is missing or untested:
 - The firmware download from LumiaDB is new. Emergency files and the parts of images that unlocking needs were downloaded from the real one. A complete image was only downloaded from a local test server.
 - In a virtual machine a phone that runs Windows may not answer. See "When it can't read your phone".
 - On macOS the unlock needs the disk of the phone in mass storage mode, and for that administrator rights and Full Disk Access. The tool checks both before it writes anything. The app asks for them; run `wpi` with `sudo`, in a terminal that has Full Disk Access.
-- On macOS the Lumia 1520 could not be switched out of mass storage mode by the app. Hold its power button for about 10 seconds instead, until it vibrates.
+- On macOS the Lumia 1520 could not be switched out of mass storage mode by the app. Hold its power button for about 10 seconds instead, until it vibrates. Other phones with the same mass storage mode need that too. There is a new patch for it, which was never tried on a real phone. See "Leaving mass storage mode".
 - Flashing MMOS is not ported. The Patcher is not ported either.
 - When the unlock assistant reads a phone in emergency download mode, a boot ROM that speaks Sahara (a Lumia 550 has one) is asked in Sahara for the hash of its root key, the serial number of its chip and its hardware ID. The original asks every phone in the older protocol there; a Lumia 550 took no more packets after that until it was restarted. The Sahara questions never ran on a phone.
 - Sharing flashing profiles is on by default in the apps. They send how a custom flash went (phone type, platform ID, firmware versions, flashing settings, the result and a random number for your PC, but no serial number, IMEI or product code) to a service that I run. To turn it off, untick it on the Download page. The apps look up profiles that others shared also when it is off, which sends the platform ID and the firmware versions. Both work with the real service: a Lumia 550 has sent reports. The command line does not share or look up anything.
@@ -166,6 +166,16 @@ To build the app and start it in one step, run `macos/run.sh`, or `macos/run.sh 
 - macOS: the same approach as on Linux, and no driver or rule is needed. The disk of the phone needs administrator rights and Full Disk Access (System Settings > Privacy & Security).
 
 Everything that reads or writes the disk of a phone in mass storage mode needs administrator rights on Windows, root (or access to the disk device) on Linux, and root with Full Disk Access on macOS.
+
+## Leaving mass storage mode
+
+In mass storage mode most phones (USB ID 045E:9006) are only a disk, so there was no way to restart them from the computer. This tool adds a patch to `mobilestartup.efi`, the file the unlock patches anyway: when the disk is ejected (the SCSI command START STOP UNIT with the eject bit), the phone restarts. `switch-mode`, the unlock and the relock use it. A phone without the patch stays, and you are asked to hold the power button as before.
+
+- Only version 10.0.10586.318 of the file has the patch so far. A phone gets that version when the unlock takes the file from another image because its own version isn't supported, which is always the case for Windows Phone 8.1. The other 20 versions are patched like the original does it.
+- A phone that was unlocked before gets the patch when you unlock it again, or with `wpi enable-root-access` in mass storage mode, which also enables root access. It works from the next time the phone goes to mass storage mode.
+- The tool can eject the disk on Linux and Windows. macOS doesn't send the eject bit to a disk that is not removable, so the power button is still needed there.
+
+The original Windows Phone Internals doesn't know this patched file. It can still relock a phone with Bootloader Spec B, because the unlock keeps a copy of the original boot files on the phone and the original puts that copy back. Its `EnableRootAccess` command fails with "Patch failed". On an older phone (Bootloader Spec A) that got the file with `wpi enable-root-access` there is no such copy, and after a relock with the original Windows wouldn't start: relock it with `wpi relock-phone`. I read this in the source of the original and didn't try it.
 
 ## When it can't read your phone
 
