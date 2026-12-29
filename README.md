@@ -242,7 +242,7 @@ WPI_TEST_BACKEND=$PWD/../target/debug/wpi-backend WPI_APP_TOUR=demo swift test -
 cargo phone-write-tests
 ```
 
-**This erases every plugged-in phone whose type you list, and it can break them.** `wpi` flashes the stock image, unlocks the boot loader, makes backups in mass storage mode, turns root access on and off, and relocks the boot loader. After each step the test checks on the phone or in the files that it really worked. At the end the phone is locked and has a fresh stock Windows. `cargo phone-tests` never starts this test. It has not run on a real phone yet. The first run should not be on Windows, which may not let `wpi` write to a disk that it has mounted.
+**This erases every plugged-in phone whose type you list, and it can break them.** `wpi` flashes the stock image, unlocks the boot loader, makes backups in mass storage mode, turns root access on and off if it can, and relocks the boot loader. After each step the test checks on the phone or in the files that it really worked. At the end the phone is locked and has a fresh stock Windows. `cargo phone-tests` never starts this test. It has not run on a real phone yet. The first run should not be on Windows, which may not let `wpi` write to a disk that it has mounted.
 
 Expect two hours or more for each phone, and many more when there is no flashing profile for it. **Stay with the phone.** At least once you have to hold its power button for about 10 seconds. A large block of `#` signs tells you when, and which phone it is.
 
@@ -262,8 +262,10 @@ Before you start:
    wpi download-donor-ffu --folder <folder>/RM-1077
    ```
 
+   Root access works only when the patches know the Windows of the stock image. Before the first write, also in a dry run, the test tries it on a copy of that image. If it can't work, the test says so and leaves out the two steps for root access. Everything else runs.
+
    If you have flashing profiles, put them there as `flashing-profiles.xml`. The test writes that file again at the end, with the profiles it found.
-2. Keep as much space free on the disk of that folder as the phone has storage, and 10 GB more. Each run saves the partition table and the backups in `RM-1077/backups/`. They hold numbers of your phone, so don't share them.
+2. Keep as much space free on the disk of that folder as the phone has storage, and 10 GB more. The try of root access needs about 3 GB there for a short time. Each run saves the partition table and the backups in `RM-1077/backups/`. They hold numbers of your phone, so don't share them.
 3. Charge the phones and plug them in. A USB hub works. Start Windows on every phone that is plugged in, also on those that you don't list, and wait until it is ready. Leave them in their USB ports until the end.
 4. Get the rights that the unlock needs, see "Drivers and access". On macOS the test runs `wpi` with `sudo` and can't stop for a password. It tells you which line to add for that. Remove the line after the tests.
 5. Keep the computer awake, on macOS with `caffeinate -is cargo phone-write-tests`.
