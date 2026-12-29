@@ -63,11 +63,16 @@ public enum BackendLocator {
 
 /// The arguments of the app.
 public struct AppArguments: Sendable, Equatable {
-    /// What is passed on to the backend: `--demo`, `--demo-unlocked` or
-    /// nothing.
+    /// What is passed on to the backend: `--demo` or `--demo-unlocked`, and
+    /// `--socket` with the socket of the phone to use.
     public var backendArguments: [String]
     /// What is wrong with the arguments, if anything.
     public var problem: String?
+
+    /// Whether the backend works with a simulated phone.
+    public var isDemo: Bool {
+        backendArguments.first?.hasPrefix("--demo") ?? false
+    }
 
     /// The word that tells `wpi-backend` that this front end can start it
     /// again with administrator rights. A disk that may not be opened then
@@ -86,19 +91,29 @@ public struct AppArguments: Sendable, Equatable {
     public static func parse<Arguments: Sequence>(_ arguments: Arguments) -> AppArguments
     where Arguments.Element == String {
         var demo: String?
-        for argument in arguments {
+        var socket: String?
+        var given = arguments.makeIterator()
+        while let argument = given.next() {
             switch argument {
             case "--demo", "--demo-unlocked":
                 if let earlier = demo, earlier != argument {
                     return AppArguments(backendArguments: [], problem: Texts.twoDemos)
                 }
                 demo = argument
+            case "--socket":
+                socket = given.next() ?? ""
             default:
-                if argument.hasPrefix("--") {
+                if argument.hasPrefix("--socket=") {
+                    socket = String(argument.dropFirst("--socket=".count))
+                } else if argument.hasPrefix("--") {
                     return AppArguments(backendArguments: [], problem: Texts.unknownArgument(argument))
                 }
             }
         }
-        return AppArguments(backendArguments: demo.map { [$0] } ?? [], problem: nil)
+        if let socket, socket.isEmpty || socket.hasPrefix("--") {
+            return AppArguments(backendArguments: [], problem: Texts.noSocket)
+        }
+        return AppArguments(
+            backendArguments: (demo.map { [$0] } ?? []) + (socket.map { ["--socket", $0] } ?? []), problem: nil)
     }
 }
