@@ -21,5 +21,13 @@ base64 = "0.23"
 # The width of a text in cells, to break lines. ratatui has it already.
 unicode-width = "0.2"
 
+[dev-dependencies]
+tempfile.workspace = true
+# Runs the program in a terminal and reads its screen. It brings the current
+# ConPTY for Windows. Exactly this version: its interface still changes.
+tui-test-rs = "=0.1.2"
+# Where the settings of the program are, to put some there for a test.
+wpi-repo.workspace = true
+
 [lints]
 workspace = true
