@@ -41,6 +41,8 @@ const ROOT_ON: &str = "enable root access";
 const ROOT_OFF: &str = "disable root access";
 const RELOCK: &str = "relock the boot loader";
 const FLASH_BACK: &str = "flash the stock image after a failure";
+/// Not a step of the plan: only the result has it, when it was needed.
+const FLASH_TWICE: &str = "flash the stock image a second time";
 
 /// The modes as `wpi devices` names them. It cannot tell the boot manager
 /// from flash mode.
@@ -430,6 +432,10 @@ fn describe(steps: &[Step], sudo: bool) -> String {
                     for check in checks {
                         text += &format!("      passed when {check}\n");
                     }
+                    if args[0] == "flash-ffu" {
+                        text += "      an unlocked phone may need the image twice: if it then \
+                                 stays in flash mode, it is flashed once more\n";
+                    }
                 }
                 Action::Pause(seconds, why) => text += &format!("  wait {seconds} s: {why}\n"),
                 Action::Remove(file) => text += &format!("  delete {file}\n"),
@@ -731,6 +737,14 @@ fn root_access_works(success: bool, output: &str) -> Option<bool> {
     }
 }
 
+/// Whether the image has to be flashed once more: a phone that had an unlocked
+/// boot loader can stay in flash mode after the first time. `flash` is the
+/// output of that flash, `failure` why Windows did not start after it.
+fn needs_second_flash(flash: &str, failure: &str) -> bool {
+    flash.contains("UEFI Secure Boot: Disabled")
+        && failure.ends_with(": Error: the phone is in flash mode, not in normal mode")
+}
+
 /// Whether `wpi` waits for someone to restart the phone by hand. It has two
 /// texts for that.
 fn asks_for_a_person(line: &str) -> bool {
@@ -967,7 +981,12 @@ impl Runner<'_> {
         if status.success() {
             Ok(output)
         } else {
-            Err(format!("`wpi {}` failed ({status})", args[0]))
+            let error = output
+                .lines()
+                .rfind(|line| line.starts_with("Error: ") && !is_private(line))
+                .map(|line| format!(": {line}"))
+                .unwrap_or_default();
+            Err(format!("`wpi {}` failed ({status}){error}", args[0]))
         }
     }
 
@@ -1215,18 +1234,48 @@ impl Runner<'_> {
         })
     }
 
+    fn run_command(&self, args: &[String], disk: bool, checks: &[Check]) -> Result<String, String> {
+        let output = if args.iter().any(|arg| arg == "--socket") {
+            self.on_phone(args, disk)?
+        } else {
+            self.wpi(args, disk)?
+        };
+        for check in checks {
+            check.holds(&output)?;
+            self.say(&format!("  checked: {check}"));
+        }
+        Ok(output)
+    }
+
     fn run_step(&self, step: &Step) -> Result<(), String> {
+        // The flash right before a command, with its output.
+        let mut flashed = None;
         for action in &step.actions {
             match action {
                 Action::Wpi { args, disk, checks } => {
-                    let output = if args.iter().any(|arg| arg == "--socket") {
-                        self.on_phone(args, *disk)?
-                    } else {
-                        self.wpi(args, *disk)?
-                    };
-                    for check in checks {
-                        check.holds(&output)?;
-                        self.say(&format!("  checked: {check}"));
+                    let before = flashed.take();
+                    match self.run_command(args, *disk, checks) {
+                        Ok(output) if args[0] == "flash-ffu" => {
+                            flashed = Some((args, checks, output));
+                        }
+                        Ok(_) => {}
+                        Err(why) => {
+                            let Some((flash, flash_checks, _)) =
+                                before.filter(|(.., output)| needs_second_flash(output, &why))
+                            else {
+                                return Err(why);
+                            };
+                            self.say(
+                                "\n  The phone was unlocked and is still in flash mode: flashing \
+                                 the same image a second time.",
+                            );
+                            if let Some(report) = self.report {
+                                report.step(FLASH_TWICE);
+                            }
+                            self.run_command(flash, false, flash_checks)?;
+                            sleep(Duration::from_secs(LEAVES));
+                            self.run_command(args, *disk, checks)?;
+                        }
                     }
                 }
                 Action::Pause(seconds, why) => {
@@ -1862,6 +1911,27 @@ mod tests {
     }
 
     #[test]
+    fn only_an_unlocked_phone_left_in_flash_mode_gets_a_second_flash() {
+        let flash = |uefi| format!("SecureBoot: Disabled (UEFI Secure Boot: {uefi})\n");
+        let failed = |error| format!("`wpi switch-mode` failed (exit status: 1){error}");
+        let stuck = failed(": Error: the phone is in flash mode, not in normal mode");
+        assert!(needs_second_flash(&flash("Disabled"), &stuck));
+        assert!(!needs_second_flash(&flash("Enabled"), &stuck));
+        for error in [
+            "",
+            ": Error: the phone is in mass storage mode, not in normal mode",
+            ": Error: the phone is in flash mode, not in mass storage mode",
+        ] {
+            assert!(
+                !needs_second_flash(&flash("Disabled"), &failed(error)),
+                "{error}"
+            );
+        }
+        let unmet = "this did not hold: it says \"Phone is in normal mode\"";
+        assert!(!needs_second_flash(&flash("Disabled"), unmet));
+    }
+
+    #[test]
     fn exit_code_0_is_not_enough() {
         let steps = plan(Lock::Locked, None);
         let holds = |step: &str, command: &str, output: &str| {
@@ -1930,6 +2000,8 @@ mod tests {
         let printer = include_str!("../src/flashparts.rs");
         let on_image = include_str!("../src/imagepatch.rs");
         let efiesp = include_str!("../../wpi-imagepatch/src/efiesp.rs");
+        let error = include_str!("../../wpi-core/src/error.rs");
+        let info = include_str!("../../lumia-flashapp/src/flash/types.rs");
         for (text, source) in [
             ("Bootloader unlocked!", unlock),
             ("Phone is relocked", relock),
@@ -1946,6 +2018,11 @@ mod tests {
             ("patched\"", on_image),
             ("was already patched\"", on_image),
             ("Failed to patch MainOS\"", efiesp),
+            ("the phone is in {found} mode, not in {wanted} mode", error),
+            (
+                "SecureBoot: {} (Platform Secure Boot: {}, UEFI Secure Boot: {})",
+                info,
+            ),
         ] {
             assert!(
                 source.contains(&format!("\"{text}"))
@@ -1973,6 +2050,7 @@ mod tests {
             "Step 1: flash the stock image\n  wpi flash-ffu /fw/RM-1077/stock.ffu --socket 02:1",
             "  sudo wpi unlock-bootloader /fw/RM-1077/stock.ffu \"/fw/RM-1077/my donor.ffupart\" --yes",
             "      passed when it does not say \"Skipping Mass Storage mode\"\n",
+            "      an unlocked phone may need the image twice",
             "  if it fails: go to \"flash the stock image after a failure\"\n",
         ] {
             assert!(text.contains(part), "no {part}\n{text}");
