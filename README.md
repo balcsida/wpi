@@ -208,7 +208,7 @@ Most crates also have tests that compare the port with the original program. The
 cargo phone-tests
 ```
 
-This runs a tour through `wpi`, `wpi-tui` and the app of your system on the phone that is plugged in, one after the other. A tour reads the phone info, goes to flash mode, saves the partition table and goes back to normal mode. It writes nothing to the phone. It does not try unlock, relock, root access, flashing, backup or mass storage mode, because those write to the phone or can leave it stuck. If an app asks you to confirm something during a tour, the tour cancels it and fails.
+This runs a tour through `wpi`, `wpi-tui` and the app of your system on the phone that is plugged in, one after the other. A tour reads the phone info, goes to flash mode, saves the partition table and goes back to normal mode. It writes nothing to the phone. It does not try unlock, relock, root access, flashing, backup or mass storage mode, because those write to the phone or can leave it stuck. For those there is another test, see "The life cycle of a phone". If an app asks you to confirm something during a tour, the tour cancels it and fails.
 
 Plug in exactly one phone. No administrator rights are needed. A phone can take up to ten minutes to start Windows, so a full run takes a while. The logs are in `target/tmp/phone-tests/`. They hold the IMEI and other numbers of your phone, so look at them before you share them. The results without those numbers are in files of their own, see "The results".
 
@@ -234,13 +234,67 @@ Some tours also run on the simulated phone. `cargo test --workspace` does that f
 WPI_TEST_BACKEND=$PWD/../target/debug/wpi-backend WPI_APP_TOUR=demo swift test --filter AppTourTests
 ```
 
+### The life cycle of a phone
+
+```
+cargo phone-write-tests
+```
+
+**This erases the phone, and it can break it.** `wpi` flashes the stock image, unlocks the boot loader, makes backups in mass storage mode, turns root access on and off, and relocks the boot loader. After each step the test checks on the phone or in the files that it really worked. At the end the phone is locked and has a fresh stock Windows. `cargo phone-tests` never starts this test. It has not run on a real phone yet. The first run should not be on Windows, which may not let `wpi` write to a disk that it has mounted.
+
+Expect two hours or more, and many more when there is no flashing profile for the phone. **Stay with the phone.** At least once you have to hold its power button for about 10 seconds. A large block of `#` signs tells you when.
+
+Before you start:
+
+1. Make a folder that you keep, with a folder in it for each type of phone, such as `RM-1077`. Fill that with the tool. With the phone plugged in and Windows running, `wpi devices` shows the type, and you can leave out `--product-type` and `--product-code`:
+
+   ```
+   wpi download-all --product-type RM-1077 --product-code <code> --folder <folder>/RM-1077
+   ```
+
+   This gets the complete stock image and the emergency files. The test never downloads anything. Keep exactly one complete image for each type. If the unlock doesn't know the Windows version of that image, the test says so, and you need a second one, the donor:
+
+   ```
+   wpi download-donor-ffu --folder <folder>/RM-1077
+   ```
+
+   If you have flashing profiles, put them there as `flashing-profiles.xml`. The test writes that file again at the end, with the profiles it found.
+2. Keep as much space free on the disk of that folder as the phone has storage, and 10 GB more. Each run saves the partition table and the backups in `RM-1077/backups/`. They hold numbers of your phone, so don't share them.
+3. Plug in exactly one phone, straight into the computer and not through a hub. Charge it, start Windows on it and wait until it is ready.
+4. Get the rights that the unlock needs, see "Drivers and access". On macOS the test runs `wpi` with `sudo` and can't stop for a password. It tells you which line to add for that. Remove the line after the tests.
+5. Keep the computer awake, on macOS with `caffeinate -is cargo phone-write-tests`.
+
+Do a dry run first. It reads the phone, prints every command with the real file names and what has to be true after it, and writes nothing to the phone:
+
+```
+export WPI_PHONE_TESTS_FIRMWARE=<folder>
+export WPI_WRITE_PHONES=RM-1077
+WPI_WRITE_DRY_RUN=1 cargo phone-write-tests
+```
+
+If you agree with all of it, run it without `WPI_WRITE_DRY_RUN`. `WPI_WRITE_PHONES` lists the types of phone that may be erased, separated by spaces or commas. A phone that is not listed is not touched. An older phone (Bootloader Spec A) is only read.
+
+#### When it stops
+
+If a step fails after the unlock has started, the test goes on to the step that brings the phone back: it turns root access off, relocks, and flashes the stock image. Before the unlock it stops, or flashes once more if the phone is still in flash mode. It stops for good when the phone is gone for ten minutes or is in emergency download mode, when another phone is there, or when the last flash fails too. The end of the output says what failed. The whole output is in `target/tmp/phone-tests/cli-life-cycle.log`.
+
+Ctrl+C stops the test, but not the `wpi` that it started, because the phone could break if that ends in the middle. Leave the cable in until `wpi` has ended too.
+
+Then ask `wpi devices` for the mode of the phone:
+
+- Normal mode: Windows runs. Look at `wpi read-gpt`, and start Windows again with `wpi switch-mode normal`. If the list has `IS_UNLOCKED`, `BACKUP_BS_NV` or `BACKUP_EFIESP`, the phone is not locked again. `wpi flash-ffu <stock image>` should lock it.
+- Boot manager or flash mode: run `wpi flash-ffu <stock image>`.
+- Mass storage mode: hold the power button for about 10 seconds, until the phone vibrates, and look again.
+- Not listed, or emergency mode: hold the power button for about 10 seconds with the cable in, and look again. If it is still in emergency mode, stop there and don't try commands on it. Open an issue with the type of the phone and the step that failed.
+
 ### The results
 
-Every tour leaves a small file in `target/tmp/phone-tests/results/`, also when it fails, such as `phone-test-RM-1040-linux-gtk.json`. A new run with the same type of phone, system and interface replaces it. If a tour fails before it knows the phone, the type in the name is `unknown`. Delete such a file when you know why it failed, because no later run replaces it once the phone is known. The tours of the simulated phone write to `results-demo/` instead.
+Every tour leaves a small file in `target/tmp/phone-tests/results/`, also when it fails, such as `phone-test-RM-1040-linux-gtk.json`. A new run with the same type of phone, system and interface replaces it. If a tour fails before it knows the phone, the type in the name is `unknown`. Delete such a file when you know why it failed, because no later run replaces it once the phone is known. The tours of the simulated phone and dry runs write to `results-demo/` instead. The file of a life cycle ends in `-life-cycle.json`.
 
 These files are made to be published. They have:
 
-- whether the tour passed, its steps with their times, and the step that failed
+- whether the test passed, its steps with their times, and the step that failed
+- for a life cycle, the steps that were skipped and why, and whether someone had to press a button of the phone
 - the name and type of the phone, its product code, its firmware version, and what `wpi phone-info` says about the flash app, SecureBoot and JTAG
 - the system with its version, and the version and commit of the source, and whether it had changes that were not committed
 
@@ -250,7 +304,7 @@ They never have the IMEI, a serial number, a MAC address, the Public ID, the roo
 cargo phone-report
 ```
 
-This prints the results as a Markdown table, with a row for each type of phone. It reads the folder above, or the folders you give it. If there are two results for the same phone, system and interface, the later one counts. If the results are from more than one commit, or from source with changes, the first lines say so.
+This prints the results as a Markdown table, with a row for each type of phone. It reads the folder above, or the folders you give it. If there are two results for the same phone, system, interface and kind of test, the later one counts. If the results are from more than one commit, or from source with changes, the first lines say so.
 
 ### For a release
 
