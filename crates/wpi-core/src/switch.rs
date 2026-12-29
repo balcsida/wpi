@@ -351,8 +351,9 @@ pub fn mass_storage_nv_image() -> io::Result<Vec<u8>> {
 /// phone restarts on the way; after a change of the UEFI application on the
 /// open connection, the protocol of the new one is built on it (see
 /// [`take_over`]). The commands are those of the original, in its order.
-/// Unlike the original, this holds the restart command for a phone in normal
-/// mode back until Windows on it has finished starting.
+/// Unlike the original, this waits until Windows on a phone in normal mode
+/// has finished starting, before it tells the phone to restart and before it
+/// gives the phone back.
 ///
 /// Fails with [`Error::NoRoute`] before anything is sent when there is no
 /// way, with [`Error::WrongMode`] when the phone comes back in a mode that
@@ -448,20 +449,23 @@ fn wrong<L>(wanted: Mode, found: &Phone<L>) -> Error {
     }
 }
 
-/// One mode switch: the session, the options and how often the phone came
-/// back so far.
+/// One mode switch: the session, the options, how often the phone came back
+/// so far, and when it left last (at first: when the switch began).
 struct Run<'r, 'a, B: Bus> {
     session: &'r mut Session<B>,
     options: &'r mut SwitchOptions<'a>,
     arrivals: usize,
+    left: Duration,
 }
 
 impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
     fn new(session: &'r mut Session<B>, options: &'r mut SwitchOptions<'a>) -> Self {
+        let left = session.bus_mut().elapsed();
         Run {
             session,
             options,
             arrivals: 0,
+            left,
         }
     }
 
@@ -493,8 +497,15 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
             Some(Mode::Normal) => self.options.leave_within.max(LEAVE_NORMAL_TIMEOUT),
             _ => self.options.leave_within,
         };
-        let back = self.limit(mode);
-        Ok(self.session.reconnect(leave, back)?.phone)
+        self.session.wait_until_gone(leave)?;
+        self.wait_arrival(mode)
+    }
+
+    /// Waits until the phone, which has just left, is back, expected in
+    /// `mode`.
+    fn wait_arrival(&mut self, mode: Mode) -> Result<Phone<B::Link>, Error> {
+        self.left = self.session.bus_mut().elapsed();
+        Ok(self.session.connect(self.limit(mode))?.phone)
     }
 
     /// Goes on after a command that changed the mode of a UEFI application:
@@ -528,14 +539,32 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
             return Ok(());
         }
         self.say("Waiting for Windows on the phone to finish starting...");
-        let start = self.session.bus_mut().elapsed();
-        while self.session.bus_mut().elapsed().saturating_sub(start) < WINDOWS_TIMEOUT {
+        let back_by = self
+            .left
+            .saturating_add(self.options.operating_system_within);
+        let end = back_by.min(self.session.bus_mut().elapsed() + WINDOWS_TIMEOUT);
+        while self.session.bus_mut().elapsed() < end {
             self.session.bus_mut().pause(WINDOWS_INTERVAL);
             if windows_started(care)? {
                 break;
             }
         }
         Ok(())
+    }
+
+    /// Gives back a phone that is in the mode that was asked for, in normal
+    /// mode once Windows is ready. A phone that does not answer is in normal
+    /// mode all the same (one in a virtual machine may never answer), so
+    /// that is only a warning.
+    fn ready(&mut self, mut phone: Phone<B::Link>) -> Phone<B::Link> {
+        if let Phone::Normal(care) = &mut phone
+            && let Err(error) = self.wait_for_windows(care)
+        {
+            self.say(&format!(
+                "WARNING: Windows on the phone may not be ready: {error}"
+            ));
+        }
+        phone
     }
 
     // ------------------------------------------------------------------
@@ -545,7 +574,7 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
     fn start(&mut self, phone: Phone<B::Link>, to: Mode) -> Result<Phone<B::Link>, Error> {
         let from = phone.mode();
         if from == to {
-            return Ok(phone);
+            return Ok(self.ready(phone));
         }
         if !route_exists(from, to) {
             // The original returns without a word and its caller waits
@@ -723,7 +752,7 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
         if to == Mode::Normal {
             self.say(rebooting_to(to));
             self.leave_mass_storage(failure)?;
-            let phone = self.session.connect(self.limit(to))?.phone;
+            let phone = self.wait_arrival(to)?;
             return self.arrived(phone, to);
         }
         // The original has no message for the boot manager: it has no entry
@@ -793,7 +822,7 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
                     let _ = manager.disable_reboot_timeout();
                     return Ok(Phone::BootManager(manager));
                 }
-                (phone, to) if phone.mode() == to => return Ok(phone),
+                (phone, to) if phone.mode() == to => return Ok(self.ready(phone)),
                 (Phone::BootManager(manager), Mode::Normal) => {
                     // A phone on its way to Windows passes the boot manager.
                     drop(manager);

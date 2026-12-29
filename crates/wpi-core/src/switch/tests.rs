@@ -252,7 +252,10 @@ fn label_to_normal() {
         Mode::Normal
     );
     // The phone passes the boot manager, which goes on by itself.
-    assert_eq!(rig.sent(), ["L:SetDeviceMode Normal", "BM:NOKV"]);
+    assert_eq!(
+        rig.sent(),
+        ["L:SetDeviceMode Normal", "BM:NOKV", "N:ReadProductCode"]
+    );
     assert_eq!(rig.took(), secs(42.0));
 }
 
@@ -264,7 +267,7 @@ fn ufp_to_normal_and_to_the_boot_manager() {
             .unwrap(),
         Mode::Normal
     );
-    assert_eq!(rig.sent(), ["UFP:NOKR", "BM:NOKV"]);
+    assert_eq!(rig.sent(), ["UFP:NOKR", "BM:NOKV", "N:ReadProductCode"]);
     assert_eq!(rig.took(), secs(42.0));
 
     let mut rig = Rig::modern(Mode::Ufp);
@@ -285,7 +288,7 @@ fn simple_io_to_normal_and_to_mass_storage() {
             .unwrap(),
         Mode::Normal
     );
-    assert_eq!(rig.sent(), ["SIO:07"]);
+    assert_eq!(rig.sent(), ["SIO:07", "N:ReadProductCode"]);
     assert_eq!(rig.took(), secs(30.0));
 
     let mut rig = Rig::modern(Mode::SimpleIo);
@@ -310,7 +313,7 @@ fn flash_to_normal() {
             .unwrap(),
         Mode::Normal
     );
-    assert_eq!(rig.sent(), ["F:NOKR", "BM:NOKV"]);
+    assert_eq!(rig.sent(), ["F:NOKR", "BM:NOKV", "N:ReadProductCode"]);
     assert_eq!(rig.took(), secs(42.0));
 }
 
@@ -768,7 +771,7 @@ fn phone_info_to_normal() {
             .unwrap(),
         Mode::Normal
     );
-    assert_eq!(rig.sent(), ["PI:NOKA"]);
+    assert_eq!(rig.sent(), ["PI:NOKA", "N:ReadProductCode"]);
     assert_eq!(rig.took(), secs(30.0));
 }
 
@@ -931,7 +934,7 @@ fn boot_manager_to_normal() {
             .unwrap(),
         Mode::Normal
     );
-    assert_eq!(rig.sent(), ["BM:NOKR", "BM:NOKV"]);
+    assert_eq!(rig.sent(), ["BM:NOKR", "BM:NOKV", "N:ReadProductCode"]);
     assert_eq!(rig.took(), secs(42.0));
 }
 
@@ -1081,7 +1084,10 @@ fn mass_storage_to_normal() {
         rig.switch(Mode::Normal, &mut options).unwrap(),
         Mode::Normal
     );
-    assert_eq!(rig.sent(), ["MS:0700000008000000", "BM:NOKV"]);
+    assert_eq!(
+        rig.sent(),
+        ["MS:0700000008000000", "BM:NOKV", "N:ReadProductCode"]
+    );
     assert_eq!(rig.took(), secs(42.0));
 }
 
@@ -1213,7 +1219,10 @@ fn the_diagnostic_sender_over_the_bus_leaves_mass_storage_mode() {
         rig.switch(Mode::Normal, &mut options).unwrap(),
         Mode::Normal
     );
-    assert_eq!(rig.sent(), ["MS:0700000008000000", "BM:NOKV"]);
+    assert_eq!(
+        rig.sent(),
+        ["MS:0700000008000000", "BM:NOKV", "N:ReadProductCode"]
+    );
     assert!(!diagnostic.is_open());
 }
 
@@ -1701,6 +1710,84 @@ fn a_silent_phone_in_normal_mode_gets_no_restart_command() {
     );
     assert_eq!(methods(&journal), ["ReadProductCode"]);
     assert_eq!(bus.now() - start, secs(30.0));
+}
+
+/// A phone in flash mode that comes back as `windows` 30 seconds after it
+/// was told to restart.
+fn restarting_into(windows: Stage) -> StagedPhone {
+    let restart = Reaction::silence().and_go(secs(30.0), 1);
+    staged_flash_phone(vec![(b"NOKR".to_vec(), restart)], vec![windows])
+}
+
+#[test]
+fn normal_mode_is_reported_when_windows_has_started() {
+    let bus = SimBus::new();
+    bus.plug("port-1", restarting_into(starting_windows(2)));
+    let (mut session, phone) = connect(&bus);
+    let start = bus.now();
+    let (said, mut say) = messages();
+    let mut options = SwitchOptions {
+        progress: Some(&mut say),
+        ..SwitchOptions::default()
+    };
+    let phone = switch_to(&mut session, phone, Mode::Normal, &mut options).unwrap();
+    assert_eq!(phone.mode(), Mode::Normal);
+    assert_eq!(
+        *said.borrow(),
+        ["Rebooting phone to Normal mode...", WAITING]
+    );
+    assert_eq!(bus.now() - start, secs(30.0 + 4.0));
+}
+
+#[test]
+fn a_phone_that_is_in_normal_mode_already_is_waited_for_too() {
+    let bus = SimBus::new();
+    bus.plug("port-1", StagedPhone::new(vec![starting_windows(1)]));
+    let (mut session, phone) = connect(&bus);
+    let start = bus.now();
+    let mut options = SwitchOptions::default();
+    let phone = switch_to(&mut session, phone, Mode::Normal, &mut options).unwrap();
+    assert_eq!(phone.mode(), Mode::Normal);
+    assert_eq!(bus.now() - start, secs(2.0));
+}
+
+#[test]
+fn a_silent_phone_that_arrives_in_normal_mode_is_a_warning() {
+    let bus = SimBus::new();
+    bus.plug("port-1", restarting_into(Stage::silent(normal())));
+    let (mut session, phone) = connect(&bus);
+    let start = bus.now();
+    let (said, mut say) = messages();
+    let mut options = SwitchOptions {
+        progress: Some(&mut say),
+        ..SwitchOptions::default()
+    };
+    let phone = switch_to(&mut session, phone, Mode::Normal, &mut options).unwrap();
+    assert_eq!(phone.mode(), Mode::Normal);
+    assert_eq!(
+        *said.borrow(),
+        [
+            "Rebooting phone to Normal mode...",
+            "WARNING: Windows on the phone may not be ready: no answer from the phone: the phone \
+             did not answer in time"
+        ]
+    );
+    assert_eq!(bus.now() - start, secs(30.0 + 30.0));
+}
+
+#[test]
+fn the_wait_for_windows_ends_with_the_time_to_come_back() {
+    let bus = SimBus::new();
+    bus.plug("port-1", restarting_into(starting_windows(usize::MAX)));
+    let (mut session, phone) = connect(&bus);
+    let start = bus.now();
+    let mut options = SwitchOptions {
+        operating_system_within: secs(40.0),
+        ..SwitchOptions::default()
+    };
+    let phone = switch_to(&mut session, phone, Mode::Normal, &mut options).unwrap();
+    assert_eq!(phone.mode(), Mode::Normal);
+    assert_eq!(bus.now() - start, secs(40.0));
 }
 
 #[test]
