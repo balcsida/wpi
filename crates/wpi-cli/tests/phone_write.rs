@@ -20,10 +20,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use wpi_core::{Lumia, SwitchOptions, UsbBus};
-use wpi_imagepatch::{
-    ROOT_ACCESS_MAIN_OS, SECURE_BOOT_HACK_MAIN_OS, default_engine, supports_os_version,
-    unlock_definition,
-};
+use wpi_imagepatch::{ROOT_ACCESS_MAIN_OS, default_engine, supports_os_version, unlock_definition};
 use wpi_phone_report::{PluggedIn, Report};
 use wpi_storage::{DiskOpener, SystemDisks};
 
@@ -123,6 +120,8 @@ struct Target<'a> {
     backups: &'a Path,
     /// What the partition table said before the first write.
     found: Lock,
+    /// Whether it can work with the stock image.
+    root_access: bool,
 }
 
 /// Everything that writes to the phone, in order. [`FLASH_BACK`] is the last
@@ -155,7 +154,8 @@ fn life_cycle(target: &Target<'_>) -> Vec<Step> {
     let settle = || Action::Pause(SETTLES, "Windows on the phone settles");
     let first_start = || Action::Pause(FIRST_START, "Windows on the phone sets itself up");
     let leaves = || Action::Pause(LEAVES, "the phone restarts");
-    // As a disk command: after a failure the phone can still be a disk.
+    // As a disk command: the phone can still be a disk, after a failure or
+    // without the steps for root access.
     let to_flash_mode = || {
         disk(
             &["switch-mode", "flash"],
@@ -339,6 +339,9 @@ fn life_cycle(target: &Target<'_>) -> Vec<Step> {
             on_failure: OnFailure::Stop,
         },
     ]);
+    if !target.root_access {
+        steps.retain(|step| ![ROOT_ON, ROOT_OFF].contains(&step.name));
+    }
     steps
 }
 
@@ -700,33 +703,31 @@ fn choose<'a>(
         ));
     };
     let engine = default_engine().map_err(|error| error.to_string())?;
-    let knows = |definition: &str, image: &Image| {
-        supports_os_version(&engine, definition, &image.os_version).unwrap_or(false)
+    let knows = |image: &Image| {
+        supports_os_version(&engine, unlock_definition(true), &image.os_version).unwrap_or(false)
     };
-    // The unlock goes on without a patch for MainOS, and Windows may then not
-    // start. Root access fails without one.
-    for definition in [SECURE_BOOT_HACK_MAIN_OS, ROOT_ACCESS_MAIN_OS] {
-        if !knows(definition, stock) {
-            return Err(format!(
-                "The patches ({definition}) do not know Windows {} of the stock image. \
-                 Use another stock image for this phone.",
-                stock.os_version
-            ));
-        }
-    }
-    if knows(unlock_definition(true), stock) {
+    if knows(stock) {
         return Ok((stock, None));
     }
-    let donor = images
-        .iter()
-        .find(|image| knows(unlock_definition(true), image));
-    match donor {
+    match images.iter().find(|image| knows(image)) {
         Some(donor) => Ok((stock, Some(donor))),
         None => Err(format!(
             "The unlock does not know Windows {} of the stock image and needs a donor image. \
              Run `wpi download-donor-ffu --folder <the folder of this phone in {FIRMWARE}>`.",
             stock.os_version
         )),
+    }
+}
+
+/// Whether root access can work, by how `enable-root-access-on-image` ended
+/// on the partitions of the stock image. `None` when that does not tell.
+fn root_access_works(success: bool, output: &str) -> Option<bool> {
+    if success && output.contains(&format!("{ROOT_ACCESS_MAIN_OS}: patched")) {
+        Some(true)
+    } else if !success && output.contains("Failed to patch MainOS") {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -960,10 +961,20 @@ impl Runner<'_> {
             .and_then(|mut log| writeln!(log, "{text}"));
     }
 
-    /// Runs `wpi`, shows its output as it comes, and gives it when the exit
-    /// code is 0. Whatever happens here, `wpi` is never killed and nothing
-    /// returns before it has ended.
+    /// Runs `wpi`, and gives its output when the exit code is 0.
     fn wpi(&self, args: &[String], disk: bool) -> Result<String, String> {
+        let (status, output) = self.wpi_ends(args, disk)?;
+        if status.success() {
+            Ok(output)
+        } else {
+            Err(format!("`wpi {}` failed ({status})", args[0]))
+        }
+    }
+
+    /// Runs `wpi`, shows its output as it comes, and gives it with the exit
+    /// code. Whatever happens here, `wpi` is never killed and nothing returns
+    /// before it has ended.
+    fn wpi_ends(&self, args: &[String], disk: bool) -> Result<(ExitStatus, String), String> {
         let root = disk && self.sudo;
         self.say(&format!(
             "\n> {}wpi {}",
@@ -989,11 +1000,7 @@ impl Runner<'_> {
         let start = Instant::now();
         let (status, output) = run_shown(&mut command, self.log, |line| self.show(line))?;
         self.say(&format!("  ({status}, {:.0?})", start.elapsed()));
-        if status.success() {
-            Ok(output)
-        } else {
-            Err(format!("`wpi {}` failed ({status})", args[0]))
-        }
+        Ok((status, output))
     }
 
     /// One line of `wpi` on the screen. It is in the log already.
@@ -1174,6 +1181,40 @@ impl Runner<'_> {
         Ok((spec_b, platform_id, lock))
     }
 
+    /// Whether root access can work after the flash, tried on the partitions
+    /// of the stock image. The version in its header does not tell: the
+    /// patches go by the files.
+    fn try_root_access(
+        &self,
+        folder: &Path,
+        stock: &Image,
+        donor: Option<&Image>,
+    ) -> Result<bool, String> {
+        self.say("\nTrying root access on a copy of the stock image. This can take minutes.");
+        // Deleted at every way out of here.
+        let copy = tempfile::Builder::new()
+            .prefix("root-access-")
+            .tempdir_in(folder)
+            .map_err(|error| format!("{} cannot be written: {error}", folder.display()))?;
+        for partition in ["EFIESP", "MainOS"] {
+            self.on_computer(&["dump-ffu", &stock.path, &text_of(copy.path())?, partition])?;
+        }
+        let mut args = vec![
+            "enable-root-access-on-image".to_owned(),
+            text_of(&copy.path().join("EFIESP.bin"))?,
+            text_of(&copy.path().join("MainOS.bin"))?,
+        ];
+        args.extend(donor.map(|donor| donor.path.clone()));
+        args.push("--yes".to_owned());
+        let (status, output) = self.wpi_ends(&args, false)?;
+        root_access_works(status.success(), &output).ok_or_else(|| {
+            format!(
+                "`wpi {}` does not tell whether root access can work ({status}):\n{output}",
+                args[0]
+            )
+        })
+    }
+
     fn run_step(&self, step: &Step) -> Result<(), String> {
         for action in &step.actions {
             match action {
@@ -1290,7 +1331,11 @@ fn run(phone: &PluggedIn, all: &[PluggedIn], line: &str, log: &Path) -> Result<(
         return Ok(());
     }
 
-    let (stock, donor) = match choose(&images, &platform_id) {
+    let chosen = choose(&images, &platform_id).and_then(|(stock, donor)| {
+        let root_access = runner.try_root_access(&folder, stock, donor)?;
+        Ok((stock, donor, root_access))
+    });
+    let (stock, donor, root_access) = match chosen {
         Ok(chosen) => chosen,
         Err(why) => {
             return Err(match runner.on_phone(&normal, false) {
@@ -1305,7 +1350,15 @@ fn run(phone: &PluggedIn, all: &[PluggedIn], line: &str, log: &Path) -> Result<(
         donor: donor.map(|donor| donor.path.as_str()),
         backups: &backups,
         found,
+        root_access,
     });
+    if !root_access {
+        const WHY: &str = "the patches do not know the Windows of the stock image";
+        runner.say(&format!("\nThis run leaves out root access: {WHY}."));
+        for step in [ROOT_ON, ROOT_OFF] {
+            report.skip(step, WHY);
+        }
+    }
     runner.say(&format!(
         "\nThe plan for this {product_type}. Before each command the test looks at the phone, and \
          stops for good when\nit is in emergency mode, away for {} minutes, not the same phone, or \
@@ -1423,14 +1476,19 @@ mod tests {
         format!("Phone found in flash mode\n{}", rows.collect::<String>())
     }
 
-    fn plan(found: Lock, donor: Option<&str>) -> Vec<Step> {
-        life_cycle(&Target {
+    fn target(found: Lock, donor: Option<&str>) -> Target<'_> {
+        Target {
             socket: SOCKET,
             stock: "/fw/RM-1077/stock.ffu",
             donor,
             backups: Path::new("/fw/RM-1077/backups/1"),
             found,
-        })
+            root_access: true,
+        }
+    }
+
+    fn plan(found: Lock, donor: Option<&str>) -> Vec<Step> {
+        life_cycle(&target(found, donor))
     }
 
     fn position(steps: &[Step], name: &str) -> usize {
@@ -1641,11 +1699,11 @@ mod tests {
         const PHONE: &str = "Nokia.MSM8226.P6036.1.2";
         const MINE: &str = "Nokia.MSM8226.P6036";
         let new = image("new.ffu", MINE, "10.0.10586.318", false);
-        let old = image("old.ffu", MINE, "8.10.14234.375", false);
+        // What the header of Windows Phone 8.10.15127 says.
+        let old = image("old.ffu", MINE, "6.3.9651.2", false);
         let part = image("part.ffupart", MINE, "10.0.10586.318", true);
         let other = image("other.ffu", "Nokia.MSM8974.P6081", "10.0.10586.318", false);
         let donor = image("donor.ffupart", "Microsoft.X", "10.0.10586.318", true);
-        let unknown = image("unknown.ffu", MINE, "10.0.1.1", false);
 
         let images = [part.clone(), other.clone(), new.clone()];
         assert_eq!(choose(&images, PHONE), Ok((&images[2], None)));
@@ -1655,13 +1713,33 @@ mod tests {
             &[][..],
             &[part, other],
             &[new, old.clone()],
-            // No donor, and a Windows that the patches do not know.
+            // No donor.
             &[old],
-            &[unknown],
         ] {
             assert!(choose(images, PHONE).is_err(), "{images:?}");
         }
         assert!(image_in("x.ffu", "FFU: x.ffu\nPlatform ID: \n").is_err());
+    }
+
+    #[test]
+    fn the_stock_image_tells_whether_root_access_can_work() {
+        let start = "This will change:\n  MainOS MainOS.bin: the boot files and the system files \
+                     for Root Access (SecureBootHack-MainOS, RootAccess-MainOS)\n";
+        let ends = |success, end: &str| root_access_works(success, &format!("{start}{end}"));
+        let patched = "RootAccess-MainOS: patched (version 10.0.10586.107)";
+        let unknown = "Error: Failed to patch MainOS: An error occured while patching";
+        assert_eq!(ends(true, patched), Some(true));
+        assert_eq!(ends(false, unknown), Some(false));
+        for (success, end) in [
+            (false, "Error: Failed to patch bootloader: An error occured"),
+            (false, "Error: No space left on device (os error 28)"),
+            (false, patched),
+            (true, unknown),
+            (true, "RootAccess-MainOS: was already patched (version 1)"),
+            (true, ""),
+        ] {
+            assert_eq!(ends(success, end), None, "{success} {end}");
+        }
     }
 
     #[test]
@@ -1674,6 +1752,24 @@ mod tests {
         assert_eq!(names(&plan(Lock::HalfWay, None)), rest);
         let unlocked = names(&plan(Lock::Unlocked, None));
         assert_eq!((unlocked[0], &unlocked[1..]), (SAVE_FIRST, &rest[..]));
+    }
+
+    #[test]
+    fn the_plan_works_without_root_access() {
+        let steps = life_cycle(&Target {
+            root_access: false,
+            ..target(Lock::Locked, None)
+        });
+        let names: Vec<_> = steps.iter().map(|step| step.name).collect();
+        assert_eq!(names, [FLASH, RESTART, UNLOCK, BACK_UP, RELOCK, FLASH_BACK]);
+        for (index, step) in steps.iter().enumerate() {
+            let next = after_failure(&steps, index, BOOT_LOADER).map(|next| steps[next].name);
+            match step.on_failure {
+                OnFailure::Stop => assert!(next.is_err(), "{}", step.name),
+                OnFailure::FlashAgain => assert_eq!(next, Ok(FLASH_BACK)),
+                OnFailure::GoTo(name) => assert_eq!(next, Ok(name)),
+            }
+        }
     }
 
     #[test]
@@ -1832,6 +1928,8 @@ mod tests {
         let switch = include_str!("../../wpi-core/src/switch.rs");
         let phone = include_str!("../src/phone.rs");
         let printer = include_str!("../src/flashparts.rs");
+        let on_image = include_str!("../src/imagepatch.rs");
+        let efiesp = include_str!("../../wpi-imagepatch/src/efiesp.rs");
         for (text, source) in [
             ("Bootloader unlocked!", unlock),
             ("Phone is relocked", relock),
@@ -1844,6 +1942,10 @@ mod tests {
             ("Windows on the phone may not be ready", switch),
             ("Phone is in {target} mode", phone),
             ("FFU flashed successfully", phone),
+            ("{definition}: {state} (version", on_image),
+            ("patched\"", on_image),
+            ("was already patched\"", on_image),
+            ("Failed to patch MainOS\"", efiesp),
         ] {
             assert!(
                 source.contains(&format!("\"{text}"))
