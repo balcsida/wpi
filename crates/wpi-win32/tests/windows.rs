@@ -8,6 +8,11 @@
 //! The tests run one after another on the main thread, which owns the
 //! windows. `cargo test -p wpi-win32 --test windows -- <part of a name>`
 //! runs only the tests whose name holds it.
+//!
+//! The only phone of these tests is the simulated one. With `--ignored`
+//! none of them runs, only the tour on the real phone that is plugged in:
+//! `cargo test -p wpi-win32 --test windows -- --ignored`. It reads the phone
+//! and restarts it between modes, and writes nothing to it.
 
 #[cfg(not(windows))]
 fn main() {}
@@ -20,12 +25,14 @@ fn main() {
 #[cfg(windows)]
 mod tests {
     use std::cell::RefCell;
-    use std::path::PathBuf;
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use std::path::{Path, PathBuf};
     use std::rc::Rc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use wpi_app::demo::scenes;
-    use wpi_app::ui::{self, ButtonRole, Frame, Item, OverlayKind, Value};
+    use wpi_app::model::{Preferences, PreferencesFile, UiMode};
+    use wpi_app::ui::{self, ButtonRole, Frame, Item, OverlayKind, Tone, Value};
     use wpi_win32::app::{App, Config, Host, Shown};
     use wpi_win32::geom::Rect;
     use wpi_win32::plan::{self, Class};
@@ -40,7 +47,8 @@ mod tests {
             .skip(1)
             .filter(|argument| !argument.starts_with('-'))
             .collect();
-        let tests: Vec<Test> = vec![
+        let real_phone = std::env::args().any(|argument| argument == "--ignored");
+        let mut tests: Vec<Test> = vec![
             ("every_scene_is_drawn", every_scene_is_drawn),
             ("the_fixtures_are_drawn", the_fixtures_are_drawn),
             (
@@ -79,7 +87,17 @@ mod tests {
                 "windows_takes_the_notification",
                 windows_takes_the_notification,
             ),
+            (
+                "the_tour_goes_through_the_demo_phone",
+                the_tour_goes_through_the_demo_phone,
+            ),
         ];
+        if real_phone {
+            tests = vec![(
+                "the_tour_goes_through_a_real_phone",
+                the_tour_goes_through_a_real_phone,
+            )];
+        }
         sys::use_96_dpi_on_this_thread();
         sys::init();
         let foreground = sys::foreground();
@@ -110,11 +128,14 @@ mod tests {
                     failed.push(name);
                 }
             }
-            assert_eq!(
-                sys::foreground(),
-                foreground,
-                "{name} changed the window the user works with"
-            );
+            // The user works on during the minutes that a real phone takes.
+            if !real_phone {
+                assert_eq!(
+                    sys::foreground(),
+                    foreground,
+                    "{name} changed the window the user works with"
+                );
+            }
         }
         println!();
         println!(
@@ -160,6 +181,8 @@ mod tests {
         close_when_done: bool,
         panic_on_copy: bool,
         refuse_restart: bool,
+        /// The path that every file dialog gives; without one it gives up.
+        pick: Option<String>,
     }
 
     impl Host for TestHost {
@@ -177,7 +200,7 @@ mod tests {
 
         fn pick_file(&self, _: Hwnd, _: &ui::FileDialog) -> Option<String> {
             self.notes.borrow_mut().picks += 1;
-            None
+            self.pick.clone()
         }
 
         fn open_url(&self, _: Hwnd, url: &str) {
@@ -975,6 +998,11 @@ mod tests {
     }
 
     fn go_to(app: &App, page: &str) {
+        select_in_tree(app, page);
+        pump_until(app, |frame| frame.page.id == page, page);
+    }
+
+    fn select_in_tree(app: &App, page: &str) {
         let frame = app.frame().expect("a frame");
         let index = frame
             .navigation
@@ -983,7 +1011,6 @@ mod tests {
             .position(|item| item.id == page)
             .unwrap_or_else(|| panic!("no page {page:?}"));
         assert!(app.select_page(index));
-        pump_until(app, |frame| frame.page.id == page, page);
     }
 
     fn the_demo_types_into_a_field() {
@@ -1329,5 +1356,284 @@ mod tests {
             "the window still existed when the message was shown"
         );
         assert!(!sys::exists(main), "the windows are gone after the end");
+    }
+
+    // ------------------------------------------------------------------
+    // The tour of a phone, simulated or real
+    // ------------------------------------------------------------------
+
+    /// How long the tour waits.
+    #[derive(Clone, Copy)]
+    struct Patience {
+        /// For a boot loader mode, and for what is read from the phone.
+        short: Duration,
+        /// For Windows to start on the phone.
+        boot: Duration,
+    }
+
+    const IN_NORMAL_MODE: &str = "The phone is in Normal (Windows Phone OS) mode.";
+    const IN_FLASH_MODE: &str = "The phone is in Flash mode.";
+    const RESULT_OK: &str = "o:result/answers/b:ok";
+
+    fn the_tour_goes_through_the_demo_phone() {
+        let limit = Duration::from_secs(5);
+        tour(
+            "win32-demo",
+            wpi_app::Options::demo(false),
+            Patience {
+                short: limit,
+                boot: limit,
+            },
+        );
+    }
+
+    /// Opens the phone that is plugged in: only `--ignored` runs it.
+    fn the_tour_goes_through_a_real_phone() {
+        tour(
+            "win32",
+            wpi_app::Options::system(),
+            Patience {
+                short: Duration::from_secs(120),
+                // The program itself gives a phone 600 s to start Windows.
+                boot: Duration::from_secs(660),
+            },
+        );
+    }
+
+    /// Reads a phone and restarts it between modes by clicking the window.
+    /// It writes nothing to the phone and says yes to no question. The names
+    /// of the files it leaves start with `name`.
+    fn tour(name: &str, options: wpi_app::Options, patience: Patience) {
+        let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("phone-tests");
+        std::fs::create_dir_all(&folder).expect("the folder of the tour");
+        let xml = folder.join(format!("{name}-gpt.xml"));
+        // The file of an earlier run must not pass for the one of this run.
+        let _ = std::fs::remove_file(&xml);
+        let preferences = PreferencesFile::in_memory();
+        preferences
+            .save(Preferences {
+                mode: UiMode::Advanced,
+                show_log: true,
+            })
+            .expect("memory takes the preferences");
+        let host = TestHost {
+            pick: Some(xml.display().to_string()),
+            ..TestHost::default()
+        };
+        let app = App::live(
+            wpi_app::Options {
+                preferences,
+                disclaimer_accepted: true,
+                ..options
+            },
+            Box::new(host.clone()),
+            config(Appearance::Light, 1000, 860),
+        );
+        app.resize(1000, 860);
+
+        let mut outcome = catch_unwind(AssertUnwindSafe(|| bring_to_normal(&app, patience)));
+        if outcome.is_ok() {
+            outcome = catch_unwind(AssertUnwindSafe(|| read_and_save(&app, patience, &xml)));
+            // Also after a failure: the phone must not stay in another mode.
+            let back = catch_unwind(AssertUnwindSafe(|| bring_to_normal(&app, patience)));
+            outcome = outcome.and(back);
+        }
+        let log = catch_unwind(AssertUnwindSafe(|| {
+            save_log(&app, &host, &folder.join(format!("{name}.log")));
+        }));
+        // This waits for an operation that still runs. A panic that drops
+        // the app would cut it off.
+        let ending = app.end();
+        if let Err(panic) = outcome.and(log) {
+            resume_unwind(panic);
+        }
+        assert!(ending.panic.is_none());
+    }
+
+    /// Brings the phone to Normal mode, also after a step that failed.
+    fn bring_to_normal(app: &App, patience: Patience) {
+        wait_for(
+            app,
+            patience.boot,
+            |frame| !frame.phone_line.busy,
+            "the end of the operation",
+        );
+        if app.find(RESULT_OK).is_some() {
+            press(app, RESULT_OK);
+            wait_for(
+                app,
+                patience.short,
+                |frame| frame.overlay.is_none(),
+                "the result to close",
+            );
+        }
+        visit(app, "manual_mode", patience);
+        // After an operation the page shows the old mode until the program
+        // has looked at the bus again, which it does every 500 ms.
+        let start = Instant::now();
+        wait_for(
+            app,
+            patience.short,
+            |frame| start.elapsed() >= Duration::from_secs(1) && mode_text(frame).is_some(),
+            "one connected phone",
+        );
+        let frame = app.frame().expect("a frame");
+        if mode_text(&frame) != Some(IN_NORMAL_MODE) {
+            press(app, "c:mode-normal/i:switch/b:switch");
+            wait_for(
+                app,
+                patience.boot,
+                |frame| mode_text(frame) == Some(IN_NORMAL_MODE),
+                "Normal mode",
+            );
+        }
+    }
+
+    /// From Normal mode: reads the info again, goes to Flash mode and saves
+    /// the partition table there.
+    fn read_and_save(app: &App, patience: Patience, xml: &Path) {
+        const READ: &str = "c:actions/i:actions/b:read";
+        const PRODUCT_CODE: &str = "c:section-general-info/i:rows/r:product-code/value";
+        const CHOOSE: &str = "c:partition-table/i:file/buttons/b:choose";
+        const START: &str = "c:partition-table/i:start/b:start";
+        let enabled = |key: &str| app.find(key).is_some_and(|control| control.enabled);
+
+        visit(app, "info", patience);
+        wait_for(app, patience.short, |_| enabled(READ), "the info");
+        // Reading again is no operation that the frame shows as busy. This
+        // line of the log comes once each time the phone is read.
+        let reads = |frame: &Frame| {
+            let lines = frame.log.lines.iter();
+            lines.filter(|line| line.text.starts_with("HWID: ")).count()
+        };
+        let before = reads(&app.frame().expect("a frame"));
+        press(app, READ);
+        wait_for(
+            app,
+            patience.short,
+            |frame| {
+                reads(frame) > before
+                    && app
+                        .find(PRODUCT_CODE)
+                        .is_some_and(|code| !["", "Not reported"].contains(&code.text.as_str()))
+            },
+            "the product code of the phone, read again",
+        );
+
+        visit(app, "manual_mode", patience);
+        press(app, "c:mode-flash/i:switch/b:switch");
+        wait_for(
+            app,
+            patience.short,
+            |frame| mode_text(frame) == Some(IN_FLASH_MODE),
+            "Flash mode",
+        );
+
+        visit(app, "backup", patience);
+        press(app, CHOOSE);
+        wait_for(app, patience.short, |_| enabled(START), "the chosen file");
+        press(app, START);
+        wait_for(
+            app,
+            patience.short,
+            |frame| frame.overlay.as_ref().is_some_and(|o| o.id == "result"),
+            "the partition table",
+        );
+        let frame = app.frame().expect("a frame");
+        let result = frame.overlay.expect("the result");
+        assert_eq!(result.tone, Tone::Good, "{result:?}");
+        press(app, RESULT_OK);
+        wait_for(
+            app,
+            patience.short,
+            |frame| frame.overlay.is_none(),
+            "the result to close",
+        );
+        let written = std::fs::read_to_string(xml).expect("the partition table was saved");
+        assert!(written.contains("MainOS"), "{written}");
+    }
+
+    /// Writes the log of the program, as its copy button gives it.
+    fn save_log(app: &App, host: &TestHost, path: &Path) {
+        assert!(app.click("log/b:copy"), "the log cannot be copied");
+        app.pump(Duration::from_millis(100));
+        let copied = host.notes.borrow().copied.last().cloned();
+        std::fs::write(path, copied.expect("the copied log")).expect("the log is written");
+        println!("    log: {}", path.display());
+    }
+
+    /// What Manual mode says about the phone, while one is connected.
+    fn mode_text(frame: &Frame) -> Option<&str> {
+        let mut cards = frame.page.cards.iter();
+        let card = cards.find(|card| card.id == "manual-mode")?;
+        card.items.iter().find_map(|item| match item {
+            Item::Text(text) if text.id == "mode" => Some(text.text.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Goes to a page as [`go_to`] does, with the waiting of the tour.
+    fn visit(app: &App, page: &str, patience: Patience) {
+        refuse_questions(app);
+        select_in_tree(app, page);
+        wait_for(app, patience.short, |frame| frame.page.id == page, page);
+    }
+
+    /// Clicks a button of the tour. One that is disabled or missing fails it.
+    fn press(app: &App, key: &str) {
+        refuse_questions(app);
+        assert!(app.click(key), "{key} cannot be clicked");
+    }
+
+    /// [`pump_until`] with a time limit. It lets no question stand and does
+    /// not wait on after an operation that failed.
+    fn wait_for(app: &App, limit: Duration, done: impl Fn(&Frame) -> bool, what: &str) {
+        let end = Instant::now() + limit;
+        loop {
+            refuse_questions(app);
+            assert!(
+                app.pump(Duration::from_millis(25)),
+                "the window ended while waiting for {what}"
+            );
+            let frame = app.frame().expect("a frame");
+            if done(&frame) {
+                return;
+            }
+            if let Some(overlay) = &frame.overlay {
+                assert_ne!(overlay.tone, Tone::Bad, "no {what}: {overlay:?}");
+            }
+            assert!(
+                Instant::now() < end,
+                "waited in vain for {what}: {}",
+                frame.phone_line.text
+            );
+        }
+    }
+
+    /// Whether the program waits for an answer, or for a hand on the phone.
+    fn asks(frame: &Frame) -> bool {
+        let overlay = frame.overlay.as_ref();
+        frame.attention.is_some() || overlay.is_some_and(|o| o.kind == OverlayKind::Confirmation)
+    }
+
+    /// The tour needs no confirmation. When the program asks for one all the
+    /// same, this cancels, never confirms, and fails the tour.
+    fn refuse_questions(app: &App) {
+        let Some(frame) = app.frame().filter(asks) else {
+            return;
+        };
+        let overlay = frame.overlay.as_ref();
+        let cancelled = overlay.is_some_and(|o| app.click(&format!("o:{}/answers/b:cancel", o.id)));
+        // The question has to go before the phone can be brought back.
+        for _ in 0..200 {
+            if !app.pump(Duration::from_millis(25)) || !app.frame().is_some_and(|f| asks(&f)) {
+                break;
+            }
+        }
+        panic!(
+            "the program asks for something that is not part of the tour \
+             (cancelled: {cancelled}): {:?} {overlay:?}",
+            frame.attention
+        );
     }
 }
