@@ -112,6 +112,14 @@ wpi show-ffu <image.ffu>
 
 `--demo` starts an app with a simulated Lumia and a disk in memory, so you can look around without touching anything. Without `--demo` it talks to the phone that is plugged in.
 
+With several phones plugged in, `--socket` tells an app or a command which one to use. `wpi devices` shows the socket of each phone:
+
+```
+wpi-gtk --socket 001:2.3
+```
+
+It then uses only the phone in that socket, and waits for it when it is away. Put the socket in quotes on Windows, where it is long and has brackets in it. Only one phone at a time can be in mass storage mode: the tool can't tell which disk belongs to which phone, so it stops with an error when there are two.
+
 Terminal app: `wpi-tui` draws the same screens as text in a terminal, on Windows, Linux and macOS:
 
 ```
