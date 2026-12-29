@@ -158,7 +158,7 @@ mod system {
         CM_Get_Device_Interface_List_SizeW, CM_Get_Device_Interface_ListW,
         CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CONFIGRET, CR_SUCCESS, MAX_DEVICE_ID_LEN,
     };
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         FindFirstVolumeW, FindNextVolumeW, FindVolumeClose,
     };
@@ -287,7 +287,9 @@ mod system {
 
     /// Writes out the mounted volumes of `disk`: the patches go through them,
     /// and the restart does not wait for the cache of Windows. Fails when
-    /// that cannot be done, so that the phone is not restarted.
+    /// that cannot be done, so that the phone is not restarted. A volume that
+    /// does not tell its disk is not one of the phone: a drive without a
+    /// medium and a volume on several disks have no number.
     fn write_out_volumes(disk: &File) -> io::Result<()> {
         let number = device_number(disk)?;
         let mut name = [0u16; 64];
@@ -316,10 +318,15 @@ mod system {
                     .open(volume)
                     .and_then(|volume| volume.sync_all());
             }
+            if result.is_err() {
+                break;
+            }
             // SAFETY: `search` is open, and the size is that of the buffer.
-            if result.is_err()
-                || unsafe { FindNextVolumeW(search, name.as_mut_ptr(), name.len() as u32) } == 0
-            {
+            if unsafe { FindNextVolumeW(search, name.as_mut_ptr(), name.len() as u32) } == 0 {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
+                    result = Err(error);
+                }
                 break;
             }
         }
