@@ -646,9 +646,13 @@ impl<B: Bus> Operation<B> for FlashFfu {
                 if let Err(error) = context.lumia().session_mut().wait_until_gone(LEAVE_TIMEOUT) {
                     context.log(Severity::Warning, error.to_string());
                 }
-                Outcome::success("Flash successful!").with_detail(
-                    "The phone restarts. The first start after a flash takes a few minutes.",
-                )
+                let mut detail =
+                    "The phone restarts. The first start after a flash takes a few minutes."
+                        .to_owned();
+                if let Some(hint) = report.hint() {
+                    detail = format!("{detail} {hint}");
+                }
+                Outcome::success("Flash successful!").with_detail(detail)
             }
             Err(error) => failure(error.to_string()),
         }
