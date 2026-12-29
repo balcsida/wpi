@@ -774,6 +774,7 @@ struct UnlockedPhone {
 struct Relocked {
     result: Result<&'static str, Error>,
     log: Vec<String>,
+    phone: FakeLumia,
     table: Vec<String>,
     /// Whether the original start of EFIESP was flashed.
     efiesp_put_back: bool,
@@ -864,6 +865,7 @@ impl UnlockedPhone {
                 .map(str::to_owned)
                 .collect(),
             efiesp_put_back: was_sent(&phone, &backup),
+            phone,
         }
     }
 }
@@ -898,6 +900,55 @@ fn a_relock_that_nobody_restarts_the_phone_for_ends_unfinished() {
     .relock();
     assert!(!relocked.says_relocked(), "{:?}", relocked.log);
     assert!(relocked.table.iter().any(|name| name == "IS_UNLOCKED"));
+}
+
+#[test]
+fn a_relock_stops_before_the_flash_when_a_restore_failed() {
+    let relocked = UnlockedPhone {
+        marks: UNLOCKED,
+        encrypted: false,
+        button: Some(Duration::from_secs(40)),
+        reaches_mass_storage: true,
+    }
+    .relock();
+    assert!(!relocked.says_relocked(), "{:?}", relocked.log);
+    // The first restore is on EFIESP. The one on MainOS would name NTFS.
+    let error = relocked.result.unwrap_err().to_string();
+    assert!(error.contains("Invalid boot sector signature"), "{error}");
+    assert!(relocked.table.iter().any(|name| name == "IS_UNLOCKED"));
+    assert_eq!(relocked.phone.app(), Some('M'));
+}
+
+#[test]
+fn a_relock_of_an_unlocked_phone_stops_when_it_cannot_reach_its_files() {
+    let relocked = UnlockedPhone {
+        marks: UNLOCKED,
+        encrypted: false,
+        button: None,
+        reaches_mass_storage: false,
+    }
+    .relock();
+    assert!(!relocked.says_relocked(), "{:?}", relocked.log);
+    assert!(relocked.phone.sent("NOKXFS").is_empty());
+}
+
+#[test]
+fn a_half_unlocked_phone_is_put_back_without_mass_storage_mode() {
+    let relocked = UnlockedPhone {
+        marks: &["BACKUP_BS_NV"],
+        encrypted: false,
+        button: None,
+        reaches_mass_storage: false,
+    }
+    .relock();
+    assert!(
+        relocked
+            .log
+            .contains(&"Skipping Mass Storage mode".to_owned())
+    );
+    assert!(!relocked.table.iter().any(|name| name == "BACKUP_BS_NV"));
+    // Nobody looked at its files.
+    assert!(!relocked.says_relocked(), "{:?}", relocked.log);
 }
 
 // ---------------------------------------------------------------------------
