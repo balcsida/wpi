@@ -192,7 +192,9 @@ impl Flasher<'_> {
     /// Two images for one partition, an image that unpacks to another length
     /// than it states, and a `Data` partition that the rounding to a chunk
     /// would push past the end of the disk are refused. The new GUIDs of a
-    /// merged layout are those of `wpi_gpt::merge_partitions`.
+    /// merged layout are those of `wpi_gpt::merge_partitions`. An archive
+    /// of `backup-archive` is taken, which the original refuses for the
+    /// partitions up to DPP in its list.
     pub fn flash_archive<B: Bus, R: Read + Seek>(
         &mut self,
         session: &mut Session<B>,
@@ -213,10 +215,33 @@ impl Flasher<'_> {
         let mut gpt = Gpt::parse(chunk)?;
         self.status(Activity::Initializing, Some("Initializing flash..."), None);
 
-        let new_partitions = match archive.partitions_xml() {
+        let mut new_partitions = match archive.partitions_xml() {
             Some(xml) => wpi_gpt::partitions_from_xml(xml)?,
             None => Vec::new(),
         };
+        // Not in the original, which refuses its own backup archives: such
+        // an archive lists the whole table of the phone, and the merge takes
+        // no list that names DPP or what lies in front of it. Those are left
+        // out when they have no image and are where the phone has them. So
+        // is IS_UNLOCKED, which the image of EFIESP decides below.
+        if let Some(dpp_end) = gpt.partition("DPP").map(Partition::last_sector) {
+            new_partitions.retain(|new| {
+                if new.first_sector() > dpp_end
+                    || archive
+                        .entries()
+                        .iter()
+                        .any(|entry| entry.partition.eq_ignore_ascii_case(&new.name))
+                {
+                    return true;
+                }
+                !new.name.eq_ignore_ascii_case("IS_UNLOCKED")
+                    && index_of(&gpt, &new.name).is_none_or(|index| {
+                        let old = &gpt.partitions[index];
+                        (old.first_sector(), old.last_sector())
+                            != (new.first_sector(), new.last_sector())
+                    })
+            });
+        }
         let merge_entries = archive.merge_entries();
         let guids = &mut self.guids;
         gpt.merge_partitions(new_partitions, true, Some(&merge_entries), &mut || {

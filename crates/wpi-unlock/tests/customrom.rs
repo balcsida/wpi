@@ -350,6 +350,60 @@ fn archives_that_do_not_fit_the_phone_are_refused() {
 }
 
 #[test]
+fn a_backup_archive_is_flashed_back() {
+    // As `backup-archive` writes it: the whole table of the phone, DPP
+    // included, and the images as long as their partitions.
+    // The backup is of an unlocked phone, the phone was relocked since.
+    // It is listed last here, so that the others keep their GUIDs.
+    let mut listed = ROM_PARTITIONS.to_vec();
+    listed.push(("IS_UNLOCKED", 0x40, 0x40));
+    let table = Gpt::parse(common::disk_start(&listed)).unwrap().to_xml();
+    let plat = image(1, 1);
+    let efiesp = image(1, 2);
+    let main_os = image(1, 3);
+    let mut rig = Rig::new(Settings {
+        write_buffer_size: 0x100000,
+        ..Settings::default()
+    });
+    let archive = rig.file(
+        "backup.zip",
+        &zip(&[
+            ("Partitions.xml", table.as_bytes()),
+            ("PLAT.bin", &plat),
+            ("EFIESP.bin", &efiesp),
+            ("MainOS.bin", &main_os),
+        ]),
+    );
+    let mut host = Recorder::default();
+    let mut store = MemoryStore::default();
+    {
+        let mut flasher = Flasher::new(&mut host, &mut store);
+        let phone = rig.take();
+        flasher
+            .flash_custom_rom(&mut rig.session, phone, &archive)
+            .unwrap();
+    }
+    for image in [&plat, &efiesp, &main_os] {
+        rig.assert_written(image);
+    }
+    // The table of the phone stays as it is.
+    assert!(rig.written_gpt().is_none());
+
+    // A list that moves DPP, or comes with an image for it, is refused as
+    // before.
+    let moved = table.replace("0x0000000000001000", "0x0000000000001001");
+    assert_ne!(moved, table);
+    let (error, _) =
+        refused_before_writing(&[("Partitions.xml", moved.as_bytes()), ("PLAT.bin", &plat)]);
+    assert!(matches!(error, Error::Gpt(_)), "{error:?}");
+    let (error, _) = refused_before_writing(&[
+        ("Partitions.xml", table.as_bytes()),
+        ("DPP.bin", &image(1, 4)),
+    ]);
+    assert!(matches!(error, Error::Gpt(_)), "{error:?}");
+}
+
+#[test]
 fn main_os_and_data_at_the_end_move_behind_the_other_partitions() {
     let mut rig = Rig::new(Settings {
         write_buffer_size: 0x100000,
