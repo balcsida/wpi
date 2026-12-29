@@ -22,6 +22,7 @@ base64 = "0.23"
 unicode-width = "0.2"
 
 [dev-dependencies]
+wpi-phone-report.workspace = true
 tempfile.workspace = true
 # Runs the program in a terminal and reads its screen. It brings the current
 # ConPTY for Windows. Exactly this version: its interface still changes.

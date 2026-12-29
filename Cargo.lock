@@ -3681,6 +3681,7 @@ dependencies = [
  "tui-test-rs",
  "unicode-width",
  "wpi-app",
+ "wpi-phone-report",
  "wpi-repo",
 ]
 

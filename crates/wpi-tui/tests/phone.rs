@@ -20,6 +20,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use tui_test::{Backend, CellColor, KeyAction, Operation, OperationResult, RunOptions, Session};
+use wpi_phone_report::Report;
 use wpi_repo::{Locations, Os};
 
 /// Wide enough that no line the tour looks for is broken.
@@ -133,6 +134,7 @@ struct Tour {
     log: PathBuf,
     /// The file that gets the partition table.
     table: PathBuf,
+    report: Report,
     _settings: tempfile::TempDir,
 }
 
@@ -146,6 +148,7 @@ impl Tour {
         let table = folder.join(format!("{name}-gpt.xml"));
         fs::write(&log, "").expect("the log is emptied");
         let _ = fs::remove_file(&table);
+        let report = Report::start(&folder, "tui", demo);
 
         // Settings of its own, with the disclaimer accepted and the Advanced
         // pages chosen.
@@ -193,6 +196,7 @@ impl Tour {
             bells: Cell::new(0),
             log,
             table,
+            report,
             _settings: settings,
         }
     }
@@ -357,6 +361,7 @@ impl Tour {
     /// Runs a step, and writes how it went and the screen after it to the log.
     /// The error of a step that fails has the screen in it.
     fn step(&self, name: &str, work: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        self.report.step(name);
         let start = Instant::now();
         let result = work();
         let took = start.elapsed();
@@ -393,11 +398,13 @@ impl Tour {
     }
 
     fn find_the_phone(&self) -> Result<(), String> {
-        self.wait("a phone and its mode in the header", READ, |screen| {
-            let header: String = screen.rows[0].iter().collect();
+        let header = |screen: &Screen| screen.rows[0].iter().collect::<String>();
+        let screen = self.wait("a phone and its mode in the header", READ, |screen| {
+            let header = header(screen);
             header.contains(" mode") && !header.contains("could not be opened")
-        })
-        .map(drop)
+        })?;
+        self.report.learn(&header(&screen));
+        Ok(())
     }
 
     fn go_to_normal(&self) -> Result<(), String> {
@@ -431,6 +438,7 @@ impl Tour {
             screen.log() != before && read(screen).iter().any(|line| line.contains(" HWID:"))
         })?;
         let said = read(&screen);
+        self.report.learn(&said.join("\n"));
         let firmware = said.iter().find_map(|line| line.split_once(" Firmware:"));
         if firmware.is_none_or(|(_, version)| version.trim().is_empty()) {
             return Err("the phone did not tell its firmware version".to_owned());
@@ -540,12 +548,14 @@ fn tour(demo: bool) {
         .and_then(|()| tour.step("go to Normal mode", || tour.go_to_normal()))
         .unwrap_or_else(|error| panic!("{error}"));
     if let Err(error) = tour.go_on() {
+        tour.report.failed();
         let after = match tour.step("clean up: back to Normal mode", || tour.clean_up()) {
             Ok(()) => "The phone is back in Normal mode.".to_owned(),
             Err(error) => format!("The phone was not brought back to Normal mode: {error}"),
         };
         panic!("{error}\n{after}");
     }
+    tour.report.passed();
 }
 
 #[test]
