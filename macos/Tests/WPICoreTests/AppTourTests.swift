@@ -13,7 +13,8 @@ import XCTest
 /// `phone` (the one on USB): it opens a window and brings it to the front at
 /// the start and for the save panel. In between, other apps can be used. The
 /// terminal needs the Accessibility permission. `WPI_TEST_BACKEND`
-/// names the backend, `WPI_TEST_APP` another executable of the app than the
+/// names the backend, `WPI_APP_TOUR_SOCKET` the USB socket of the phone when
+/// there are several, `WPI_TEST_APP` another executable of the app than the
 /// one next to this test bundle, and `WPI_PHONE_TESTS_DIR` the folder for
 /// `mac.log` and the partition table.
 final class AppTourTests: XCTestCase {
@@ -115,7 +116,8 @@ private final class Tour {
         UserDefaults(suiteName: Self.identifier)?.set(try folder.bookmarkData(), forKey: "NSOSPLastRootDirectory")
 
         process.executableURL = URL(fileURLWithPath: bundle + "/MacOS/WPInternals")
-        process.arguments = onPhone ? [] : ["--demo"]
+        let socket = ProcessInfo.processInfo.environment["WPI_APP_TOUR_SOCKET"]
+        process.arguments = onPhone ? socket.map { ["--socket", $0] } ?? [] : ["--demo"]
         process.environment = ProcessInfo.processInfo.environment.merging(
             ["HOME": scratch.file("home"), BackendLocator.environmentVariable: backend]
         ) { $1 }
