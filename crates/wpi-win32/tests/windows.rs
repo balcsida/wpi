@@ -10,9 +10,9 @@
 //! runs only the tests whose name holds it.
 //!
 //! The only phone of these tests is the simulated one. With `--ignored`
-//! none of them runs, only the tour on the real phone that is plugged in:
-//! `cargo test -p wpi-win32 --test windows -- --ignored`. It reads the phone
-//! and restarts it between modes, and writes nothing to it.
+//! none of them runs, only the tour of the real phones on USB, one after the
+//! other: `cargo test -p wpi-win32 --test windows -- --ignored`. It reads a
+//! phone and restarts it between modes, and writes nothing to it.
 
 #[cfg(not(windows))]
 fn main() {}
@@ -33,7 +33,7 @@ mod tests {
     use wpi_app::demo::scenes;
     use wpi_app::model::{Preferences, PreferencesFile, UiMode};
     use wpi_app::ui::{self, ButtonRole, Frame, Item, OverlayKind, Tone, Value};
-    use wpi_phone_report::Report;
+    use wpi_phone_report::{PluggedIn, Report, each_phone};
     use wpi_win32::app::{App, Config, Host, Shown};
     use wpi_win32::geom::Rect;
     use wpi_win32::plan::{self, Class};
@@ -1379,8 +1379,7 @@ mod tests {
     fn the_tour_goes_through_the_demo_phone() {
         let limit = Duration::from_secs(5);
         tour(
-            "win32-demo",
-            wpi_app::Options::demo(false),
+            None,
             Patience {
                 short: limit,
                 boot: limit,
@@ -1388,29 +1387,39 @@ mod tests {
         );
     }
 
-    /// Opens the phone that is plugged in: only `--ignored` runs it.
+    /// Opens the phones that are plugged in: only `--ignored` runs it.
     fn the_tour_goes_through_a_real_phone() {
-        tour(
-            "win32",
-            wpi_app::Options::system(),
-            Patience {
-                short: Duration::from_secs(120),
-                // The program itself gives a phone 600 s to start Windows.
-                boot: Duration::from_secs(660),
-            },
-        );
+        let patience = Patience {
+            short: Duration::from_secs(120),
+            // The program itself gives a phone 600 s to start Windows.
+            boot: Duration::from_secs(660),
+        };
+        each_phone(|phone| {
+            // One of the phone before would keep the window from working.
+            sys::forget_panic();
+            tour(Some(phone), patience);
+        });
     }
 
     /// Reads a phone and restarts it between modes by clicking the window.
-    /// It writes nothing to the phone and says yes to no question. The names
-    /// of the files it leaves start with `name`.
-    fn tour(name: &str, options: wpi_app::Options, patience: Patience) {
-        let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("phone-tests");
+    /// It writes nothing to the phone and says yes to no question. Without a
+    /// phone on USB it is the simulated one.
+    fn tour(phone: Option<&PluggedIn>, patience: Patience) {
+        let results = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("phone-tests");
+        let mut report = Report::start(&results, "win32", phone.is_none());
+        // A run with the demo leaves the files of a real phone alone.
+        let (mut name, mut folder) = ("win32-demo", results.clone());
+        let mut options = wpi_app::Options::demo(false);
+        if let Some(phone) = phone {
+            report = report.on(phone);
+            (name, folder) = ("win32", phone.folder(&results));
+            options = wpi_app::Options::system();
+            options.socket = Some(phone.socket.clone());
+        }
         std::fs::create_dir_all(&folder).expect("the folder of the tour");
         let xml = folder.join(format!("{name}-gpt.xml"));
         // The file of an earlier run must not pass for the one of this run.
         let _ = std::fs::remove_file(&xml);
-        let report = Report::start(&folder, "win32", options.demo.is_some());
         let preferences = PreferencesFile::in_memory();
         preferences
             .save(Preferences {
@@ -1491,7 +1500,7 @@ mod tests {
             app,
             patience.short,
             |frame| start.elapsed() >= Duration::from_secs(1) && mode_text(frame).is_some(),
-            "one connected phone",
+            "the connected phone",
         );
         let frame = app.frame().expect("a frame");
         if mode_text(&frame) != Some(IN_NORMAL_MODE) {
