@@ -258,7 +258,9 @@ pub enum Error {
 
     /// A path leads through, or names, a reparse point (a junction, a
     /// symbolic link or a mounted volume). It is not followed.
-    #[error("\"{0}\" is a reparse point, which is not followed")]
+    #[error(
+        "\"{0}\" is a reparse point, which is not followed. A system file that Windows stores compressed is one: mount the volume and give the mounted folder instead"
+    )]
     ReparsePoint(String),
 
     /// The path names a directory, or a file of the file system itself.
