@@ -15,6 +15,7 @@ mod fake;
 use std::io::{self, Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use wpi_app::demo::{self, DemoConfig, DemoLumia, DemoMode};
 use wpi_app::model::{
@@ -22,7 +23,7 @@ use wpi_app::model::{
     PowerAction, RelockPlan, RepoChange, Request, Settings, Sink, Target, UnlockPlan,
 };
 use wpi_backup::{FileTargets, Job};
-use wpi_core::sim::{EndlessWait, SimBus};
+use wpi_core::sim::{EndlessWait, Presence, Reaction, SimBus, Stage, StagedPhone};
 use wpi_core::{Bus, Mode};
 use wpi_repo::{Config, FfuEntry};
 use wpi_storage::{Access, Candidate, DiskOpener, StreamDisk};
@@ -151,6 +152,55 @@ fn a_phone_in_mass_storage_mode_is_switched_off() {
     assert!(finished(&events).success, "{:?}", finished(&events));
     engine.poll();
     assert_eq!(connected_mode(&engine), None);
+}
+
+/// Windows on a Lumia 730 that has just started: it has no product code the
+/// first `without` times it is asked for it. A restart command that comes
+/// before that makes it silent for good; a later one is carried out 100
+/// seconds later.
+fn starting_phone(without: usize) -> StagedPhone {
+    let normal = Presence::new(0x0421, 0x0661);
+    let mut asked = 0;
+    let mut deaf = false;
+    let windows = Stage::new(normal.clone(), move |data| {
+        let request = String::from_utf8_lossy(data);
+        if request.contains("SetDeviceMode") {
+            if asked > without {
+                return Reaction::silence().and_become(1);
+            }
+            deaf = true;
+        }
+        if deaf {
+            return Reaction::silence();
+        }
+        let mut code = "";
+        if request.contains("ReadProductCode") {
+            asked += 1;
+            if asked > without {
+                code = "059X2P1";
+            }
+        }
+        let answer = format!(r#"{{"jsonrpc":"2.0","id":0,"result":{{"ProductCode":"{code}"}}}}"#);
+        Reaction::answer(answer.into_bytes())
+    });
+    StagedPhone::new(vec![
+        windows,
+        Stage::silent(normal).moving_on(Duration::from_secs(100), 2),
+        Stage::silent(Presence::new(0x0421, 0x066E)),
+    ])
+}
+
+#[test]
+fn a_restart_may_take_windows_a_while() {
+    let bus = bus();
+    bus.plug("1", starting_phone(0));
+    let (environment, _) = environment(&bus, Config::default());
+    let (mut engine, log) = start_engine(&bus, environment);
+    take(&log);
+
+    engine.handle(Request::Switch(Target::Power(PowerAction::Restart)));
+    let events = take(&log);
+    assert!(finished(&events).success, "{:?}", finished(&events));
 }
 
 #[test]
