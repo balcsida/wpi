@@ -8,33 +8,37 @@ The goal is to have it running on Windows, Linux and macOS, with its parts usabl
 
 ## This is very-very alpha at the moment
 
-Only three real phones were unlocked with it so far. Everything else was tested on simulated phones and on firmware image files only.
+Only four real phones were unlocked with it so far. Everything else was tested on simulated phones and on firmware image files only.
 
 | Phone | Bootloader | System | Interface | What ran |
 | --- | --- | --- | --- | --- |
 | Lumia 640 | Spec B | Windows | `wpi-win32` | Unlock |
 | Lumia 820 | Spec A | Windows | `wpi-win32` | Unlock |
 | Lumia 1520 (RM-937) | Spec B | macOS | `WPInternals.app` | Unlock, root access |
+| Lumia 550 (RM-1127) | Spec B | Linux | `wpi-gtk`, `wpi`, `wpi-tui` | Unlock, relock, flash of a complete image, backup, root access on and off, mode switches |
 
-Nothing was tried on Linux. If you try it on another phone, please [open an issue](https://github.com/balcsida/wpi/issues/new/choose) and tell how it went, also when it worked.
+If you try it on another phone, please [open an issue](https://github.com/balcsida/wpi/issues/new/choose) and tell how it went, also when it worked.
 
 The tool writes to the bootloader and to the partitions of a phone, so a bug can brick it. Please don't use it on a phone you care about. For real work use the original Windows Phone Internals for now.
 
 What I know is missing or untested:
 
 - The normal tests don't use USB. Only the tests on a real phone do, and you have to ask for them.
+- The tool can't read a file that Windows 10 Mobile stores compressed when it reads the disk of the phone itself. On Linux the unlock of the Lumia 550 stopped at `ci.dll` for that, and root access at `ntoskrnl.exe`. Root access went through with MainOS mounted by the `ntfs3` driver of Linux and `--mounted`; the unlock after `ci.dll` was written again uncompressed by hand.
+- An unlock that stopped half way could not be finished on the Lumia 550: the phone did not get to mass storage mode again, not for a second unlock and not for the relock. The relock then left the patched `ci.dll` in place and Windows stopped with a blue screen. Flashing the complete image brought the phone back.
+- On the Lumia 550 the tool did not yet have the restart from mass storage mode (see "Leaving mass storage mode"): it was restarted by holding its power button for about 10 seconds, until it vibrates.
 - Relock of the older phones (Bootloader Spec A) never ran on a real phone.
 - When the relock can't put the patched files back, it stops before it flashes. The original goes on and says that the phone is relocked, and Windows may not start after that. This part of the relock was only tried on simulated phones.
 - Root access needs mass storage mode. An older phone (Bootloader Spec A) only has it when it was unlocked with an engineering SBL3. The original asks such a phone for mass storage mode anyway, and a Lumia 820 unlocked without one fell to emergency download mode from that. This tool stops before it asks.
 - The unlock, relock, root access and mode switching flows are ported from the source and tested on simulated phones. Only the parts under them (payloads, image patching, flashing, backup) were compared with what the original program produces.
-- The firmware download from LumiaDB is new. Emergency files and the parts of images that unlocking needs were downloaded from the real one. A complete image was only downloaded from a local test server.
+- The firmware download from LumiaDB is new. Emergency files, the parts of images that unlocking needs and complete images were downloaded from the real one.
 - In a virtual machine a phone that runs Windows may not answer. See "When it can't read your phone".
 - On macOS the unlock needs the disk of the phone in mass storage mode, and for that administrator rights and Full Disk Access. The tool checks both before it writes anything. The app asks for them; run `wpi` with `sudo`, in a terminal that has Full Disk Access.
 - On macOS the Lumia 1520 could not be switched out of mass storage mode by the app. Hold its power button for about 10 seconds instead, until it vibrates. Other phones with the same mass storage mode need that too. There is a new patch for it, which was never tried on a real phone. See "Leaving mass storage mode".
 - Flashing MMOS is not ported. The Patcher is not ported either.
 - When the unlock assistant reads a phone in emergency download mode, a boot ROM that speaks Sahara (a Lumia 550 has one) is asked in Sahara for the hash of its root key, the serial number of its chip and its hardware ID. The original asks every phone in the older protocol there; a Lumia 550 took no more packets after that until it was restarted. The Sahara questions never ran on a phone.
 - Sharing flashing profiles is on by default in the apps. They send how a custom flash went (phone type, platform ID, firmware versions, flashing settings, the result and a random number for your PC, but no serial number, IMEI or product code) to a service that I run. To turn it off, untick it on the Download page. The apps look up profiles that others shared also when it is off, which sends the platform ID and the firmware versions. Both work with the real service: a Lumia 550 has sent reports. The command line does not share or look up anything.
-- A backup archive can't be flashed back as a custom ROM. The original has the same problem.
+- Flashing a backup archive back as a custom ROM was only tried with the simulated phone. All images of the archive are unpacked in memory, so it needs about as much memory as the partitions are long.
 
 ## What is in it
 
@@ -86,6 +90,8 @@ The macOS binaries are not signed with a developer certificate, so macOS blocks 
 xattr -dr com.apple.quarantine <folder>
 ```
 
+The Windows programs are not signed either. Windows shows "Windows protected your PC" when one is started for the first time. Choose "More info", then "Run anyway".
+
 ## Getting firmware
 
 The firmware images come from [LumiaDB](https://lumiadb.com), which keeps the Lumia firmware that Microsoft no longer hosts. In the apps this is the Download page. On the command line:
@@ -135,7 +141,7 @@ Terminal app: `wpi-tui` draws the same screens as text in a terminal, on Windows
 cargo run -p wpi-tui -- --demo
 ```
 
-Without `--demo` it talks to the phone that is plugged in. The arrow keys move between the things that can be chosen, Tab goes to the next part of the screen, Enter chooses, PgUp and PgDn scroll the page, and `q` ends the program. While an operation runs, `q` ends the program when the operation has ended. Where the other apps open a file dialog, it asks for the path at the bottom of the screen, and Tab completes it. "Copy" hands the text to the terminal, which has to allow programs to set the clipboard (OSC 52). It was only tried with the simulated phone, on Linux.
+Without `--demo` it talks to the phone that is plugged in. The arrow keys move between the things that can be chosen, Tab goes to the next part of the screen, Enter chooses, PgUp and PgDn scroll the page, and `q` ends the program. While an operation runs, `q` ends the program when the operation has ended. Where the other apps open a file dialog, it asks for the path at the bottom of the screen, and Tab completes it. "Copy" hands the text to the terminal, which has to allow programs to set the clipboard (OSC 52). On Linux it showed a real Lumia 550; everything else was only tried with the simulated phone.
 
 Linux app: `wpi-gtk` needs the development packages of GTK 4.14 and libadwaita 1.5 or newer. On Ubuntu 24.04 and Debian:
 
