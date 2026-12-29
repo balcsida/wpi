@@ -46,6 +46,30 @@ The chain, and where each link was confirmed:
    imports the patched `mcupdate.dll`), which loads `\stage2.dll` + `\boot.efi`
    from the ESP. All nine hard-coded payload offsets match the file.
 
+## Baton Drop vs. the tool's existing unlock
+
+The tool already unlocks Bootloader Spec B phones, so it is worth stating what
+Baton Drop would and would not add. They are **different bugs**:
+
+- **The tool's unlock (`LumiaUnlockUEFI`, `crates/wpi-unlock`) — `VERIFIED` in
+  code.** It turns UEFI Secure Boot **off** by writing the phone's NV
+  variables (the classic WPinternals approach), then writes an unlocked EFIESP
+  and patches MainOS. The result is a persistent, full unlock, with
+  `relock-phone` to undo it.
+- **Baton Drop (CVE-2022-21894).** A *boot-manager* bypass: a crafted BCD makes
+  `bootmgr` lose the Secure Boot policy, so one unsigned `winload` runs **per
+  boot**. It does not turn Secure Boot off and does not persist beyond the
+  crafted boot chain.
+
+Both reach the locked phone the same way — the older-method **custom flash**
+(`choose_method` picks it because Secure Boot is on). So on these phones Baton
+Drop is an **alternative** bypass, not an improvement: the NV-variable unlock
+is more complete, already shipped and tested, and its bug is no more patched
+than Baton Drop's here. Baton Drop would matter only where the NV-variable
+route is closed but the pre-2022 boot manager still ships — which is why its
+feasibility is worth documenting even though the tool does not need it to
+unlock a 930.
+
 ## Open items before/at a bench test
 
 - **Memory cut-off** is `INFERRED` (`0x20000000` for a 2 GB MSM8974; the PoC's
