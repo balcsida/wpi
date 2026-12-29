@@ -550,6 +550,14 @@ mod tests {
         phone: impl SimPhone + 'static,
         sequence: &str,
     ) -> (Result<()>, Option<Mode>, Vec<String>) {
+        leave_by(phone, |run| run.leave_mass_storage(sequence))
+    }
+
+    /// [`leave`] in the given way.
+    fn leave_by(
+        phone: impl SimPhone + 'static,
+        way: impl FnOnce(&mut Run<'_, '_, '_, SimBus>) -> Result<()>,
+    ) -> (Result<()>, Option<Mode>, Vec<String>) {
         let bus = SimBus::new();
         bus.plug("1", phone);
         let mut session = Session::new(bus.clone());
@@ -559,7 +567,7 @@ mod tests {
             let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus);
             let mut run = Run::new(&mut hooks, &mut session, phone);
             assert!(run.t.has_only_a_disk());
-            let result = run.leave_mass_storage(sequence);
+            let result = way(&mut run);
             (result, run.mode())
         };
         (result, mode, host.0)
@@ -598,6 +606,7 @@ mod tests {
             );
         }
     }
+
     fn asked_the_user(log: &[String]) -> bool {
         log.iter()
             .any(|line| line == "Waiting for manual reset of the phone...")
@@ -632,6 +641,26 @@ mod tests {
             let (result, mode, log) = leave(phone, sequence);
             assert!(result.is_ok(), "{sequence}: {result:?}");
             assert_eq!(mode, Some(Mode::BootManager), "{sequence}");
+            assert!(asked_the_user(&log), "{log:?}");
+        }
+    }
+
+    #[test]
+    fn the_newer_unlock_goes_on_after_a_phone_dropped_off_the_bus() {
+        for back in [
+            // Back a moment later, and then the user holds the button.
+            &[
+                (3, Some(Mode::MassStorage)),
+                (60, None),
+                (64, Some(Mode::BootManager)),
+            ][..],
+            &[(300, Some(Mode::BootManager))],
+        ] {
+            let steps = [&[(0, Some(Mode::MassStorage)), (2, None)], back].concat();
+            let (result, mode, log) =
+                leave_by(Timeline::new(&steps), unlock::mass_storage_to_flash);
+            assert!(result.is_ok(), "{steps:?}: {result:?}");
+            assert_eq!(mode, Some(Mode::Flash), "{steps:?}");
             assert!(asked_the_user(&log), "{log:?}");
         }
     }
