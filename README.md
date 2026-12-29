@@ -17,6 +17,7 @@ What I know is missing or untested:
 - On real hardware, the Win32 interface unlocked a Lumia 640 (Bootloader Spec B) and a Lumia 820 (Bootloader Spec A) on Windows. On macOS the app unlocked a Lumia 1520 (RM-937, Bootloader Spec B) and enabled root access on it. Nothing was tried on Linux.
 - The tests don't use USB.
 - Relock of the older phones (Bootloader Spec A) never ran on a real phone.
+- When the relock can't put the patched files back, it stops before it flashes. The original goes on and says that the phone is relocked, and Windows may not start after that. This part of the relock was only tried on simulated phones.
 - Root access needs mass storage mode. An older phone (Bootloader Spec A) only has it when it was unlocked with an engineering SBL3. The original asks such a phone for mass storage mode anyway, and a Lumia 820 unlocked without one fell to emergency download mode from that. This tool stops before it asks.
 - The unlock, relock, root access and mode switching flows are ported from the source and tested on simulated phones. Only the parts under them (payloads, image patching, flashing, backup) were compared with what the original program produces.
 - The firmware download from LumiaDB is new. Emergency files and the parts of images that unlocking needs were downloaded from the real one. A complete image was only downloaded from a local test server.
