@@ -267,8 +267,8 @@ pub struct SwitchOptions<'a> {
     /// with [`Error::NotSupplied`].
     pub custom_flash: Option<&'a mut dyn CustomFlash>,
     /// Sends on the diagnostic channel of a phone in mass storage mode,
-    /// which is how a phone leaves that mode. Without it every switch from
-    /// mass storage mode fails with [`Error::NotSupplied`].
+    /// which is how a phone that has one leaves that mode. Without it the
+    /// switch of such a phone fails with [`Error::NotSupplied`].
     pub diagnostic: Option<&'a mut DiagnosticSend<'a>>,
     /// Finds the Test Mode package (Secure WIM) for a phone, by its type
     /// (such as "RM-1085") and its firmware version, for phones that load

@@ -1,12 +1,15 @@
 //! The diagnostic channel of a phone in mass storage mode.
 //!
-//! In mass storage mode a Lumia shows up as the Qualcomm device 9006
-//! (vendor 05C6 or 045E). Next to its disk it has a second function: a
-//! diagnostic port, a variant of the Qualcomm emergency interface that the
-//! boot loader offers. The original tool sends two packets there to make the
-//! phone restart (`MassStorage.Reboot`), through the serial port that the
-//! Qualcomm driver gives that function on Windows, or through WinUSB when
-//! another driver is bound (`QualcommSerial`).
+//! There are two mass storage modes. That of the boot loader (an older phone
+//! with an engineering SBL3) shows up as 05C6:9006. Next to its disk it has a
+//! second function: a diagnostic port, a variant of the Qualcomm emergency
+//! interface that the boot loader offers. The original tool sends two packets
+//! there to make the phone restart (`MassStorage.Reboot`), through the serial
+//! port that the Qualcomm driver gives that function on Windows, or through
+//! WinUSB when another driver is bound (`QualcommSerial`).
+//!
+//! That of the phone itself shows up as 045E:9006 and has only the disk; see
+//! [`PhoneDevice::eject`](crate::PhoneDevice::eject).
 //!
 //! What is chosen here, without opening anything, is kept apart so that it
 //! can be tested without a phone: which serial port belongs to the phone,

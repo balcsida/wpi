@@ -478,7 +478,7 @@ impl<B: Bus> Operation<B> for Power {
             Err(error) => return Outcome::failure(failed).with_detail(error.to_string()),
         };
         // The modes that `wpi-core` switches off itself, mass storage mode
-        // through its diagnostic channel and the boot manager.
+        // with a restart to the boot manager.
         if self.0 == PowerAction::Off && wpi_core::can_switch_off(mode) {
             return match context.with_switching(|lumia, options| lumia.switch_off(options)) {
                 Ok(()) => Outcome::success("The phone was switched off.").quietly(),

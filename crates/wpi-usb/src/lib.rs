@@ -93,7 +93,7 @@ pub enum Error {
     /// be opened: no serial port of the Qualcomm driver on Windows, and no
     /// vendor-specific interface with a bulk pipe in each direction.
     #[error(
-        "the phone in mass storage mode offers no diagnostic channel; on Windows the Qualcomm serial driver has to be bound to it"
+        "the phone in mass storage mode offers no diagnostic channel; as 045E:9006 it has none, as 05C6:9006 it needs the Qualcomm serial driver on Windows"
     )]
     NoDiagnosticChannel,
     /// The disk of the phone was ejected, and the phone stays in mass storage
