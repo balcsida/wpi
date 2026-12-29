@@ -54,6 +54,10 @@ pub const MASS_STORAGE_REBOOT_PACKETS: [&[u8]; 2] = [
     &[0x7E, 0x0A, 0x00, 0x00, 0xB6, 0xB5, 0x7E],
 ];
 
+/// How long a phone whose disk could not be ejected gets to leave: the
+/// command may have reached it before the system saw a failure.
+const LEAVE_AFTER_FAILED_EJECT: Duration = Duration::from_secs(3);
+
 /// The resource `SBMSM` of the original: a compressed NV variable partition
 /// in which Secure Boot is off and a variable asks the phone to start mass
 /// storage mode on its next start.
@@ -224,6 +228,14 @@ impl<B: Bus> MassStorageDiagnostic<B> {
     pub fn bus_mut(&mut self) -> &mut B {
         &mut self.bus
     }
+}
+
+/// Whether a phone in mass storage mode has only its disk. That mode of the
+/// phone itself (045E:9006) has no diagnostic channel; the one of the boot
+/// loader (05C6:9006) has.
+pub fn has_only_a_disk(device: &BusDevice) -> bool {
+    device.mode == wpi_usb::PhoneMode::MassStorage
+        && device.vendor_id == wpi_usb::mode::VENDOR_MICROSOFT
 }
 
 /// Shows a message with the second line that the original shows under it.
@@ -1259,12 +1271,23 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
     /// `MassStorage.Reboot`: sends the two packets through the caller.
     /// Like the original, the first failure ends the attempt; it is kept
     /// for the case that the phone then stays.
+    ///
+    /// The original has nothing for a phone without the diagnostic channel.
+    /// Here its disk is ejected.
     fn send_reboot_packets(&mut self) -> Result<Option<HookError>, Error> {
         let Some(device) = self.session.device().cloned() else {
             return Err(Error::NoPhone {
                 waited: Duration::ZERO,
             });
         };
+        if has_only_a_disk(&device) {
+            return Ok(self
+                .session
+                .bus_mut()
+                .eject(&device)
+                .err()
+                .map(HookError::from));
+        }
         let send = self
             .options
             .diagnostic
@@ -1286,11 +1309,16 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
     /// Waits until the phone has left mass storage mode. A phone that stays
     /// after a packet could not be sent reports why.
     fn leave_mass_storage(&mut self, failure: Option<HookError>) -> Result<(), Error> {
-        match (
-            self.session.wait_until_gone(self.options.leave_within),
-            failure,
-        ) {
+        let ejected = self.session.device().is_some_and(has_only_a_disk);
+        let mut limit = self.options.leave_within;
+        if ejected && failure.is_some() {
+            limit = limit.min(LEAVE_AFTER_FAILED_EJECT);
+        }
+        match (self.session.wait_until_gone(limit), failure) {
             (Err(Error::StillThere { .. }), Some(failure)) => Err(Error::Supplied(failure)),
+            (Err(Error::StillThere { .. }), None) if ejected => {
+                Err(Error::Supplied(wpi_usb::Error::EjectIgnored.into()))
+            }
             (result, _) => result,
         }
     }

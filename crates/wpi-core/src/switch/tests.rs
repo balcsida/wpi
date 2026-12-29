@@ -11,7 +11,7 @@ use super::*;
 use crate::bus::{Bus, BusDevice};
 use crate::phone::DEFAULT_TRANSFER_TIMEOUT;
 use crate::sim::{Presence, Reaction, SimBus, SimLink, Stage, StagedPhone};
-use crate::sim_lumia::{LumiaJournal, LumiaProfile, SimLumia, commands};
+use crate::sim_lumia::{LumiaJournal, LumiaProfile, OnEject, SimLumia, commands};
 
 /// A bus with one simulated Lumia, and a session connected to it.
 struct Rig {
@@ -1178,6 +1178,50 @@ fn leaving_mass_storage_mode_needs_the_diagnostic_channel() {
     let error = rig.switch(Mode::Normal, &mut SwitchOptions::default());
     assert!(matches!(error, Err(Error::NotSupplied { .. })), "{error:?}");
     assert_eq!(rig.took(), Duration::ZERO);
+}
+
+/// A phone in the mass storage mode of its own, with only a disk.
+fn ejected(on_eject: OnEject) -> Rig {
+    Rig::new(
+        LumiaProfile {
+            on_eject: Some(on_eject),
+            ..LumiaProfile::default()
+        },
+        Mode::MassStorage,
+    )
+}
+
+#[test]
+fn a_phone_with_only_a_disk_restarts_when_that_is_ejected() {
+    // No diagnostic channel is asked for.
+    let mut rig = ejected(OnEject::Restart);
+    assert_eq!(
+        rig.switch(Mode::Normal, &mut SwitchOptions::default())
+            .unwrap(),
+        Mode::Normal
+    );
+    assert_eq!(rig.sent(), ["MS:1B0000000200", "BM:NOKV"]);
+    assert_eq!(rig.took(), secs(42.0));
+
+    let mut rig = ejected(OnEject::Restart);
+    rig.off(&mut SwitchOptions::default()).unwrap();
+    assert_eq!(rig.sent(), ["MS:1B0000000200", "BM:NOKV", "BM:NOKZ"]);
+}
+
+#[test]
+fn a_phone_that_stays_after_the_eject_needs_the_power_button() {
+    // One that answers is hardly waited for; one that does not may restart.
+    for (on_eject, took) in [(OnEject::Refuse, secs(3.0)), (OnEject::Hang, LEAVE_TIMEOUT)] {
+        let mut rig = ejected(on_eject);
+        match rig.switch(Mode::Normal, &mut SwitchOptions::default()) {
+            Err(Error::Supplied(cause)) => {
+                assert!(cause.to_string().contains("power button"), "{cause}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(rig.sent(), ["MS:1B0000000200"]);
+        assert_eq!(rig.took(), took);
+    }
 }
 
 #[test]

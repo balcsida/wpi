@@ -76,6 +76,13 @@ pub trait SimPhone: Send {
         Ok(())
     }
 
+    /// The computer ejected the disk of the phone in mass storage mode.
+    /// `Ok` when the phone gives no answer; the default is a phone that does
+    /// not know the command and stays.
+    fn eject(&mut self) -> Result<(), wpi_usb::Error> {
+        Err(wpi_usb::Error::EjectIgnored)
+    }
+
     /// Time passed.
     fn advance(&mut self, by: Duration) {
         let _ = by;
@@ -135,6 +142,17 @@ impl Inner {
 
     fn slot(&mut self, socket: &str) -> Option<&mut Slot> {
         self.slots.iter_mut().find(|slot| slot.socket == socket)
+    }
+
+    /// The slot of `device`, when it is still plugged in there.
+    fn present(&mut self, device: &BusDevice) -> Result<&mut Slot, BusError> {
+        let gone = || BusError::Gone(device.describe());
+        let slot = self.slot(&device.socket).ok_or_else(gone)?;
+        slot.refresh();
+        let present = slot.shown.as_ref().is_some_and(|presence| {
+            presence.vendor_id == device.vendor_id && presence.product_id == device.product_id
+        });
+        if present { Ok(slot) } else { Err(gone()) }
     }
 }
 
@@ -250,17 +268,7 @@ impl Bus for SimBus {
 
     fn open(&mut self, device: &BusDevice) -> Result<Self::Link, BusError> {
         let mut inner = self.lock();
-        let slot = inner
-            .slot(&device.socket)
-            .ok_or_else(|| BusError::Gone(device.describe()))?;
-        slot.refresh();
-        let present = slot.shown.as_ref().is_some_and(|presence| {
-            presence.vendor_id == device.vendor_id && presence.product_id == device.product_id
-        });
-        if !present {
-            return Err(BusError::Gone(device.describe()));
-        }
-        let generation = slot.generation;
+        let generation = inner.present(device)?.generation;
         if let Some(why) = &inner.windows_refused
             && device.mode == wpi_usb::PhoneMode::Normal
         {
@@ -274,6 +282,14 @@ impl Bus for SimBus {
             read_limit: Duration::ZERO,
             write_limit: Duration::ZERO,
         })
+    }
+
+    fn eject(&mut self, device: &BusDevice) -> Result<(), BusError> {
+        let mut inner = self.lock();
+        let slot = inner.present(device)?;
+        let result = slot.phone.eject();
+        slot.refresh();
+        Ok(result?)
     }
 
     fn pause(&mut self, duration: Duration) {

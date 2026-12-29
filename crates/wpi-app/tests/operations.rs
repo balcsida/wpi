@@ -124,7 +124,7 @@ fn unplug_when(
 // ---------------------------------------------------------------------------
 
 #[test]
-fn mass_storage_mode_is_left_through_the_diagnostic_channel() {
+fn mass_storage_mode_is_left_by_ejecting_the_disk() {
     let bus = bus();
     bus.plug("1", demo_phone(DemoMode::MassStorage, true));
     let (environment, _) = environment(&bus, Config::default());
