@@ -10,6 +10,7 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
+use wpi_core::{Session, UsbBus};
 use wpi_imagepatch::{
     Donor, ImageCommand, ImageReport, VolumeAccess, command_enable_root_access, default_engine,
     fix_boot, restore_gpt_from_file, rewrite_partitions_from_folder, run_image_command,
@@ -365,7 +366,10 @@ fn open_disk(
         return Ok(MassStorage::new(StreamDisk::open_image(image, access)?));
     }
     let opener = SystemDisks::new();
-    let phone = find_phone_disks(&opener)?.single()?;
+    let found = find_phone_disks(&opener)?;
+    // Which phone is meant is not asked, so there may only be one.
+    Session::new(UsbBus::new()).refuse_other_phone_disk()?;
+    let phone = found.single()?;
     println!("Phone disk: {}", phone.path().display());
     Ok(phone.open(&opener, access)?)
 }
