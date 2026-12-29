@@ -176,7 +176,7 @@ In mass storage mode most phones (USB ID 045E:9006) are only a disk, so there wa
 - The tool sends the USB request on Linux and macOS, which needs no administrator rights. On macOS it unmounts the volumes of the phone first. Windows doesn't let a program send such a request to a disk, so the tool ejects the disk there.
 - Ejecting the disk in a file manager can restart the phone too.
 
-The original Windows Phone Internals doesn't know this patched file. It can still relock a phone with Bootloader Spec B, because the unlock keeps a copy of the original boot files on the phone and the original puts that copy back. Its `EnableRootAccess` command fails with "Patch failed". On an older phone (Bootloader Spec A) that got the file with `wpi enable-root-access` there is no such copy, and after a relock with the original Windows wouldn't start: relock it with `wpi relock-phone`. I read this in the source of the original and didn't try it.
+The original Windows Phone Internals and `wpi` from before this patch (v0.1.0-alpha.4 and older) don't know this patched file. They can still relock a phone with Bootloader Spec B, because the unlock keeps a copy of the original boot files on the phone and the relock puts that copy back. Enabling root access with them fails with "Patch failed". On an older phone (Bootloader Spec A) that got the file with `wpi enable-root-access` there is no such copy. A relock with one of them leaves the patched file there without a warning, and Windows wouldn't start after it: relock such a phone with a `wpi` that has this patch. I read this in the source of both and didn't try it.
 
 ## When it can't read your phone
 
