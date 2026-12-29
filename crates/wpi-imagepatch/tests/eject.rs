@@ -1,5 +1,6 @@
 //! The part of `SecureBootHack-V2-EFIESP` that the original tool does not
-//! have: a phone in mass storage mode restarts when its disk is ejected.
+//! have: a phone in mass storage mode restarts when its disk is ejected, or
+//! when the vendor request 40 57 50 49 ("@WPI") arrives on its control pipe.
 //!
 //! Checked on the `mobilestartup.efi` of a real image, which is not in this
 //! repository: skipped when `WPI_TEST_FFU` names no FFU image (complete or
@@ -16,11 +17,11 @@ use wpi_patch::{DirTarget, FileAction, FileDigest};
 struct Version {
     name: &'static str,
     original: &'static str,
-    /// Patched as the original tool does it, without the eject.
-    without_eject: &'static str,
-    with_eject: &'static str,
+    /// Patched as the original tool does it, without the restart.
+    without_restart: &'static str,
+    with_restart: &'static str,
     /// Offset, bytes of Microsoft and bytes of the patch.
-    changes: [(usize, &'static str, &'static str); 2],
+    changes: [(usize, &'static str, &'static str); 3],
 }
 
 /// The SCSI program answers a command it does not know at the first offset:
@@ -30,7 +31,16 @@ struct Version {
 /// movs r3, #3
 /// ```
 ///
-/// The second offset is in a function that the patch of the original tool
+/// The program looks at the class and vendor requests of the control pipe at
+/// the second offset, after 0xFE (Get Max LUN), and acknowledges those it
+/// does not know:
+///
+/// ```text
+/// cmp  r3, #0xFF          ->  b.w  request
+/// bne  acknowledge
+/// ```
+///
+/// The third offset is in a function that the patch of the original tool
 /// has turned into `return 0`, behind that return:
 ///
 /// ```text
@@ -45,18 +55,29 @@ struct Version {
 /// unknown: movs r5, #0        ; the two instructions from above
 ///         movs r3, #3
 ///         b.w  back
+/// request: cmp r3, #0xFF      ; the first instruction from above
+///         beq  reset_request  ; Bulk-Only Reset
+///         ldr  r2, [r4]       ; the first four bytes of the request
+///         movw r3, #0x5740
+///         movt r3, #0x4950
+///         cmp  r2, r3
+///         bne  other
+///         bl   reset
+/// other:  b.w  acknowledge
+/// reset_request: b.w back_to_it
 /// ```
 const COVERED: [Version; 1] = [Version {
     name: "10.0.10586.318",
     original: "8E71D1F0255E8C71BDE6F8D3780C4827C244375B",
-    without_eject: "619484E25618AFE34A651741921430520CF51DDD",
-    with_eject: "BB81DDBE79F1C0E7611F446C4E3CB633117198A3",
+    without_restart: "619484E25618AFE34A651741921430520CF51DDD",
+    with_restart: "C54070BD82FA40C34231CD71D31A4F6C9D88BC92",
     changes: [
         (0x70D02, "00250323", "00F0FBB9"),
+        (0x7021C, "FF2B70D1", "00F07BBF"),
         (
             0x710FC,
-            "0DF1100B8CB000230393049305938DF8083006933B4B3A4804AA",
-            "1B2C06D13B7B022B03D1154690F7CCFF2A4600250323FFF7F8BD",
+            "0DF1100B8CB000230393049305938DF8083006933B4B3A4804AA089349F2CA33ADF8243041F2D213ADF82630AA238DF828300D238DF82930",
+            "1B2C06D13B7B022B03D1154690F7CCFF2A4600250323FFF7F8BDFF2B0AD0226845F24073C4F650139A4201D190F7BCFFFFF7E9B8FFF776B8",
         ),
     ],
 }];
@@ -80,7 +101,7 @@ fn pe_checksum(file: &[u8]) -> (u32, u32) {
 }
 
 #[test]
-fn the_eject_patch_fits_the_real_file() {
+fn the_restart_patch_fits_the_real_file() {
     let Some(ffu) = std::env::var_os("WPI_TEST_FFU") else {
         eprintln!("WPI_TEST_FFU is not set; skipping the test with a real mobilestartup.efi");
         return;
@@ -112,7 +133,7 @@ fn the_eject_patch_fits_the_real_file() {
         .unwrap();
     assert_eq!(report.description, version.name);
     let patched = fs::read(&path).unwrap();
-    assert_eq!(sha1(&patched), version.with_eject);
+    assert_eq!(sha1(&patched), version.with_restart);
     for (offset, before, after) in version.changes {
         let place = offset..offset + before.len() / 2;
         assert_eq!(hex::encode_upper(&original[place.clone()], ""), before);
@@ -130,8 +151,8 @@ fn the_eject_patch_fits_the_real_file() {
         let start = patch.address as usize;
         old[start..start + patch.patched_bytes.len()].copy_from_slice(&patch.patched_bytes);
     }
-    assert_eq!(sha1(&old), version.without_eject);
-    // The two changes, and the checksum of the file, are all that is new.
+    assert_eq!(sha1(&old), version.without_restart);
+    // The three changes, and the checksum of the file, are all that is new.
     let mut added = old.clone();
     for (offset, _, after) in version.changes {
         let after = hex::decode(after).unwrap();
