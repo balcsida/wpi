@@ -4,14 +4,15 @@
 //!
 //! Checked on the `mobilestartup.efi` of a real image, which is not in this
 //! repository: skipped when `WPI_TEST_FFU` names no FFU image (complete or
-//! partial) of a version in [`COVERED`].
+//! partial) of a version in [`COVERED`]. The digest of what was checked is
+//! compared always.
 
 use std::fs;
 use std::path::Path;
 
 use wpi_bytes::hex;
 use wpi_imagepatch::{Donor, SECURE_BOOT_HACK_V2_EFIESP, default_engine};
-use wpi_patch::{DirTarget, FileAction, FileDigest};
+use wpi_patch::{DirTarget, FileAction, FileDigest, PatchEngine, TargetFile};
 
 /// A version whose machine code was read. The hashes are SHA-1.
 struct Version {
@@ -20,6 +21,8 @@ struct Version {
     /// Patched as the original tool does it, without the restart.
     without_restart: &'static str,
     with_restart: &'static str,
+    /// Of the whole entry in `PatchDefinitions.xml`, see [`entry_digest`].
+    entry: &'static str,
     /// Offset, bytes of Microsoft and bytes of the patch.
     changes: [(usize, &'static str, &'static str); 3],
 }
@@ -71,6 +74,7 @@ const COVERED: [Version; 1] = [Version {
     original: "8E71D1F0255E8C71BDE6F8D3780C4827C244375B",
     without_restart: "619484E25618AFE34A651741921430520CF51DDD",
     with_restart: "C54070BD82FA40C34231CD71D31A4F6C9D88BC92",
+    entry: "EDDE53C76E0DEBF78E1898C89B6D8F8913451B40",
     changes: [
         (0x70D02, "00250323", "00F0FBB9"),
         (0x7021C, "FF2B70D1", "00F07BBF"),
@@ -84,6 +88,36 @@ const COVERED: [Version; 1] = [Version {
 
 fn sha1(content: &[u8]) -> String {
     hex::encode_upper(&FileDigest::of(content).sha1, "")
+}
+
+/// The entry of `version` in the patch definitions.
+fn entry_of<'a>(engine: &'a PatchEngine, version: &Version) -> &'a TargetFile {
+    &engine
+        .definition(SECURE_BOOT_HACK_V2_EFIESP)
+        .unwrap()
+        .target_versions
+        .iter()
+        .find(|target| target.description == version.name)
+        .unwrap()
+        .target_files[0]
+}
+
+/// The SHA-1 of every hash, offset and byte of an entry, with the older
+/// patches it lists.
+fn entry_digest(file: &TargetFile) -> String {
+    fn add(file: &TargetFile, all: &mut Vec<u8>) {
+        all.extend([&file.hash_original[..], &file.hash_patched].concat());
+        for patch in &file.patches {
+            all.extend(patch.address.to_le_bytes());
+            all.extend([&patch.original_bytes[..], &patch.patched_bytes].concat());
+        }
+        for older in &file.obsolete {
+            add(older, all);
+        }
+    }
+    let mut all = Vec::new();
+    add(file, &mut all);
+    sha1(&all)
 }
 
 /// The checksum of a PE file, and the one in its header.
@@ -100,6 +134,16 @@ fn pe_checksum(file: &[u8]) -> (u32, u32) {
     (sum + file.len() as u32, word(field))
 }
 
+/// When this fails, the patch is no longer the one that was checked: run the
+/// test below with `WPI_TEST_FFU` before the new digest goes in.
+#[test]
+fn the_restart_patch_is_the_one_that_was_checked() {
+    let engine = default_engine().unwrap();
+    for version in &COVERED {
+        assert_eq!(entry_digest(entry_of(&engine, version)), version.entry);
+    }
+}
+
 #[test]
 fn the_restart_patch_fits_the_real_file() {
     let Some(ffu) = std::env::var_os("WPI_TEST_FFU") else {
@@ -113,14 +157,7 @@ fn the_restart_patch_fits_the_real_file() {
     };
 
     let engine = default_engine().unwrap();
-    let file = &engine
-        .definition(SECURE_BOOT_HACK_V2_EFIESP)
-        .unwrap()
-        .target_versions
-        .iter()
-        .find(|target| target.description == version.name)
-        .unwrap()
-        .target_files[0];
+    let file = entry_of(&engine, version);
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join(file.path.replace('\\', "/"));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
