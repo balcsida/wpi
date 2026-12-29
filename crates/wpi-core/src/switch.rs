@@ -54,8 +54,8 @@ pub const MASS_STORAGE_REBOOT_PACKETS: [&[u8]; 2] = [
     &[0x7E, 0x0A, 0x00, 0x00, 0xB6, 0xB5, 0x7E],
 ];
 
-/// How long a phone whose disk could not be ejected gets to leave: the
-/// command may have reached it before the system saw a failure.
+/// How long a phone gets to leave when the eject failed or was answered: it
+/// may have reached the phone before the system saw a failure.
 const LEAVE_AFTER_FAILED_EJECT: Duration = Duration::from_secs(3);
 
 /// The resource `SBMSM` of the original: a compressed NV variable partition
@@ -1273,7 +1273,7 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
     /// for the case that the phone then stays.
     ///
     /// The original has nothing for a phone without the diagnostic channel.
-    /// Here its disk is ejected.
+    /// Here it is asked with an eject, see [`Bus::eject`].
     fn send_reboot_packets(&mut self) -> Result<Option<HookError>, Error> {
         let Some(device) = self.session.device().cloned() else {
             return Err(Error::NoPhone {

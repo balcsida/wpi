@@ -29,7 +29,7 @@ use crate::switch::MASS_STORAGE_REBOOT_PACKETS;
 /// the transfer.
 pub type LumiaJournal = Arc<Mutex<Vec<(Mode, Vec<u8>)>>>;
 
-/// What a phone in mass storage mode does when its disk is ejected.
+/// What a phone in mass storage mode does on [`Bus::eject`](crate::Bus::eject).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnEject {
     /// Restarts, as with the patch of this tool.

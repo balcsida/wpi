@@ -309,8 +309,8 @@ impl<'r, 'h, 's, B: Bus> Run<'r, 'h, 's, B> {
     }
 
     /// `LeaveMassStorageMode`: restarts the phone into `target` through its
-    /// diagnostic channel (`DoesDeviceSupportReboot`) or by ejecting its
-    /// disk, or, where the phone stays, has the user restart it.
+    /// diagnostic channel (`DoesDeviceSupportReboot`) or the patch of this
+    /// tool, or, where the phone stays, has the user restart it.
     pub(crate) fn leave_mass_storage(&mut self, target: Mode, sequence: &str) -> Result<()> {
         self.status(Activity::Initializing, "Rebooting phone...", None);
         match self.switch_to(target) {

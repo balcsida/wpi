@@ -3224,6 +3224,8 @@ dependencies = [
 name = "wpi-usb"
 version = "0.1.0-alpha.4"
 dependencies = [
+ "core-foundation",
+ "io-kit-sys 0.5.0",
  "nusb",
  "rustix",
  "serialport",

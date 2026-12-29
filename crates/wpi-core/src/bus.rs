@@ -97,8 +97,9 @@ pub trait Bus {
     /// Opens the connection that the protocol of the device's mode runs over.
     fn open(&mut self, device: &BusDevice) -> Result<Self::Link, BusError>;
 
-    /// Ejects the disk of a phone in mass storage mode. `Ok` when the phone
-    /// gave no answer: one that restarts on it does not.
+    /// Asks a phone in mass storage mode that has only a disk to restart, on
+    /// Windows by ejecting that disk (see [`PhoneDevice::eject`]). `Ok` when
+    /// the phone gave no answer: one that restarts does not.
     fn eject(&mut self, device: &BusDevice) -> Result<(), BusError>;
 
     /// Lets time pass.

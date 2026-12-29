@@ -76,9 +76,9 @@ pub trait SimPhone: Send {
         Ok(())
     }
 
-    /// The computer ejected the disk of the phone in mass storage mode.
-    /// `Ok` when the phone gives no answer; the default is a phone that does
-    /// not know the command and stays.
+    /// The computer asked the phone in mass storage mode to restart (see
+    /// [`Bus::eject`]). `Ok` when the phone gives no answer; the default is a
+    /// phone without the patch, which answers and stays.
     fn eject(&mut self) -> Result<(), wpi_usb::Error> {
         Err(wpi_usb::Error::EjectIgnored)
     }

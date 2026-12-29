@@ -463,9 +463,10 @@ impl PhoneDevice {
         Ok(Connection::new(Box::new(connection), description))
     }
 
-    /// Ejects the disk of a phone in mass storage mode, which makes a phone
-    /// with the patch of this tool restart. `Ok` when the phone gave no
-    /// answer, as it does when it restarts; the caller waits for it to leave.
+    /// Makes a phone in mass storage mode restart, if it has the patch of
+    /// this tool: by ejecting its disk on Windows, by a USB request on other
+    /// systems. `Ok` when the phone gave no answer, as it does when it
+    /// restarts; the caller waits for it to leave.
     pub fn eject(&self) -> Result<(), Error> {
         if self.mode() != Some(PhoneMode::MassStorage) {
             return Err(Error::NothingToOpen);
@@ -672,7 +673,7 @@ fn diagnostic_plan(device: &Device) -> Vec<(u8, &'static str)> {
     .collect()
 }
 
-fn open_failure(error: nusb::Error) -> Error {
+pub(crate) fn open_failure(error: nusb::Error) -> Error {
     match error.kind() {
         ErrorKind::PermissionDenied => Error::PermissionDenied,
         _ => Error::Open(error),

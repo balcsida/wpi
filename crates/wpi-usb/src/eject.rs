@@ -1,148 +1,144 @@
-//! Ejects the disk of a phone in mass storage mode, which makes a phone with
-//! the patch of this tool restart.
+//! Makes a phone with the patch of this tool leave mass storage mode.
 //!
 //! The mass storage mode of the phone itself (045E:9006) has only a disk, no
-//! diagnostic channel. The patch reacts to the one command a system does not
-//! send on its own: START STOP UNIT with LoEj set and Start not. A phone that
-//! restarts gives no answer; one without the patch answers and stays.
+//! diagnostic channel. The patch reacts to two things that no system sends on
+//! its own, and restarts the phone without an answer. A phone without the
+//! patch answers both and stays.
+//!
+//! - A vendor request on the control pipe. It needs no driver and no right to
+//!   the disk. This is what Linux and macOS send.
+//! - The SCSI command START STOP UNIT with LoEj set and Start not. Windows
+//!   gets this one, because it lets no program send a request to a device
+//!   that has the driver of a disk. (macOS could not send it: its driver
+//!   ejects only disks that say they are removable, which this one does not.)
 //!
 //! This is the only module of the crate that may use `unsafe`: no safe
-//! interface sends a SCSI command. A pointer that a call gets points into a
-//! local value that lives until the call returns, and its size is the size
-//! given.
+//! interface sends a SCSI command or tells the disk of a USB device. A
+//! pointer that a call gets points into a local value that lives until the
+//! call returns, and its size is the size given.
 
 #![allow(unsafe_code)]
+
+use std::time::Duration;
 
 use nusb::DeviceInfo;
 
 use crate::Error;
 
-/// START STOP UNIT that ejects.
-#[cfg(any(target_os = "linux", windows))]
-const EJECT: [u8; 6] = [0x1B, 0, 0, 0, 0x02, 0];
+/// How long the system waits for the answer.
+const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 
-/// How long the system waits for the answer, in seconds.
-#[cfg(any(target_os = "linux", windows))]
-const ANSWER_LIMIT: u32 = 10;
-
-/// Ejects the disk of `phone` after writing out what the system still holds
-/// for it. `Ok` when no answer came: the phone restarts.
+/// Asks `phone` to restart after writing out what the system still holds for
+/// its disk. `Ok` when no answer came: the phone restarts.
+#[cfg(windows)]
 pub(crate) fn eject(phone: &DeviceInfo) -> Result<(), Error> {
     match system::eject(phone) {
-        Ok(true) => Err(Error::EjectIgnored),
-        Ok(false) => Ok(()),
+        Ok(()) => Err(Error::EjectIgnored),
+        // Windows reports a phone that left during the command as a failure.
         Err(error) => Err(Error::Eject(error)),
     }
 }
 
-/// The disk among the entries of `block` (`/sys/block`) that belongs to the
-/// USB device at `phone`. Each entry is a link into the tree of devices.
-#[cfg(any(target_os = "linux", all(test, unix)))]
-fn disk_below(
-    block: &std::path::Path,
-    phone: &std::path::Path,
-) -> std::io::Result<Option<std::ffi::OsString>> {
-    for entry in std::fs::read_dir(block)? {
-        let entry = entry?;
-        if entry
-            .path()
-            .canonicalize()
-            .is_ok_and(|disk| disk.starts_with(phone))
-        {
-            return Ok(Some(entry.file_name()));
+/// Asks `phone` to restart after writing out what the system still holds for
+/// its disk. `Ok` when no answer came: the phone restarts.
+#[cfg(not(windows))]
+pub(crate) fn eject(phone: &DeviceInfo) -> Result<(), Error> {
+    use nusb::MaybeFuture;
+    use nusb::transfer::{ControlOut, ControlType, Recipient};
+
+    let device = phone.open().wait().map_err(crate::device::open_failure)?;
+    system::write_out(phone).map_err(Error::Eject)?;
+    // On the wire this starts with "@WPI", which the patch compares.
+    let request = ControlOut {
+        control_type: ControlType::Vendor,
+        recipient: Recipient::Device,
+        request: b'W',
+        value: u16::from_le_bytes(*b"PI"),
+        index: 0,
+        data: &[],
+    };
+    judge(device.control_out(request, ANSWER_LIMIT).wait())
+}
+
+/// What the end of the request says: `Ok` when the phone did not answer.
+#[cfg(not(windows))]
+fn judge(end: Result<(), nusb::transfer::TransferError>) -> Result<(), Error> {
+    use nusb::transfer::TransferError;
+
+    match end {
+        Ok(()) | Err(TransferError::Stall) => Err(Error::EjectIgnored),
+        Err(TransferError::Disconnected | TransferError::Cancelled | TransferError::Fault) => {
+            Ok(())
         }
+        Err(error) => Err(Error::Eject(error.into())),
     }
-    Ok(None)
 }
 
 #[cfg(target_os = "linux")]
 mod system {
-    use std::ffi::c_void;
-    use std::fs::File;
-    use std::path::Path;
-    use std::{io, ptr};
-
-    use nusb::DeviceInfo;
-    use rustix::ioctl::{Updater, ioctl};
-
-    use super::{ANSWER_LIMIT, EJECT, disk_below};
-
-    /// `SG_IO` of `<scsi/sg.h>`.
-    const SG_IO: rustix::ioctl::Opcode = 0x2285;
-    const SG_DXFER_NONE: i32 = -1;
-
-    /// `struct sg_io_hdr` of `<scsi/sg.h>`.
-    #[repr(C)]
-    struct SgIoHeader {
-        interface_id: i32,
-        dxfer_direction: i32,
-        cmd_len: u8,
-        mx_sb_len: u8,
-        iovec_count: u16,
-        dxfer_len: u32,
-        dxferp: *mut c_void,
-        cmdp: *const u8,
-        sbp: *mut u8,
-        timeout: u32,
-        flags: u32,
-        pack_id: i32,
-        usr_ptr: *mut c_void,
-        status: u8,
-        masked_status: u8,
-        msg_status: u8,
-        sb_len_wr: u8,
-        host_status: u16,
-        driver_status: u16,
-        resid: i32,
-        duration: u32,
-        info: u32,
-    }
-    #[cfg(target_pointer_width = "64")]
-    const _: () = assert!(
-        size_of::<SgIoHeader>() == 88 && std::mem::offset_of!(SgIoHeader, host_status) == 68
-    );
-
-    /// Whether the phone answered.
-    pub(super) fn eject(phone: &DeviceInfo) -> io::Result<bool> {
-        let name = disk_below(Path::new("/sys/block"), phone.sysfs_path())?
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Linux lists no disk for it"))?;
-        // Only an open for writing may send the command without being root.
-        let disk = File::options()
-            .read(true)
-            .write(true)
-            .open(Path::new("/dev").join(name))?;
-        // Also what a mounted partition of the disk still holds.
+    /// Writes out every disk, also what a mounted partition still holds.
+    pub(super) fn write_out(_: &nusb::DeviceInfo) -> std::io::Result<()> {
         rustix::fs::sync();
+        Ok(())
+    }
+}
 
-        let mut header = SgIoHeader {
-            interface_id: 'S' as i32,
-            dxfer_direction: SG_DXFER_NONE,
-            cmd_len: EJECT.len() as u8,
-            mx_sb_len: 0,
-            iovec_count: 0,
-            dxfer_len: 0,
-            dxferp: ptr::null_mut(),
-            cmdp: EJECT.as_ptr(),
-            sbp: ptr::null_mut(),
-            timeout: ANSWER_LIMIT * 1000,
-            flags: 0,
-            pack_id: 0,
-            usr_ptr: ptr::null_mut(),
-            status: 0,
-            masked_status: 0,
-            msg_status: 0,
-            sb_len_wr: 0,
-            host_status: 0,
-            driver_status: 0,
-            resid: 0,
-            duration: 0,
-            info: 0,
+#[cfg(target_os = "macos")]
+mod system {
+    use std::io;
+    use std::process::Command;
+
+    use core_foundation::base::{CFType, TCFType};
+    use core_foundation::string::CFString;
+    use io_kit_sys::keys::kIOServicePlane;
+    use io_kit_sys::{
+        IOObjectRelease, IORegistryEntryIDMatching, IORegistryEntrySearchCFProperty,
+        IOServiceGetMatchingService, kIOMasterPortDefault, kIORegistryIterateRecursively,
+    };
+
+    /// Unmounts the volumes of the disk of `phone`: `sync` of macOS does not
+    /// wait until all is written. Without a disk (the user may have ejected
+    /// it) nothing is mounted.
+    pub(super) fn write_out(phone: &nusb::DeviceInfo) -> io::Result<()> {
+        let Some(disk) = disk_name(phone.registry_entry_id()) else {
+            return Ok(());
         };
-        // SAFETY: SG_IO reads and writes one `sg_io_hdr`, which this is, and
-        // reads the command it points to. It has no data and no sense buffer.
-        unsafe { ioctl(&disk, Updater::<SG_IO, _>::new(&mut header)) }?;
-        // Anything but 0 says that the command did not get to its end.
-        Ok(header.host_status == 0)
+        let output = Command::new("diskutil")
+            .args(["unmountDisk", &disk])
+            .output()?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let said = String::from_utf8_lossy(&output.stderr);
+        Err(io::Error::other(said.trim().to_owned()))
+    }
+
+    /// The name of the disk below this entry of the I/O registry, such as
+    /// `disk4`. The whole disk comes before its partitions.
+    fn disk_name(entry: u64) -> Option<String> {
+        let key = CFString::from_static_string("BSD Name");
+        // SAFETY: the matching call takes over the dictionary. The property is
+        // a new reference, which `CFType` releases.
+        let name = unsafe {
+            let service =
+                IOServiceGetMatchingService(kIOMasterPortDefault, IORegistryEntryIDMatching(entry));
+            if service == 0 {
+                return None;
+            }
+            let name = IORegistryEntrySearchCFProperty(
+                service,
+                kIOServicePlane,
+                key.as_concrete_TypeRef(),
+                std::ptr::null(),
+                kIORegistryIterateRecursively,
+            );
+            IOObjectRelease(service);
+            if name.is_null() {
+                return None;
+            }
+            CFType::wrap_under_create_rule(name)
+        };
+        name.downcast::<CFString>().map(|name| name.to_string())
     }
 }
 
@@ -174,10 +170,12 @@ mod system {
         GUID_DEVINTERFACE_DISK, IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER,
     };
 
-    use super::{ANSWER_LIMIT, EJECT};
+    /// START STOP UNIT that ejects.
+    const EJECT: [u8; 6] = [0x1B, 0, 0, 0, 0x02, 0];
 
-    /// Whether the phone answered.
-    pub(super) fn eject(phone: &DeviceInfo) -> io::Result<bool> {
+    /// Ejects the disk of `phone`, after writing out what Windows still holds
+    /// for it. `Ok` when the phone answered, which one that restarts does not.
+    pub(super) fn eject(phone: &DeviceInfo) -> io::Result<()> {
         let disk = File::options()
             .read(true)
             .write(true)
@@ -195,7 +193,7 @@ mod system {
                 CdbLength: EJECT.len() as u8,
                 SenseInfoLength: 32,
                 DataIn: SCSI_IOCTL_DATA_UNSPECIFIED as u8,
-                TimeOutValue: ANSWER_LIMIT,
+                TimeOutValue: super::ANSWER_LIMIT.as_secs() as u32,
                 SenseInfoOffset: std::mem::offset_of!(WithSense, sense) as u32,
                 ..Default::default()
             },
@@ -222,7 +220,7 @@ mod system {
         if done == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(true)
+        Ok(())
     }
 
     /// The path that opens the disk of the USB device `phone`: the disk is
@@ -354,49 +352,22 @@ mod system {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
-mod system {
-    use std::io;
-
-    use nusb::DeviceInfo;
-
-    /// The disk driver of macOS sends the command with LoEj only to a disk
-    /// that says its medium can be removed. This one does not say so, and
-    /// `diskutil eject` only stops it.
-    pub(super) fn eject(_: &DeviceInfo) -> io::Result<bool> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "this system cannot send the command to a disk that is not removable",
-        ))
-    }
-}
-
-#[cfg(all(test, unix))]
+#[cfg(all(test, not(windows)))]
 mod tests {
-    use std::fs;
-    use std::os::unix::fs::symlink;
+    use nusb::transfer::TransferError;
 
-    use super::disk_below;
+    use super::judge;
+    use crate::Error;
 
     #[test]
-    fn the_disk_is_the_one_below_the_phone() {
-        let root = std::env::temp_dir().join(format!("wpi-usb-eject-{}", std::process::id()));
-        let devices = root.join("devices/usb1");
-        // Ports 1-1 and 1-10: the start of the name alone does not decide.
-        for (port, disk) in [("1-10", "sda"), ("1-1", "sdb")] {
-            let target = devices
-                .join(port)
-                .join("1:1.0/host0/target0/block")
-                .join(disk);
-            fs::create_dir_all(&target).unwrap();
-            fs::create_dir_all(root.join("block")).unwrap();
-            symlink(&target, root.join("block").join(disk)).unwrap();
+    fn a_phone_that_answers_does_not_restart() {
+        for answer in [Ok(()), Err(TransferError::Stall)] {
+            assert!(matches!(judge(answer), Err(Error::EjectIgnored)));
         }
-        fs::create_dir_all(devices.join("1-2")).unwrap();
-        let devices = devices.canonicalize().unwrap();
-        let find = |port: &str| disk_below(&root.join("block"), &devices.join(port)).unwrap();
-        let found = [find("1-1"), find("1-10"), find("1-2")];
-        fs::remove_dir_all(&root).unwrap();
-        assert_eq!(found, [Some("sdb".into()), Some("sda".into()), None]);
+        for silence in [TransferError::Disconnected, TransferError::Cancelled] {
+            assert!(judge(Err(silence)).is_ok());
+        }
+        let not_sent = judge(Err(TransferError::InvalidArgument));
+        assert!(matches!(not_sent, Err(Error::Eject(_))));
     }
 }

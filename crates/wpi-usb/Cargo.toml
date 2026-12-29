@@ -12,9 +12,13 @@ nusb = "0.2"
 thiserror.workspace = true
 wpi-transport.workspace = true
 
-# Both are what nusb uses on these systems.
+# These are what nusb uses on the three systems.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+io-kit-sys = "0.5"
 
 [target.'cfg(windows)'.dependencies]
 serialport = { version = "4.10", default-features = false }

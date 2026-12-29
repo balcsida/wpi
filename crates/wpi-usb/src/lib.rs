@@ -96,15 +96,15 @@ pub enum Error {
         "the phone in mass storage mode offers no diagnostic channel; as 045E:9006 it has none, as 05C6:9006 it needs the Qualcomm serial driver on Windows"
     )]
     NoDiagnosticChannel,
-    /// The disk of the phone was ejected, and the phone stays in mass storage
-    /// mode: it does not have the patch that restarts it then.
+    /// The phone was asked to restart, and it stays in mass storage mode: it
+    /// does not have the patch for that.
     #[error(
-        "the phone does not restart when its disk is ejected; press and hold its power button for about 10 seconds until it vibrates"
+        "the phone does not have the patch that lets the computer restart it from mass storage mode; press and hold its power button for about 10 seconds until it vibrates"
     )]
     EjectIgnored,
-    /// The disk of the phone could not be ejected.
+    /// The phone could not be asked to restart.
     #[error(
-        "cannot eject the disk of the phone ({0}); press and hold the power button of the phone for about 10 seconds until it vibrates"
+        "cannot restart the phone from the computer ({0}); press and hold the power button of the phone for about 10 seconds until it vibrates"
     )]
     Eject(#[source] std::io::Error),
     /// On Windows: the serial port of the device could not be opened.

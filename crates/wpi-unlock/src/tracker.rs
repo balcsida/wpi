@@ -117,8 +117,8 @@ impl<'s, B: Bus> Tracker<'s, B> {
         }
     }
 
-    /// Whether the phone is in the mass storage mode that is left by
-    /// ejecting its disk.
+    /// Whether the phone is in the mass storage mode that is left with the
+    /// patch of this tool.
     pub(crate) fn has_only_a_disk(&self) -> bool {
         self.watched
             .as_ref()
