@@ -1247,8 +1247,8 @@ fn mounted_row(state: &AppState) -> Vec<Item> {
         text(
             "mounted-text",
             "In Mass Storage mode the volumes of the phone are read from the partitions of its \
-             disk. If your system mounts them instead, select the folder where it mounts them \
-             (with EFIESP and MainOS below it).",
+             disk. If your system mounts them instead, select the folder where it mounts MainOS \
+             (with the folder EFIESP in it).",
         ),
         choose(
             state,

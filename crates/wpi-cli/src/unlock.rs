@@ -44,9 +44,10 @@ pub(crate) struct PhoneTarget {
 /// How the volumes of the phone are reached in mass storage mode.
 #[derive(clap::Args)]
 pub(crate) struct Volumes {
-    /// Folder where the operating system mounted the volumes of the phone (with EFIESP and
-    /// MainOS below it). Without it the volumes are read from the partitions of the disk,
-    /// which needs the disk to have no mounted volumes
+    /// Folder where the operating system mounted MainOS of the phone, like the drive letter
+    /// that Windows gives it. EFIESP is taken from the folder EFIESP in it, when a patch needs
+    /// it. Without it the volumes are read from the partitions of the disk, which needs the
+    /// disk to have no mounted volumes and cannot read files that Windows stores compressed
     #[arg(long, value_name = "FOLDER")]
     mounted: Option<PathBuf>,
 }
