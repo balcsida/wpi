@@ -36,7 +36,9 @@ use crate::bus::{Bus, BusDevice};
 use crate::erased::{DynBus, DynLink};
 use crate::error::{Error, HookError};
 use crate::phone::{Mode, Phone, take_over};
-use crate::session::{BOOT_LOADER_TIMEOUT, LEAVE_TIMEOUT, OPERATING_SYSTEM_TIMEOUT, Session};
+use crate::session::{
+    BOOT_LOADER_TIMEOUT, LEAVE_NORMAL_TIMEOUT, LEAVE_TIMEOUT, OPERATING_SYSTEM_TIMEOUT, Session,
+};
 
 #[cfg(test)]
 mod tests;
@@ -228,7 +230,8 @@ pub struct SwitchOptions<'a> {
     /// Called with a line for the user whenever a step begins, such as
     /// "Rebooting phone to Flash mode...".
     pub progress: Option<&'a mut dyn FnMut(&str)>,
-    /// How long the phone gets to leave the bus after it was told to.
+    /// How long the phone gets to leave the bus after it was told to. In
+    /// normal mode it gets at least [`LEAVE_NORMAL_TIMEOUT`].
     pub leave_within: Duration,
     /// How long the phone gets to come back in a boot loader mode.
     pub boot_loader_within: Duration,
@@ -466,11 +469,12 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
     /// Waits until the phone has left and is back, expected in `mode`
     /// (`WaitForArrival`). The connection has to be closed before.
     fn wait_back(&mut self, mode: Mode) -> Result<Phone<B::Link>, Error> {
+        let leave = match self.session.last_mode() {
+            Some(Mode::Normal) => self.options.leave_within.max(LEAVE_NORMAL_TIMEOUT),
+            _ => self.options.leave_within,
+        };
         let back = self.limit(mode);
-        Ok(self
-            .session
-            .reconnect(self.options.leave_within, back)?
-            .phone)
+        Ok(self.session.reconnect(leave, back)?.phone)
     }
 
     /// Goes on after a command that changed the mode of a UEFI application:

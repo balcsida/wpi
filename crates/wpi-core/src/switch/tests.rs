@@ -1531,3 +1531,41 @@ fn a_step_on_the_way_that_fails_ends_the_switch() {
     assert_eq!(bus.now() - start, secs(8.0));
     assert_eq!(session.last_mode(), Some(Mode::Flash));
 }
+
+// ----------------------------------------------------------------------
+// Windows that has just started
+// ----------------------------------------------------------------------
+
+fn normal() -> Presence {
+    Presence::new(0x0421, 0x0661)
+}
+
+/// The flash application, as far as a switch to it asks.
+fn flash_stage() -> Stage {
+    let info = b"NOKV\0\x02\x02\x00\x02\x1B\x00".to_vec();
+    Stage::new(
+        Presence::new(0x0421, 0x066E),
+        table(vec![
+            (b"NOKV".to_vec(), Reaction::answer(info)),
+            (b"NOKD".to_vec(), Reaction::answer(*b"NOKD")),
+        ]),
+    )
+}
+
+#[test]
+fn a_phone_in_normal_mode_may_leave_late() {
+    let bus = SimBus::new();
+    let phone = StagedPhone::new(vec![
+        Stage::new(normal(), |_| Reaction::silence().and_become(1)),
+        // Still the same device, until Windows has shut down.
+        Stage::silent(normal()).moving_on(secs(100.0), 2),
+        flash_stage(),
+    ]);
+    bus.plug("port-1", phone);
+    let (mut session, phone) = connect(&bus);
+    let start = bus.now();
+    let mut options = SwitchOptions::default();
+    let phone = switch_to(&mut session, phone, Mode::Flash, &mut options).unwrap();
+    assert_eq!(phone.mode(), Mode::Flash);
+    assert_eq!(bus.now() - start, secs(100.0));
+}

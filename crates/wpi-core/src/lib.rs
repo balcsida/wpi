@@ -26,7 +26,8 @@ pub use error::{Error, HookError};
 pub use lumia::{FlashReport, Lumia, ProgrammerTest};
 pub use phone::{DEFAULT_TRANSFER_TIMEOUT, Mode, Phone, Recognised, recognise, take_over};
 pub use session::{
-    BOOT_LOADER_TIMEOUT, Following, LEAVE_TIMEOUT, OPERATING_SYSTEM_TIMEOUT, Session,
+    BOOT_LOADER_TIMEOUT, Following, LEAVE_NORMAL_TIMEOUT, LEAVE_TIMEOUT, OPERATING_SYSTEM_TIMEOUT,
+    Session,
 };
 pub use switch::{
     CustomFlash, CustomFlashJob, MassStorageDiagnostic, SwitchOptions, can_switch_off,

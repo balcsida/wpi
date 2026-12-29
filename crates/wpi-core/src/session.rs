@@ -9,6 +9,10 @@ use crate::phone::{Mode, Recognised, recognise};
 /// How long a phone gets to leave the bus after it was told to restart.
 pub const LEAVE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The same for a phone in normal mode. Windows that has just started shuts
+/// down slowly: a Lumia 730 took up to 38 seconds.
+pub const LEAVE_NORMAL_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// How long a phone gets to come back in a boot loader mode after it left.
 pub const BOOT_LOADER_TIMEOUT: Duration = Duration::from_secs(60);
 
