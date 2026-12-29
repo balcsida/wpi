@@ -28,9 +28,10 @@ use lumia_flashapp::{
     BootManager, FlashApp, FlashAppPhoneInfo, ModeChange, NokiaUefi, PhoneInfoApp,
     PhoneInfoAppPhoneInfo, Progress,
 };
-use lumia_ncsd::DeviceMode;
+use lumia_ncsd::{DeviceMode, NokiaCareSuite};
 use wpi_ffu::partition_image::PartitionImageReader;
 use wpi_gpt::Gpt;
+use wpi_transport::Transport;
 
 use crate::bus::{Bus, BusDevice};
 use crate::erased::{DynBus, DynLink};
@@ -78,6 +79,13 @@ const UNLOCKED_NEW_PARTITIONS: [&str; 3] = ["IS_UNLOCKED", "BACKUP_EFIESP", "BAC
 /// (the boot manager on its way to Windows) before a switch gives up. The
 /// original waits without end.
 const MAX_ARRIVALS: usize = 6;
+
+/// How long Windows on the phone gets to finish starting before it is used
+/// anyway, because some phones may have no product code.
+const WINDOWS_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// How often a phone whose Windows is starting is asked again.
+const WINDOWS_INTERVAL: Duration = Duration::from_secs(2);
 
 const WARNING_OLD: &str = "Switching to Mass Storage mode should take about 10 seconds. The phone should be unlocked using an Engineering SBL3 to enable Mass Storage mode. When you unlocked the bootloader, but you did not use an Engineering SBL3, an attempt to boot to Mass Storage mode may result in an unresponsive state. Installing drivers for this interface may also cause to hang the PC. So when this switch is taking too long, you should reboot both the PC and the phone. To reboot the phone, you have to perform a soft-reset. Press and hold the volume-down-button and the power-button at the same time for at least 10 seconds. This will trigger a power-cycle and the phone will reboot. Once fully booted, the phone may show strange behavior, like complaining about mail-accounts, showing old text-messages, inability to load https-websites, etc. This is expected behavior, because the time-settings of the phone are incorrect. Just wait a few seconds for the phone to get a data-connection and have the date/time synced. After that the strange behavior will stop automatically and normal operation is resumed.";
 
@@ -343,6 +351,8 @@ pub fn mass_storage_nv_image() -> io::Result<Vec<u8>> {
 /// phone restarts on the way; after a change of the UEFI application on the
 /// open connection, the protocol of the new one is built on it (see
 /// [`take_over`]). The commands are those of the original, in its order.
+/// Unlike the original, this holds the restart command for a phone in normal
+/// mode back until Windows on it has finished starting.
 ///
 /// Fails with [`Error::NoRoute`] before anything is sent when there is no
 /// way, with [`Error::WrongMode`] when the phone comes back in a mode that
@@ -418,6 +428,16 @@ fn refused(message: &'static str) -> impl FnOnce(lumia_flashapp::Error) -> Error
             }
         }
         other => Error::Uefi(other),
+    }
+}
+
+/// Whether Windows on the phone has started far enough for a command. Other
+/// values are there at once; the product code comes about 2 seconds later.
+fn windows_started<L: Transport>(care: &mut NokiaCareSuite<L>) -> Result<bool, Error> {
+    match care.product_code() {
+        Ok(code) => Ok(!code.is_empty()),
+        Err(error) if error.is_not_reported() => Ok(false),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -500,6 +520,24 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
         }
     }
 
+    /// Waits until Windows on the phone has finished starting. A restart
+    /// command that comes earlier can make the phone deaf until it is
+    /// unplugged. Fails when the phone does not answer.
+    fn wait_for_windows(&mut self, care: &mut NokiaCareSuite<B::Link>) -> Result<(), Error> {
+        if windows_started(care)? {
+            return Ok(());
+        }
+        self.say("Waiting for Windows on the phone to finish starting...");
+        let start = self.session.bus_mut().elapsed();
+        while self.session.bus_mut().elapsed().saturating_sub(start) < WINDOWS_TIMEOUT {
+            self.session.bus_mut().pause(WINDOWS_INTERVAL);
+            if windows_started(care)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     // ------------------------------------------------------------------
     // StartSwitch
     // ------------------------------------------------------------------
@@ -542,6 +580,9 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
                     Mode::Flash => (DeviceMode::Flash, rebooting_to(to)),
                     _ => (DeviceMode::Flash, "First rebooting phone to Flash mode..."),
                 };
+                if from == Mode::Normal {
+                    self.wait_for_windows(&mut care)?;
+                }
                 self.say(message);
                 // The original reports any failure here as "Failed to switch
                 // to Qualcomm Download mode", whatever the target.

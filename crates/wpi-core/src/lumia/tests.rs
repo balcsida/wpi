@@ -107,6 +107,7 @@ fn phone_info_from_the_operating_system() {
     assert_eq!(
         commands(&journal),
         [
+            "N:ReadProductCode",
             "N:SetDeviceMode Flash",
             "F:NOKV",
             "F:NOKD",
@@ -149,8 +150,9 @@ fn an_ffu_image_from_the_operating_system() {
     assert!(matches!(report.then, Some(ModeChange::Reconnect(_))));
     let sent = commands(&journal);
     assert_eq!(
-        sent[..6],
+        sent[..7],
         [
+            "N:ReadProductCode",
             "N:SetDeviceMode Flash",
             "F:NOKV",
             "F:NOKD",
@@ -162,7 +164,7 @@ fn an_ffu_image_from_the_operating_system() {
     // The headers in one message, then the payload in parts as large as
     // the write buffer, then the restart.
     assert!(
-        sent[6..sent.len() - 1]
+        sent[7..sent.len() - 1]
             .iter()
             .all(|command| command == "F:NOKXFS")
     );
