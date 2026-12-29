@@ -359,22 +359,7 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
             spec_b,
         )?;
         drop(storage);
-        run.status(Activity::Initializing, "Rebooting phone...", None);
-        match run.switch_to(Mode::Flash) {
-            Ok(()) => run.expect_flash()?,
-            Err(error) if super::cannot_restart_mass_storage(&error) => {
-                run.log(&format!("The phone cannot be restarted from here: {error}"));
-                run.manual_reset_in_mass_storage("unlock")?;
-                if run.mode() != Some(Mode::BootManager) {
-                    return Err(wrong_mode_not_boot_manager(run.mode()));
-                }
-            }
-            Err(error) => return Err(error),
-        }
-        if run.mode() == Some(Mode::BootManager) {
-            run.boot_manager_to_flash()?;
-        }
-        run.expect_flash()?;
+        mass_storage_to_flash(run)?;
         with_text(
             &mut parts,
             if spec_b {
@@ -392,6 +377,27 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
     run.expect_boot_manager_or_flash()?;
     run.log("Bootloader unlocked!");
     Ok("Bootloader unlocked!")
+}
+
+/// The restart of the newer way after the work in mass storage mode, by the
+/// user where the phone cannot be told to.
+pub(super) fn mass_storage_to_flash<B: Bus>(run: &mut Run<'_, '_, '_, B>) -> Result<()> {
+    run.status(Activity::Initializing, "Rebooting phone...", None);
+    match run.switch_to(Mode::Flash) {
+        Ok(()) => run.expect_flash()?,
+        Err(error) if super::cannot_restart_mass_storage(&error) => {
+            run.log(&format!("The phone cannot be restarted from here: {error}"));
+            run.manual_reset_in_mass_storage("unlock")?;
+            if run.mode() != Some(Mode::BootManager) {
+                return Err(wrong_mode_not_boot_manager(run.mode()));
+            }
+        }
+        Err(error) => return Err(error),
+    }
+    if run.mode() == Some(Mode::BootManager) {
+        run.boot_manager_to_flash()?;
+    }
+    run.expect_flash()
 }
 
 /// The split of EFIESP of the older way (see [`split_efiesp`]): the new
