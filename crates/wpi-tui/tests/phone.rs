@@ -6,11 +6,12 @@
 //! temporary folder.
 //!
 //! - On the simulated phone: `cargo test -p wpi-tui --test phone`.
-//! - On a real one, which has to be the only phone on USB:
+//! - On every phone on USB, one after the other:
 //!   `cargo test -p wpi-tui --test phone -- --ignored --nocapture`.
 //!
 //! The screen after every step is in `phone-tests/tui.log` in the folder for
 //! temporary files of the build (`target/tmp`), or in `tui-demo.log` there.
+//! Several phones have a folder each in `phone-tests`.
 
 use std::cell::Cell;
 use std::fs;
@@ -20,7 +21,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use tui_test::{Backend, CellColor, KeyAction, Operation, OperationResult, RunOptions, Session};
-use wpi_phone_report::Report;
+use wpi_phone_report::{PluggedIn, Report, each_phone};
 use wpi_repo::{Locations, Os};
 
 /// Wide enough that no line the tour looks for is broken.
@@ -139,8 +140,11 @@ struct Tour {
 }
 
 impl Tour {
-    fn start(demo: bool) -> Self {
-        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("phone-tests");
+    /// Without a phone on USB it is the simulated one.
+    fn start(phone: Option<&PluggedIn>) -> Self {
+        let demo = phone.is_none();
+        let results = Path::new(env!("CARGO_TARGET_TMPDIR")).join("phone-tests");
+        let folder = phone.map_or(results.clone(), |phone| phone.folder(&results));
         fs::create_dir_all(&folder).expect("a folder for the log");
         // The demo leaves the files of a tour of a real phone alone.
         let name = if demo { "tui-demo" } else { "tui" };
@@ -148,7 +152,12 @@ impl Tour {
         let table = folder.join(format!("{name}-gpt.xml"));
         fs::write(&log, "").expect("the log is emptied");
         let _ = fs::remove_file(&table);
-        let report = Report::start(&folder, "tui", demo);
+        let mut report = Report::start(&results, "tui", demo);
+        let mut args = vec!["--demo".to_owned()];
+        if let Some(phone) = phone {
+            report = report.on(phone);
+            args = vec!["--socket".to_owned(), phone.socket.clone()];
+        }
 
         // Settings of its own, with the disclaimer accepted and the Advanced
         // pages chosen.
@@ -177,7 +186,7 @@ impl Tour {
             .run(RunOptions {
                 backend: Backend::Alacritty,
                 program: env!("CARGO_BIN_EXE_wpi-tui").to_owned(),
-                args: demo.then(|| "--demo".to_owned()).into_iter().collect(),
+                args,
                 profile: Default::default(),
                 cols: COLUMNS,
                 rows: rows(demo),
@@ -538,9 +547,9 @@ impl Tour {
     }
 }
 
-fn tour(demo: bool) {
-    let tour = Tour::start(demo);
-    if demo {
+fn tour(phone: Option<&PluggedIn>) {
+    let tour = Tour::start(phone);
+    if tour.demo {
         tour.step("set up the demo", || tour.set_up_the_demo())
             .unwrap_or_else(|error| panic!("{error}"));
     }
@@ -560,11 +569,11 @@ fn tour(demo: bool) {
 
 #[test]
 fn the_tour_goes_through_the_demo_phone() {
-    tour(true);
+    tour(None);
 }
 
 #[test]
 #[ignore = "needs a phone on USB"]
 fn the_terminal_app_tours_the_phone() {
-    tour(false);
+    each_phone(|phone| tour(Some(phone)));
 }
