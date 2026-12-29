@@ -1200,7 +1200,10 @@ fn a_phone_with_only_a_disk_restarts_when_that_is_ejected() {
             .unwrap(),
         Mode::Normal
     );
-    assert_eq!(rig.sent(), ["MS:1B0000000200", "BM:NOKV"]);
+    assert_eq!(
+        rig.sent(),
+        ["MS:1B0000000200", "BM:NOKV", "N:ReadProductCode"]
+    );
     assert_eq!(rig.took(), secs(42.0));
 
     let mut rig = ejected(OnEject::Restart);
