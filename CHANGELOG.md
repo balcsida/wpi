@@ -34,6 +34,7 @@ What changed in each release, newest first. The notes of the releases before the
 - The tool never takes another phone than the chosen one, and stops before it writes when another phone is a disk too.
 - `wpi unlock-bootloader` and `wpi relock-phone` refuse a phone with Bootloader Spec A before they write anything. The apps unlock such a phone.
 - On Windows, a phone that restarts very fast is noticed. Before, the tool waited 30 seconds and said that the phone did not leave its mode.
+- `wpi-tui` takes the characters that need AltGr on Windows, such as `\` on a Hungarian keyboard.
 
 ### Removed
 
