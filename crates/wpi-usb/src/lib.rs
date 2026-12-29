@@ -30,6 +30,7 @@ mod bulk;
 pub mod care;
 mod device;
 pub mod diagnostic;
+mod eject;
 pub mod mode;
 pub mod msos;
 #[cfg(windows)]
@@ -95,6 +96,17 @@ pub enum Error {
         "the phone in mass storage mode offers no diagnostic channel; on Windows the Qualcomm serial driver has to be bound to it"
     )]
     NoDiagnosticChannel,
+    /// The disk of the phone was ejected, and the phone stays in mass storage
+    /// mode: it does not have the patch that restarts it then.
+    #[error(
+        "the phone does not restart when its disk is ejected; press and hold its power button for about 10 seconds until it vibrates"
+    )]
+    EjectIgnored,
+    /// The disk of the phone could not be ejected.
+    #[error(
+        "cannot eject the disk of the phone ({0}); press and hold the power button of the phone for about 10 seconds until it vibrates"
+    )]
+    Eject(#[source] std::io::Error),
     /// On Windows: the serial port of the device could not be opened.
     #[error("cannot open the serial port {port}: {message}")]
     SerialPort {
