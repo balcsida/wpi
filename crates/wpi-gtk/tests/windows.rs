@@ -11,8 +11,8 @@
 //! to `target/agent-wpi-gtk/screenshots/` unless `WPI_GTK_NO_SCREENSHOTS` is
 //! set.
 //!
-//! `cargo test -p wpi-gtk --test windows -- --ignored` runs only the tour of a
-//! real phone. It needs a display and exactly one phone on USB. It reads the
+//! `cargo test -p wpi-gtk --test windows -- --ignored` runs only the tour of
+//! the real phones on USB, one after the other. It needs a display. It reads a
 //! phone and restarts it between modes, and writes nothing to it.
 
 #[cfg(not(target_os = "linux"))]
@@ -27,7 +27,7 @@ fn main() {
 mod linux {
     use std::cell::RefCell;
     use std::panic::AssertUnwindSafe;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
@@ -37,7 +37,7 @@ mod linux {
     use wpi_app::model::{Preferences, PreferencesFile, UiMode};
     use wpi_app::ui::{self, Action, Frame, Value};
     use wpi_gtk::Ui;
-    use wpi_phone_report::Report;
+    use wpi_phone_report::{PluggedIn, Report, each_phone};
 
     type Done = Rc<RefCell<Vec<(Action, Option<Value>)>>>;
 
@@ -853,12 +853,6 @@ mod linux {
         }
     }
 
-    fn tour_folder() -> PathBuf {
-        let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("phone-tests");
-        std::fs::create_dir_all(&folder).expect("the folder of the tour is made");
-        folder
-    }
-
     fn items_of<'a>(frame: &'a Frame, card: &str) -> &'a [ui::Item] {
         frame
             .page
@@ -997,8 +991,8 @@ mod linux {
     }
 
     /// The part of the tour that a phone in normal mode starts and that may
-    /// leave it in another one.
-    fn read_the_phone(shell: &Rc<wpi_gtk::Shell>, limit: Duration, name: &str, report: &Report) {
+    /// leave it in another one. `file` gets the partition table.
+    fn read_the_phone(shell: &Rc<wpi_gtk::Shell>, limit: Duration, file: &Path, report: &Report) {
         report.step("read the info");
         go_to(shell, "info");
         // Reading does not make the session busy and gives the same page
@@ -1042,9 +1036,8 @@ mod linux {
         let [ui::Effect::PickFile { then, .. }] = effects.as_slice() else {
             panic!("a dialog is asked for: {effects:?}");
         };
-        let file = tour_folder().join(format!("{name}-gpt.xml"));
         // One of an earlier run would say nothing about this one.
-        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(file);
         let path = file.to_string_lossy().into_owned();
         shell.act(then.clone(), Some(Value::Path(path)));
         press(shell, "partition-table", "start");
@@ -1058,7 +1051,7 @@ mod linux {
         assert_eq!(result.tone, ui::Tone::Good, "{result:?}");
         answer(shell, "ok");
         assert_eq!(shell.frame().expect("a frame").overlay, None);
-        let table = std::fs::read_to_string(&file).expect("the partition table was written");
+        let table = std::fs::read_to_string(file).expect("the partition table was written");
         assert!(table.contains("MainOS"), "{table}");
     }
 
@@ -1079,7 +1072,7 @@ mod linux {
     }
 
     /// Writes the log of the program to a file, and gives it.
-    fn save_log(shell: &Rc<wpi_gtk::Shell>, name: &str) -> String {
+    fn save_log(shell: &Rc<wpi_gtk::Shell>, path: &Path) -> String {
         let frame = shell.frame().expect("a frame");
         let copy = frame.log.buttons.iter().find(|button| button.id == "copy");
         click(shell, copy.expect("the log can be copied"));
@@ -1087,22 +1080,29 @@ mod linux {
         let Some(ui::Effect::Copy { text }) = effects.last() else {
             panic!("the log is copied: {effects:?}");
         };
-        let path = tour_folder().join(format!("{name}.log"));
-        std::fs::write(&path, text).expect("the log is written");
+        std::fs::write(path, text).expect("the log is written");
         println!("Log: {}", path.display());
         text.clone()
     }
 
     /// Reads a phone in normal and in flash mode and brings it back to normal
-    /// mode. Writes nothing to it.
-    fn tour(options: wpi_app::Options, patience: Patience) {
+    /// mode. Writes nothing to it. Without a phone on USB it is the simulated
+    /// one.
+    fn tour(phone: Option<&PluggedIn>, patience: Patience) {
+        let results = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("phone-tests");
+        let mut report = Report::start(&results, "gtk", phone.is_none());
         // A run with the demo leaves the files of a real phone alone.
-        let name = if options.demo.is_some() {
-            "gtk-demo"
-        } else {
-            "gtk"
-        };
-        let report = Report::start(&tour_folder(), "gtk", options.demo.is_some());
+        let (mut name, mut folder) = ("gtk-demo", results.clone());
+        let mut options = wpi_app::Options::demo(false);
+        if let Some(phone) = phone {
+            report = report.on(phone);
+            (name, folder) = ("gtk", phone.folder(&results));
+            options = wpi_app::Options::system();
+            options.socket = Some(phone.socket.clone());
+        }
+        std::fs::create_dir_all(&folder).expect("the folder of the tour is made");
+        let table = folder.join(format!("{name}-gpt.xml"));
+        let log = folder.join(format!("{name}.log"));
         report.step("find the phone");
         set_dark(false);
         let shell = wpi_gtk::Shell::start(&application(), tour_options(options));
@@ -1113,18 +1113,15 @@ mod linux {
         let catch = |step: &dyn Fn()| std::panic::catch_unwind(AssertUnwindSafe(step));
         let back = || switch_to(&shell, patience.boot, "mode-normal", IN_NORMAL);
         let mut result = catch(&|| {
-            let frame = pump_until(
-                &shell,
-                patience.short,
-                "a phone on USB: plug in exactly one",
-                |frame| frame.phone_line.detail.is_some(),
-            );
+            let frame = pump_until(&shell, patience.short, "the phone", |frame| {
+                frame.phone_line.detail.is_some()
+            });
             report.learn(&frame.phone_line.detail.expect("what the phone is"));
             report.step("go to Normal mode");
             back();
         });
         if result.is_ok() {
-            result = catch(&|| read_the_phone(&shell, patience.short, name, &report));
+            result = catch(&|| read_the_phone(&shell, patience.short, &table, &report));
             // Also after a failed step: the phone goes back to Windows.
             let failed = result.is_err();
             let returned = catch(&|| {
@@ -1138,7 +1135,7 @@ mod linux {
             });
             result = result.and(returned);
         }
-        let saved = catch(&|| report.learn(&save_log(&shell, name)));
+        let saved = catch(&|| report.learn(&save_log(&shell, &log)));
         finish(shell);
         if let Err(panic) = result.and(saved) {
             std::panic::resume_unwind(panic);
@@ -1151,17 +1148,17 @@ mod linux {
             short: Duration::from_secs(30),
             boot: Duration::from_secs(30),
         };
-        tour(wpi_app::Options::demo(false), patience);
+        tour(None, patience);
     }
 
-    /// Only with `--ignored`: this opens the phone on USB.
+    /// Only with `--ignored`: this opens the phones on USB.
     fn the_tour_goes_through_the_real_phone() {
         let patience = Patience {
             short: Duration::from_secs(120),
             // A phone may take 600 s to start Windows.
             boot: Duration::from_secs(660),
         };
-        tour(wpi_app::Options::system(), patience);
+        each_phone(|phone| tour(Some(phone), patience));
     }
 
     fn the_page_stays_where_it_was_scrolled() {
