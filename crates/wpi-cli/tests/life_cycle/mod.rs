@@ -64,6 +64,29 @@ const SETTLES: u64 = 120;
 /// The same for the first start after a flash, which sets Windows up.
 const FIRST_START: u64 = 300;
 
+/// What runs the commands of the plan.
+pub struct Tool {
+    /// As the log and the result name it.
+    pub name: &'static str,
+    /// The built `wpi`. It reads the phone, and runs what `app` does not do.
+    pub wpi: PathBuf,
+    pub app: Option<App>,
+}
+
+/// An app in which the test does what a person would do there, instead of
+/// running the command.
+pub struct App {
+    pub program: PathBuf,
+    /// What is done for a command, to read, or `None` when `wpi` runs it.
+    pub does: fn(&[String]) -> Option<String>,
+    /// Does it, as root if the last argument says so, and gives what the app
+    /// said. It returns only when the app has ended: the app and `wpi` never
+    /// have the phone at the same time.
+    pub run: fn(&Runner<'_>, &[String], bool) -> Result<String, String>,
+    /// The texts of `wpi` that the plan looks for, with those of the app.
+    pub says: &'static [(&'static str, &'static str)],
+}
+
 // ---------------------------------------------------------------------------
 // The plan
 // ---------------------------------------------------------------------------
@@ -123,13 +146,18 @@ struct Target<'a> {
     found: Lock,
     /// Whether it can work with the stock image.
     root_access: bool,
+    /// See [`App::says`].
+    says: &'a [(&'a str, &'a str)],
 }
 
 /// Everything that writes to the phone, in order. [`FLASH_BACK`] is the last
 /// step and runs only after a failure.
 fn life_cycle(target: &Target<'_>) -> Vec<Step> {
     use Check::{NeverSays, NotEmpty, Table, ZipHas};
-    let says = |text: &str| Check::Says(text.to_owned());
+    let says = |text: &str| {
+        let app = target.says.iter().find(|(wpi, _)| *wpi == text);
+        Check::Says(app.map_or(text, |(_, app)| app).to_owned())
+    };
     let file = |name: &str| target.backups.join(name).display().to_string();
     let command = |args: &[&str], disk, checks| Action::Wpi {
         args: args
@@ -416,7 +444,7 @@ fn typed(args: &[String]) -> String {
 }
 
 /// The plan for a person to read.
-fn describe(steps: &[Step], sudo: bool) -> String {
+fn describe(steps: &[Step], app: Option<&App>, sudo: bool) -> String {
     let mut text = String::new();
     for (number, step) in steps.iter().enumerate() {
         text += &format!("\nStep {}: {}\n", number + 1, step.name);
@@ -427,7 +455,10 @@ fn describe(steps: &[Step], sudo: bool) -> String {
             match action {
                 Action::Wpi { args, disk, checks } => {
                     let root = if *disk && sudo { "sudo " } else { "" };
-                    text += &format!("  {root}wpi {}\n", typed(args));
+                    text += &match app.and_then(|app| (app.does)(args)) {
+                        Some(how) => format!("  {root}{how}\n"),
+                        None => format!("  {root}wpi {}\n", typed(args)),
+                    };
                     for check in checks {
                         text += &format!("      passed when {check}\n");
                     }
@@ -752,10 +783,19 @@ fn asks_for_a_person(line: &str) -> bool {
 }
 
 /// Whether a line has a number of the phone, which stays in the log.
-fn is_private(line: &str) -> bool {
-    ["Volume{", "Root key hash:", "serial number", "IMEI"]
-        .iter()
-        .any(|word| line.contains(word))
+pub fn is_private(line: &str) -> bool {
+    [
+        "Volume{",
+        "Root key hash:",
+        "Root Key Hash:",
+        "RootKeyHash:",
+        "serial number",
+        "IMEI",
+        "Public ID:",
+        " MAC",
+    ]
+    .iter()
+    .any(|word| line.contains(word))
 }
 
 /// Takes the lines that are complete out of what came so far. Progress ends
@@ -848,10 +888,14 @@ fn new_backups_folder(folder: &Path, sudo: bool) -> Result<PathBuf, String> {
 
 /// The line for `/etc/sudoers.d` with which the disk commands need no
 /// password.
-fn sudo_rule(user: &str, wpi: &Path) -> String {
+fn sudo_rule(user: &str, tool: &Tool) -> String {
+    let programs = std::iter::once(&tool.wpi).chain(tool.app.as_ref().map(|app| &app.program));
+    let programs: Vec<String> = programs
+        .map(|program| program.display().to_string().replace(' ', "\\ "))
+        .collect();
     format!(
         "{user} ALL=(root) NOPASSWD:SETENV: {}, /bin/dd if\\=/dev/rdisk0 of\\=/dev/null bs\\=4096 count\\=1",
-        wpi.display().to_string().replace(' ', "\\ ")
+        programs.join(", ")
     )
 }
 
@@ -943,13 +987,7 @@ pub fn wpi_command(wpi: &Path, home: &Path, root: bool) -> Command {
     } else {
         Command::new(wpi)
     };
-    command
-        .env("WPI_NO_SHARING", "1")
-        .env("ALLUSERSPROFILE", home)
-        .env("APPDATA", home.join("AppData"))
-        .env("HOME", home)
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_DATA_HOME", home.join("data"));
+    command.env("WPI_NO_SHARING", "1").envs(variables(home));
     command
 }
 
@@ -978,24 +1016,39 @@ fn platform_id(socket: &str) -> Result<String, String> {
         .ok_or_else(|| "the phone does not tell its platform ID".to_owned())
 }
 
-struct Runner<'a> {
-    /// The built `wpi`.
-    program: &'a Path,
+/// The variables that keep the settings of a program in `home`.
+pub fn variables(home: &Path) -> [(&'static str, PathBuf); 5] {
+    [
+        ("ALLUSERSPROFILE", home.to_owned()),
+        ("APPDATA", home.join("AppData")),
+        ("HOME", home.to_owned()),
+        ("XDG_CONFIG_HOME", home.join("config")),
+        ("XDG_DATA_HOME", home.join("data")),
+    ]
+}
+
+pub struct Runner<'a> {
+    pub tool: &'a Tool,
     /// The folder with the settings of this run.
-    home: &'a Path,
-    log: &'a Path,
-    sudo: bool,
-    phone: &'a PluggedIn,
+    pub home: &'a Path,
+    pub log: &'a Path,
+    pub sudo: bool,
+    pub phone: &'a PluggedIn,
     /// All that were plugged in at the start, with this one.
-    all: &'a [PluggedIn],
+    pub all: &'a [PluggedIn],
     /// `None` until everything is there that has to be.
-    report: Option<&'a Report>,
+    pub report: Option<&'a Report>,
 }
 
 impl Runner<'_> {
     /// To the screen and to the log. This never fails either.
-    fn say(&self, text: &str) {
+    pub fn say(&self, text: &str) {
         print(text);
+        self.keep(text);
+    }
+
+    /// To the log alone.
+    pub fn keep(&self, text: &str) {
         let _ = OpenOptions::new()
             .append(true)
             .open(self.log)
@@ -1027,7 +1080,7 @@ impl Runner<'_> {
             if root { "sudo " } else { "" },
             typed(args)
         ));
-        let mut command = wpi_command(self.program, self.home, root);
+        let mut command = wpi_command(&self.tool.wpi, self.home, root);
         command.args(args);
         let start = Instant::now();
         let (status, output) = run_shown(&mut command, self.log, |line| self.show(line))?;
@@ -1045,7 +1098,7 @@ impl Runner<'_> {
         }
     }
 
-    fn person_acts(&self) {
+    pub fn person_acts(&self) {
         let line = "#".repeat(70);
         self.say(&format!(
             "\x07\n{line}\n{line}\n##\n\
@@ -1067,7 +1120,7 @@ impl Runner<'_> {
     fn look(&self) -> Result<String, String> {
         let start = Instant::now();
         loop {
-            match look_at(&devices(self.program), self.phone, self.all) {
+            match look_at(&devices(&self.tool.wpi), self.phone, self.all) {
                 Look::There(mode) => return Ok(mode),
                 Look::Stop(why) => return Err(why),
                 Look::Away if start.elapsed() >= AWAY => {
@@ -1081,8 +1134,12 @@ impl Runner<'_> {
     /// Runs a command on the phone, after a look at it. A phone that cannot
     /// be told to leave mass storage mode is left to the person.
     fn on_phone(&self, args: &[String], disk: bool) -> Result<String, String> {
+        let run = || match &self.tool.app {
+            Some(app) if (app.does)(args).is_some() => (app.run)(self, args, disk),
+            _ => self.wpi(args, disk),
+        };
         self.look()?;
-        let result = self.wpi(args, disk);
+        let result = run();
         let leaves = args[0] == "switch-mode" && args[1] != "mass-storage";
         if result.is_ok() || !leaves || self.look()? != MASS_STORAGE {
             return result;
@@ -1095,7 +1152,7 @@ impl Runner<'_> {
             }
             sleep(Duration::from_secs(1));
         }
-        self.wpi(args, disk)
+        run()
     }
 
     fn on_computer(&self, args: &[&str]) -> Result<String, String> {
@@ -1158,10 +1215,17 @@ impl Runner<'_> {
         };
         let home = format!("HOME={}", text_of(self.home)?);
         // Root has to see the settings of this run, which have an image.
-        let wpi = text_of(self.program)?;
-        if !sudo(&[&home, NO_SHARING, &wpi, "list-repository"])
-            .is_some_and(|list| list.contains("FFU 0:"))
-        {
+        let wpi = sudo(&[
+            &home,
+            NO_SHARING,
+            &text_of(&self.tool.wpi)?,
+            "list-repository",
+        ]);
+        let app = match &self.tool.app {
+            Some(app) => sudo(&[&home, &text_of(&app.program)?, "--help"]).is_some(),
+            None => true,
+        };
+        if !app || !wpi.is_some_and(|list| list.contains("FFU 0:")) {
             return Err(format!(
                 "The commands that open the disk of the phone have to run as root, without a \
                  password. Run\n  sudo visudo -f /etc/sudoers.d/wpi-phone-tests\nand write this \
@@ -1169,7 +1233,7 @@ impl Runner<'_> {
                  of yours can become root.",
                 sudo_rule(
                     &std::env::var("USER").unwrap_or_else(|_| "<you>".to_owned()),
-                    self.program
+                    self.tool
                 )
             ));
         }
@@ -1350,7 +1414,7 @@ impl Runner<'_> {
 /// Takes one phone through its life cycle. `line` is what `wpi devices` said
 /// about it.
 fn run(
-    wpi: &Path,
+    tool: &Tool,
     phone: &PluggedIn,
     all: &[PluggedIn],
     line: &str,
@@ -1362,7 +1426,7 @@ fn run(
     let product_type = phone.product_type.as_deref().unwrap_or_default();
     let home = tempfile::tempdir().map_err(|error| error.to_string())?;
     let mut runner = Runner {
-        program: wpi,
+        tool,
         home: home.path(),
         log,
         sudo: false,
@@ -1380,7 +1444,7 @@ fn run(
 
     // From here on there is a result. A dry run is none, so it goes where
     // those of the simulated phone go.
-    let report = Report::start(&log_folder(), "cli", dry_run)
+    let report = Report::start(&log_folder(), tool.name, dry_run)
         .on(phone)
         .life_cycle();
     report.learn(line);
@@ -1426,6 +1490,7 @@ fn run(
         backups: &backups,
         found,
         root_access,
+        says: tool.app.as_ref().map_or(&[], |app| app.says),
     });
     if !root_access {
         const WHY: &str = "the patches do not know the Windows of the stock image";
@@ -1439,7 +1504,7 @@ fn run(
          stops for good when\nit is in emergency mode, away for {} minutes, not the same phone, or \
          when another phone is in mass storage mode.\n{}",
         AWAY.as_secs() / 60,
-        describe(&steps, runner.sudo)
+        describe(&steps, tool.app.as_ref(), runner.sudo)
     ));
     if found != Lock::Unlocked {
         report.skip(SAVE_FIRST, "no finished unlock on the phone");
@@ -1471,8 +1536,8 @@ fn run(
 }
 
 /// Takes the listed phones, one after the other.
-pub fn run_all(wpi: &Path) -> Result<(), String> {
-    let shown = devices(wpi);
+pub fn run_all(tool: &Tool) -> Result<(), String> {
+    let shown = devices(&tool.wpi);
     let all = all_phones(&shown)?;
     let (listed, others) = split_by_list(&all, &std::env::var(PHONES).unwrap_or_default())?;
     if !others.is_empty() {
@@ -1483,7 +1548,7 @@ pub fn run_all(wpi: &Path) -> Result<(), String> {
         |phone| {
             print(&format!("\n########## {phone} ##########"));
             let folder = phone.folder(&log_folder());
-            let log = folder.join("cli-life-cycle.log");
+            let log = folder.join(format!("{}-life-cycle.log", tool.name));
             fs::create_dir_all(&folder)
                 .and_then(|()| fs::write(&log, ""))
                 .map_err(|error| format!("{} cannot be written: {error}", log.display()))?;
@@ -1491,11 +1556,11 @@ pub fn run_all(wpi: &Path) -> Result<(), String> {
                 .into_iter()
                 .find(|device| device.socket == phone.socket)
                 .map(|device| device.line);
-            let result = run(wpi, phone, &all, &line.unwrap_or_default(), &log);
+            let result = run(tool, phone, &all, &line.unwrap_or_default(), &log);
             print(&format!("\nLog: {}", log.display()));
             result
         },
-        || devices(wpi),
+        || devices(&tool.wpi),
     );
     if failures.is_empty() {
         return Ok(());
@@ -1550,6 +1615,7 @@ pub mod tests {
             backups: Path::new("/fw/RM-1077/backups/1"),
             found,
             root_access: true,
+            says: &[],
         }
     }
 
@@ -2052,6 +2118,7 @@ pub mod tests {
     fn the_plan_can_be_read_beforehand() {
         let text = describe(
             &plan(Lock::Locked, Some("/fw/RM-1077/my donor.ffupart")),
+            None,
             true,
         );
         for part in [
@@ -2064,6 +2131,33 @@ pub mod tests {
             assert!(text.contains(part), "no {part}\n{text}");
         }
         println!("{text}");
+    }
+
+    #[test]
+    fn an_app_does_its_part_of_the_plan() {
+        let does =
+            |args: &[String]| (args[0] == "flash-ffu").then(|| "Flash in the app".to_owned());
+        let tool = Tool {
+            name: "app",
+            wpi: "/built/wpi".into(),
+            app: Some(App {
+                program: "/built/my app".into(),
+                does,
+                run: |_, _, _| Err("not here".to_owned()),
+                says: &[("FFU flashed successfully", "Flash successful!")],
+            }),
+        };
+        let app = tool.app.as_ref().unwrap();
+        let steps = life_cycle(&Target {
+            says: app.says,
+            ..target(Lock::Locked, None)
+        });
+        let text = describe(&steps, Some(app), false);
+        assert!(
+            text.contains("  Flash in the app\n      passed when it says \"Flash successful!\"\n")
+        );
+        assert!(text.contains("  wpi read-gpt --socket 02:1") && !text.contains("wpi flash-ffu"));
+        assert!(sudo_rule("me", &tool).contains("SETENV: /built/wpi, /built/my\\ app, /bin/dd"));
     }
 
     /// Root makes the backups on macOS, readable for root alone.
@@ -2101,6 +2195,9 @@ pub mod tests {
             "Waiting for manual reset of the phone..."
         ));
         assert!(table(&[]).lines().skip(1).all(is_private));
+        for line in ["Bluetooth MAC: A8 A1", "WLAN MAC 1: A8", "Public ID: 3A 91"] {
+            assert!(is_private(line), "{line}");
+        }
         assert!(!is_private("Flash protocol: 2.34"));
     }
 }

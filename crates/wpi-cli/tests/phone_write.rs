@@ -10,14 +10,19 @@ use std::path::Path;
 use std::process::Command;
 
 use life_cycle::tests::every_command;
-use life_cycle::{NO_SHARING, run_all, run_shown, wpi_command};
+use life_cycle::{NO_SHARING, Tool, run_all, run_shown, wpi_command};
 
 const WPI: &str = env!("CARGO_BIN_EXE_wpi");
 
 #[test]
 #[ignore = "ERASES the phones on USB"]
 fn the_command_line_takes_a_phone_through_its_life_cycle() {
-    if let Err(why) = run_all(Path::new(WPI)) {
+    let tool = Tool {
+        name: "cli",
+        wpi: WPI.into(),
+        app: None,
+    };
+    if let Err(why) = run_all(&tool) {
         panic!("\n\n{why}\n");
     }
 }
