@@ -1,0 +1,1756 @@
+//! The life cycle of a phone, run as the built `wpi` binary against a real
+//! one: stock image, unlock, backup, root access on and off, relock.
+//! IT ERASES THE PHONE, and a phone can be bricked by it.
+//!
+//! `cargo phone-write-tests` runs it. "The life cycle of a phone" in README.md
+//! says what it needs. With `WPI_WRITE_DRY_RUN=1` it only reads the phone and
+//! prints every command that it would run.
+//!
+//! [`life_cycle`] is all that is ever sent to the phone after it was read
+//! ([`Runner::read_the_phone`]). The functions that decide something take
+//! text and give an answer, and have tests that need no phone.
+
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use wpi_core::{Lumia, SwitchOptions, UsbBus};
+use wpi_imagepatch::{
+    ROOT_ACCESS_MAIN_OS, SECURE_BOOT_HACK_MAIN_OS, default_engine, supports_os_version,
+    unlock_definition,
+};
+use wpi_phone_report::Report;
+use wpi_storage::{DiskOpener, SystemDisks};
+
+const WPI: &str = env!("CARGO_BIN_EXE_wpi");
+
+const PHONES: &str = "WPI_WRITE_PHONES";
+const FIRMWARE: &str = "WPI_PHONE_TESTS_FIRMWARE";
+const DRY_RUN: &str = "WPI_WRITE_DRY_RUN";
+
+/// The names of the steps are published with the result.
+const READ: &str = "read the phone";
+const SAVE_FIRST: &str = "save the provisioning of an unlocked phone";
+const FLASH: &str = "flash the stock image";
+const RESTART: &str = "restart the phone once";
+const UNLOCK: &str = "unlock the boot loader";
+const BACK_UP: &str = "back up in mass storage mode";
+const ROOT_ON: &str = "enable root access";
+const ROOT_OFF: &str = "disable root access";
+const RELOCK: &str = "relock the boot loader";
+const FLASH_BACK: &str = "flash the stock image after a failure";
+
+/// The modes as `wpi devices` names them. It cannot tell the boot manager
+/// from flash mode.
+const NORMAL: &str = "normal mode";
+const BOOT_LOADER: &str = "boot manager or flash mode";
+const MASS_STORAGE: &str = "mass storage mode";
+const EMERGENCY: &str = "Qualcomm emergency mode";
+
+/// Seconds that a command waits for a phone that restarts: Windows can take
+/// ten minutes to start.
+const WAIT: &str = "600";
+/// How long the phone may be away between two commands, and how long a person
+/// gets to press the power button.
+const AWAY: Duration = Duration::from_secs(600);
+/// Seconds from the end of a command until the phone it restarted has left.
+const LEAVES: u64 = 10;
+/// Seconds that Windows gets after it started. The unlock fails half way on a
+/// volume that was not shut down cleanly.
+const SETTLES: u64 = 120;
+/// The same for the first start after a flash, which sets Windows up.
+const FIRST_START: u64 = 300;
+
+// ---------------------------------------------------------------------------
+// The plan
+// ---------------------------------------------------------------------------
+
+struct Step {
+    name: &'static str,
+    actions: Vec<Action>,
+    on_failure: OnFailure,
+}
+
+#[derive(Clone, Copy)]
+enum OnFailure {
+    Stop,
+    /// On to [`FLASH_BACK`], but only while the phone takes an image.
+    FlashAgain,
+    GoTo(&'static str),
+}
+
+enum Action {
+    /// A command, and what has to be true after it besides exit code 0.
+    Wpi {
+        args: Vec<String>,
+        /// It opens the disk of the phone or a file that such a command
+        /// wrote, which on macOS only root may.
+        disk: bool,
+        checks: Vec<Check>,
+    },
+    Pause(u64, &'static str),
+    Remove(String),
+}
+
+enum Check {
+    Says(String),
+    NeverSays(&'static str),
+    /// What `read-gpt` tells about the unlock.
+    Table(Lock),
+    NotEmpty(String),
+    ZipHas(String, &'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lock {
+    Locked,
+    Unlocked,
+    /// Some of the partitions of an unlock, but not those of a finished one.
+    HalfWay,
+}
+
+/// What the plan is made for. All paths are absolute.
+struct Target<'a> {
+    socket: &'a str,
+    stock: &'a str,
+    donor: Option<&'a str>,
+    /// A new folder for what belongs to this phone and this run.
+    backups: &'a Path,
+    /// What the partition table said before the first write.
+    found: Lock,
+}
+
+/// Everything that writes to the phone, in order. [`FLASH_BACK`] is the last
+/// step and runs only after a failure.
+fn life_cycle(target: &Target<'_>) -> Vec<Step> {
+    use Check::{NeverSays, NotEmpty, Table, ZipHas};
+    let says = |text: &str| Check::Says(text.to_owned());
+    let file = |name: &str| target.backups.join(name).display().to_string();
+    let command = |args: &[&str], disk, checks| Action::Wpi {
+        args: args
+            .iter()
+            .chain(&["--socket", target.socket, "--wait", WAIT])
+            .map(|arg| (*arg).to_owned())
+            .collect(),
+        disk,
+        checks,
+    };
+    let phone = |args: &[&str], checks| command(args, false, checks);
+    let disk = |args: &[&str], checks| command(args, true, checks);
+    let start_windows = |as_disk| {
+        command(
+            &["switch-mode", "normal"],
+            as_disk,
+            vec![
+                says("Phone is in normal mode"),
+                NeverSays("Windows on the phone may not be ready"),
+            ],
+        )
+    };
+    let settle = || Action::Pause(SETTLES, "Windows on the phone settles");
+    let first_start = || Action::Pause(FIRST_START, "Windows on the phone sets itself up");
+    let leaves = || Action::Pause(LEAVES, "the phone restarts");
+    // As a disk command: after a failure the phone can still be a disk.
+    let to_flash_mode = || {
+        disk(
+            &["switch-mode", "flash"],
+            vec![says("Phone is in flash mode")],
+        )
+    };
+    let read_gpt = |lock| phone(&["read-gpt"], vec![Table(lock)]);
+    let secure_boot = |state| {
+        let text = format!("UEFI Secure Boot: {state}");
+        phone(&["phone-info"], vec![Check::Says(text)])
+    };
+    let backed_up = || says(wpi_backup::SUCCESS_MESSAGE);
+    let save_provisioning = |archive: &str| {
+        disk(
+            &["backup-archive-provisioning", archive, "--yes"],
+            vec![backed_up(), ZipHas(archive.to_owned(), "DPP.bin")],
+        )
+    };
+    let copy = |efiesp: &str, main_os: &str| {
+        disk(
+            &["backup", "--efiesp", efiesp, "--main-os", main_os, "--yes"],
+            vec![
+                backed_up(),
+                NotEmpty(efiesp.to_owned()),
+                NotEmpty(main_os.to_owned()),
+            ],
+        )
+    };
+    let (check_efiesp, check_main_os) = (file("check-efiesp.img"), file("check-main-os.img"));
+    // No command says whether root access is on. The one that turns it on in
+    // image files says whether it was on, so it runs on copies.
+    let root_access = |state: &str| Action::Wpi {
+        args: [
+            "enable-root-access-on-image",
+            &check_efiesp,
+            &check_main_os,
+            "--yes",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        disk: true,
+        checks: vec![Check::Says(format!("{ROOT_ACCESS_MAIN_OS}: {state}"))],
+    };
+
+    let mut steps = Vec::new();
+    if target.found == Lock::Unlocked {
+        steps.push(Step {
+            name: SAVE_FIRST,
+            actions: vec![
+                save_provisioning(&file("provisioning-before.zip")),
+                start_windows(true),
+                settle(),
+            ],
+            on_failure: OnFailure::Stop,
+        });
+    }
+    let mut unlock = vec!["unlock-bootloader", target.stock];
+    unlock.extend(target.donor);
+    unlock.push("--yes");
+    let flash_stock = || {
+        phone(
+            &["flash-ffu", target.stock],
+            vec![says("FFU flashed successfully")],
+        )
+    };
+    steps.extend([
+        // First, because it shows that the way back works while the phone is
+        // still locked.
+        Step {
+            name: FLASH,
+            actions: vec![
+                flash_stock(),
+                leaves(),
+                start_windows(false),
+                first_start(),
+                read_gpt(Lock::Locked),
+            ],
+            on_failure: OnFailure::FlashAgain,
+        },
+        Step {
+            name: RESTART,
+            actions: vec![to_flash_mode(), start_windows(false), settle()],
+            on_failure: OnFailure::Stop,
+        },
+        Step {
+            name: UNLOCK,
+            actions: vec![
+                disk(&unlock, vec![says("Bootloader unlocked!")]),
+                start_windows(false),
+                settle(),
+                secure_boot("Disabled"),
+                read_gpt(Lock::Unlocked),
+            ],
+            on_failure: OnFailure::GoTo(FLASH_BACK),
+        },
+        Step {
+            name: BACK_UP,
+            actions: vec![
+                disk(
+                    &["switch-mode", "mass-storage"],
+                    vec![says("Phone is in mass storage mode")],
+                ),
+                save_provisioning(&file("provisioning.zip")),
+                copy(&file("efiesp.img"), &file("main-os.img")),
+                disk(
+                    &["backup-archive", &file("system.zip"), "--yes"],
+                    vec![
+                        backed_up(),
+                        ZipHas(file("system.zip"), wpi_backup::PARTITIONS_XML),
+                    ],
+                ),
+            ],
+            on_failure: OnFailure::GoTo(RELOCK),
+        },
+        // Goes on in mass storage mode: every visit to it writes to the phone
+        // and may need the power button.
+        Step {
+            name: ROOT_ON,
+            actions: vec![
+                disk(
+                    &["enable-root-access-on-phone", "--yes"],
+                    vec![says("Root Access successfully enabled!")],
+                ),
+                copy(&check_efiesp, &check_main_os),
+                root_access("was already patched"),
+                start_windows(true),
+                settle(),
+            ],
+            on_failure: OnFailure::GoTo(ROOT_OFF),
+        },
+        Step {
+            name: ROOT_OFF,
+            actions: vec![
+                // Says so too when a file could not be put back.
+                disk(
+                    &["disable-root-access-on-phone", "--yes"],
+                    vec![says("Root Access successfully disabled!")],
+                ),
+                copy(&check_efiesp, &check_main_os),
+                root_access("patched"),
+                Action::Remove(check_efiesp.clone()),
+                Action::Remove(check_main_os.clone()),
+                start_windows(true),
+                settle(),
+            ],
+            on_failure: OnFailure::GoTo(RELOCK),
+        },
+        Step {
+            name: RELOCK,
+            actions: vec![
+                to_flash_mode(),
+                disk(
+                    &["relock-phone", target.stock, "--yes"],
+                    vec![
+                        says("Phone is relocked"),
+                        // It goes on and reports success after these.
+                        NeverSays("Skipping Mass Storage mode"),
+                        NeverSays("The storage of the phone is encrypted"),
+                    ],
+                ),
+                leaves(),
+                start_windows(false),
+                settle(),
+                secure_boot("Enabled"),
+                read_gpt(Lock::Locked),
+                start_windows(false),
+            ],
+            on_failure: OnFailure::GoTo(FLASH_BACK),
+        },
+        Step {
+            name: FLASH_BACK,
+            actions: vec![
+                to_flash_mode(),
+                flash_stock(),
+                leaves(),
+                start_windows(false),
+                first_start(),
+                read_gpt(Lock::Locked),
+                start_windows(false),
+            ],
+            on_failure: OnFailure::Stop,
+        },
+    ]);
+    steps
+}
+
+/// The step after one that failed, with the phone in `mode`, or why nothing
+/// more may be sent to it.
+fn after_failure(steps: &[Step], failed: usize, mode: &str) -> Result<usize, String> {
+    let next = match steps[failed].on_failure {
+        OnFailure::Stop => {
+            return Err("there is no next step that would help by itself".to_owned());
+        }
+        OnFailure::FlashAgain if mode != BOOT_LOADER => {
+            return Err(format!("the phone is in {mode} and takes no image there"));
+        }
+        OnFailure::FlashAgain => FLASH_BACK,
+        OnFailure::GoTo(name) => name,
+    };
+    steps
+        .iter()
+        .position(|step| step.name == next)
+        .ok_or_else(|| format!("there is no step \"{next}\""))
+}
+
+impl Check {
+    fn holds(&self, output: &str) -> Result<(), String> {
+        let holds = match self {
+            Check::Says(text) => output.contains(text),
+            Check::NeverSays(text) => !output.contains(text),
+            Check::Table(lock) => lock_in(output) == Some(*lock),
+            Check::NotEmpty(file) => fs::metadata(file).is_ok_and(|file| file.len() > 0),
+            Check::ZipHas(archive, entry) => File::open(archive)
+                .ok()
+                .and_then(|file| zip::ZipArchive::new(file).ok())
+                .is_some_and(|mut zip| zip.by_name(entry).is_ok_and(|entry| entry.size() > 0)),
+        };
+        if holds {
+            Ok(())
+        } else {
+            Err(format!("this did not hold: {self}"))
+        }
+    }
+}
+
+impl fmt::Display for Check {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Check::Says(text) => write!(f, "it says \"{text}\""),
+            Check::NeverSays(text) => write!(f, "it does not say \"{text}\""),
+            Check::Table(Lock::Unlocked) => f.write_str(
+                "the partition table has IS_UNLOCKED and BACKUP_BS_NV, and no BACKUP_EFIESP",
+            ),
+            Check::Table(Lock::Locked) => f.write_str(
+                "the partition table has no IS_UNLOCKED, no BACKUP_BS_NV and no BACKUP_EFIESP",
+            ),
+            Check::Table(Lock::HalfWay) => f.write_str("the partition table is half unlocked"),
+            Check::NotEmpty(file) => write!(f, "{file} is not empty"),
+            Check::ZipHas(archive, entry) => write!(f, "{archive} holds {entry}"),
+        }
+    }
+}
+
+/// A command as someone would type it.
+fn typed(args: &[String]) -> String {
+    let quoted = args.iter().map(|arg| {
+        if arg.contains([' ', '(', '#']) {
+            format!("\"{arg}\"")
+        } else {
+            arg.clone()
+        }
+    });
+    quoted.collect::<Vec<_>>().join(" ")
+}
+
+/// The plan for a person to read.
+fn describe(steps: &[Step], sudo: bool) -> String {
+    let mut text = String::new();
+    for (number, step) in steps.iter().enumerate() {
+        text += &format!("\nStep {}: {}\n", number + 1, step.name);
+        if step.name == FLASH_BACK {
+            text += "  (only when a step before it failed)\n";
+        }
+        for action in &step.actions {
+            match action {
+                Action::Wpi { args, disk, checks } => {
+                    let root = if *disk && sudo { "sudo " } else { "" };
+                    text += &format!("  {root}wpi {}\n", typed(args));
+                    for check in checks {
+                        text += &format!("      passed when {check}\n");
+                    }
+                }
+                Action::Pause(seconds, why) => text += &format!("  wait {seconds} s: {why}\n"),
+                Action::Remove(file) => text += &format!("  delete {file}\n"),
+            }
+        }
+        text += &match step.on_failure {
+            OnFailure::Stop => {
+                "  if it fails: STOP, nothing more is sent to the phone\n".to_owned()
+            }
+            OnFailure::FlashAgain => {
+                format!(
+                    "  if it fails: go to \"{FLASH_BACK}\" if the phone is in {BOOT_LOADER}, else STOP\n"
+                )
+            }
+            OnFailure::GoTo(name) => format!("  if it fails: go to \"{name}\"\n"),
+        };
+    }
+    text
+}
+
+// ---------------------------------------------------------------------------
+// What the output of `wpi` says
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Device {
+    /// Only Windows tells it.
+    product_type: Option<String>,
+    mode: String,
+    socket: String,
+}
+
+/// The phones in the output of `wpi devices`, which has a line such as
+/// `  0421:06FC "Lumia 730 (RM-1040)": normal mode, bus 02 device 1, socket 02:1`
+/// for each.
+fn phones_in(devices: &str) -> Vec<Device> {
+    devices
+        .lines()
+        .skip_while(|line| *line != "Phones:")
+        .skip(1)
+        .take_while(|line| line.starts_with("  "))
+        .map(|line| {
+            let (name, rest) = line
+                .split_once("\": ")
+                .or_else(|| line.split_once(": "))
+                .unwrap_or(("", line));
+            let product_type = name
+                .strip_suffix(')')
+                .and_then(|name| name.rsplit_once('('))
+                .map(|(_, product_type)| product_type)
+                .filter(|product_type| product_type.starts_with("RM-"));
+            let socket = rest
+                .split_once(", socket ")
+                .and_then(|(_, rest)| rest.split(", ").next());
+            Device {
+                product_type: product_type.map(str::to_owned),
+                mode: rest.split(", ").next().unwrap_or_default().to_owned(),
+                socket: socket.unwrap_or_default().to_owned(),
+            }
+        })
+        .collect()
+}
+
+/// The one phone that is plugged in, or what to do about it.
+fn the_phone(devices: &str) -> Result<(Device, String), String> {
+    let phones = phones_in(devices);
+    let [phone] = &phones[..] else {
+        return Err(format!(
+            "{} phones are plugged in. Plug in exactly one, with Windows running on it.",
+            phones.len()
+        ));
+    };
+    if devices.contains("Devices that look like a phone in another mode:") {
+        return Err("Another device that looks like a phone is plugged in. Unplug it.".to_owned());
+    }
+    match &phone.product_type {
+        Some(product_type) if phone.mode == NORMAL => Ok((phone.clone(), product_type.clone())),
+        _ => Err(format!(
+            "The phone is in {} and does not tell its type (such as RM-1077). \
+             If a `wpi` still works on it, wait until that has ended. Then start Windows on it \
+             and run this again.",
+            phone.mode
+        )),
+    }
+}
+
+/// Whether the person wrote down that this type of phone may be erased.
+fn is_listed(product_type: &str, list: &str) -> Result<(), String> {
+    if list
+        .split([' ', ','])
+        .any(|listed| listed.eq_ignore_ascii_case(product_type))
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "This test ERASES the phone, and the plugged-in {product_type} is not in {PHONES}. \
+         If you want that, set {PHONES}={product_type} and run this again."
+    ))
+}
+
+enum Look {
+    /// The phone of this run, in this mode.
+    There(String),
+    /// It may be restarting.
+    Away,
+    Stop(String),
+}
+
+/// Whether the phone that `wpi devices` shows is still the one of this run
+/// and in a state in which a command may be sent to it.
+fn look_at(devices: &str, socket: &str, product_type: &str) -> Look {
+    let phones = phones_in(devices);
+    let phone = match &phones[..] {
+        [] => return Look::Away,
+        [phone] => phone,
+        _ => return Look::Stop("more than one phone is plugged in".to_owned()),
+    };
+    if phone.mode.starts_with(EMERGENCY) {
+        return Look::Stop("the phone is in emergency download mode".to_owned());
+    }
+    let other_type = phone.product_type.as_deref();
+    if phone.socket != socket || other_type.is_some_and(|other| other != product_type) {
+        return Look::Stop("this is not the phone, or not the USB port, of the start".to_owned());
+    }
+    Look::There(phone.mode.clone())
+}
+
+/// What `read-gpt` says about the unlock, or `None` when it is no partition
+/// table of a phone.
+fn lock_in(table: &str) -> Option<Lock> {
+    let has = |name: &str| {
+        table
+            .lines()
+            .any(|line| line.contains(" - 0x") && line.split_whitespace().next() == Some(name))
+    };
+    if !has("MainOS") || !has("EFIESP") {
+        return None;
+    }
+    Some(
+        match (
+            has("IS_UNLOCKED"),
+            has("BACKUP_BS_NV"),
+            has("BACKUP_EFIESP"),
+        ) {
+            (false, false, false) => Lock::Locked,
+            (true, true, false) => Lock::Unlocked,
+            _ => Lock::HalfWay,
+        },
+    )
+}
+
+/// Whether `phone-info` is about a phone with Bootloader Spec B: the tool
+/// goes by the major version of the flash protocol.
+fn is_spec_b(info: &str) -> Option<bool> {
+    let version = info
+        .lines()
+        .find_map(|line| line.strip_prefix("Flash protocol: "))?;
+    let major: u8 = version.split('.').next()?.parse().ok()?;
+    Some(major >= 2)
+}
+
+/// An FFU image as `show-ffu` tells about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Image {
+    path: String,
+    complete: bool,
+    platform_id: String,
+    os_version: String,
+}
+
+fn image_in(path: &str, shown: &str) -> Result<Image, String> {
+    let value = |key: &str| {
+        shown
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| format!("`wpi show-ffu` has no \"{key}\" for {path}"))
+    };
+    Ok(Image {
+        path: path.to_owned(),
+        complete: !shown.contains("This image was only downloaded in part."),
+        platform_id: value("Platform ID: ")?,
+        os_version: value("OS version: ")?,
+    })
+}
+
+/// The stock image for a phone with this platform ID, and the donor when the
+/// unlock needs one.
+fn choose<'a>(
+    images: &'a [Image],
+    platform_id: &str,
+) -> Result<(&'a Image, Option<&'a Image>), String> {
+    // The same comparison as the unlock makes.
+    let fits = |image: &Image| {
+        platform_id
+            .get(..image.platform_id.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(&image.platform_id))
+    };
+    let stock: Vec<&Image> = images
+        .iter()
+        .filter(|image| image.complete && fits(image))
+        .collect();
+    let [stock] = stock[..] else {
+        return Err(format!(
+            "There are {} complete FFU images for this phone ({platform_id}) in its folder of \
+             {FIRMWARE}. Keep exactly one.",
+            stock.len()
+        ));
+    };
+    let engine = default_engine().map_err(|error| error.to_string())?;
+    let knows = |definition: &str, image: &Image| {
+        supports_os_version(&engine, definition, &image.os_version).unwrap_or(false)
+    };
+    // The unlock goes on without a patch for MainOS, and Windows may then not
+    // start. Root access fails without one.
+    for definition in [SECURE_BOOT_HACK_MAIN_OS, ROOT_ACCESS_MAIN_OS] {
+        if !knows(definition, stock) {
+            return Err(format!(
+                "The patches ({definition}) do not know Windows {} of the stock image. \
+                 Use another stock image for this phone.",
+                stock.os_version
+            ));
+        }
+    }
+    if knows(unlock_definition(true), stock) {
+        return Ok((stock, None));
+    }
+    let donor = images
+        .iter()
+        .find(|image| knows(unlock_definition(true), image));
+    match donor {
+        Some(donor) => Ok((stock, Some(donor))),
+        None => Err(format!(
+            "The unlock does not know Windows {} of the stock image and needs a donor image. \
+             Run `wpi download-donor-ffu --folder <the folder of this phone in {FIRMWARE}>`.",
+            stock.os_version
+        )),
+    }
+}
+
+/// Whether `wpi` waits for someone to restart the phone by hand. It has two
+/// texts for that.
+fn asks_for_a_person(line: &str) -> bool {
+    line.contains("You need to restart the phone by hand now!")
+        || line.contains("You need to manually reset your phone now!")
+}
+
+/// Whether a line has a number of the phone, which stays in the log.
+fn is_private(line: &str) -> bool {
+    ["Volume{", "Root key hash:", "serial number", "IMEI"]
+        .iter()
+        .any(|word| line.contains(word))
+}
+
+/// Takes the lines that are complete out of what came so far. Progress ends
+/// with a carriage return.
+fn take_lines(pending: &mut Vec<u8>) -> Vec<String> {
+    let is_end = |byte: &u8| matches!(byte, b'\n' | b'\r');
+    let Some(end) = pending.iter().rposition(is_end) else {
+        return Vec::new();
+    };
+    let lines: Vec<u8> = pending.drain(..=end).collect();
+    String::from_utf8_lossy(&lines)
+        .split(['\n', '\r'])
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// What must be there before anything is sent to the phone
+// ---------------------------------------------------------------------------
+
+fn text_of(path: &Path) -> Result<String, String> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("Rename {}: its name is not text.", path.display()))
+}
+
+/// The FFU images in a folder and below it, without the backups.
+fn find_images(folder: &Path) -> Result<Vec<String>, String> {
+    let cannot = |error| format!("{} cannot be read: {error}", folder.display());
+    let mut images = Vec::new();
+    for entry in fs::read_dir(folder).map_err(cannot)? {
+        let path = entry.map_err(cannot)?.path();
+        if path.is_dir() {
+            if !path.ends_with("backups") {
+                images.extend(find_images(&path)?);
+            }
+        } else if path.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("ffu") || extension.eq_ignore_ascii_case("ffupart")
+        }) {
+            images.push(text_of(&path)?);
+        }
+    }
+    images.sort();
+    Ok(images)
+}
+
+/// The folder of this phone in the folder of the person.
+fn firmware_folder(product_type: &str) -> Result<PathBuf, String> {
+    let help = "See \"The life cycle of a phone\" in README.md.";
+    let folder = std::env::var(FIRMWARE)
+        .map(PathBuf::from)
+        .map_err(|_| format!("{FIRMWARE} does not name the folder with the firmware. {help}"))?;
+    if !folder.is_absolute() {
+        return Err(format!("Give the full path of the folder in {FIRMWARE}."));
+    }
+    let folder = folder.join(product_type);
+    if !folder.is_dir() {
+        return Err(format!("There is no folder {}. {help}", folder.display()));
+    }
+    Ok(folder)
+}
+
+/// A new folder for what this run saves of the phone.
+fn new_backups_folder(folder: &Path, sudo: bool) -> Result<PathBuf, String> {
+    let backups = (1..)
+        .map(|number: u32| folder.join("backups").join(number.to_string()))
+        .find(|folder| !folder.exists())
+        .ok_or("there is no free name for the backups")?;
+    let cannot = |why: String| format!("{} cannot be used: {why}", backups.display());
+    fs::create_dir_all(&backups).map_err(|error| cannot(error.to_string()))?;
+    if sudo {
+        // A backup made by root can only be read by root. The checks and the
+        // person need to read it too.
+        let user = std::env::var("USER").map_err(|error| cannot(error.to_string()))?;
+        let rights = format!("user:{user} allow read,file_inherit");
+        let output = Command::new("/bin/chmod")
+            .args(["+a", &rights])
+            .arg(&backups)
+            .output()
+            .map_err(|error| cannot(error.to_string()))?;
+        if !output.status.success() {
+            return Err(cannot(
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            ));
+        }
+    }
+    Ok(backups)
+}
+
+/// The line for `/etc/sudoers.d` with which the disk commands need no
+/// password.
+fn sudo_rule(user: &str) -> String {
+    format!(
+        "{user} ALL=(root) NOPASSWD:SETENV: {}, /bin/dd if\\=/dev/rdisk0 of\\=/dev/null bs\\=4096 count\\=1",
+        WPI.replace(' ', "\\ ")
+    )
+}
+
+// ---------------------------------------------------------------------------
+// The runner
+// ---------------------------------------------------------------------------
+
+fn log_folder() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("phone-tests")
+}
+
+fn log_path() -> PathBuf {
+    log_folder().join("cli-life-cycle.log")
+}
+
+/// To the screen and to the log. A closed terminal must not end the test
+/// while `wpi` writes, so this never fails.
+fn say(text: &str) {
+    let _ = writeln!(std::io::stdout(), "{text}");
+    let _ = OpenOptions::new()
+        .append(true)
+        .open(log_path())
+        .and_then(|mut log| writeln!(log, "{text}"));
+}
+
+fn call_the_person() {
+    let line = "#".repeat(70);
+    say(&format!(
+        "\x07\n{line}\n{line}\n##\n\
+         ##   THE PHONE NEEDS YOU NOW\n##\n\
+         ##   Hold its power button for about 10 seconds, until it vibrates.\n\
+         ##   Keep the cable plugged in. The test goes on by itself.\n\
+         ##   (If wpi itself names other buttons, press those.)\n##\n\
+         {line}\n{line}\n"
+    ));
+}
+
+/// Ctrl+C ends this test, but must not end a `wpi` that writes to the phone.
+fn shield_from_ctrl_c(command: &mut Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    // CREATE_NEW_PROCESS_GROUP
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, 0x200);
+}
+
+/// Runs a command with its output in the log, gives every line to `show` as
+/// it comes, and returns all of them. It never kills the command, and never
+/// returns before the command has ended.
+fn run_shown(
+    command: &mut Command,
+    log: &Path,
+    show: impl Fn(&str),
+) -> Result<(ExitStatus, String), String> {
+    // Into a file, not a pipe: a pipe would break under `wpi` when this test
+    // ends early, and `wpi` would end with it.
+    let cannot = |error| format!("{} cannot be used: {error}", log.display());
+    let mut output = File::open(log).map_err(cannot)?;
+    output.seek(SeekFrom::End(0)).map_err(cannot)?;
+    let log = OpenOptions::new().append(true).open(log).map_err(cannot)?;
+    shield_from_ctrl_c(command);
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().map_err(cannot)?)
+        .stderr(log)
+        .spawn()
+        .map_err(|error| format!("wpi does not start: {error}"))?;
+
+    const LONG: Duration = Duration::from_secs(15 * 60);
+    let start = Instant::now();
+    let mut remind_at = LONG;
+    let (mut pending, mut lines) = (Vec::new(), Vec::new());
+    loop {
+        // Before the output is read, so that its end is not missed.
+        let status = child.try_wait().ok().flatten();
+        let _ = output.read_to_end(&mut pending);
+        if status.is_some() {
+            pending.push(b'\n');
+        }
+        for line in take_lines(&mut pending) {
+            show(&line);
+            lines.push(line);
+        }
+        if let Some(status) = status {
+            return Ok((status, lines.join("\n")));
+        }
+        if start.elapsed() >= remind_at {
+            show(&format!(
+                "(wpi has worked for {} minutes. That can be right. Leave the cable in, and do \
+                 not stop anything.)",
+                remind_at.as_secs() / 60
+            ));
+            remind_at += LONG;
+        }
+        sleep(Duration::from_millis(100));
+    }
+}
+
+/// `wpi devices`: lists what the system knows, and sends nothing to a phone.
+fn devices() -> String {
+    let output = Command::new(WPI).arg("devices").output();
+    output.map_or_else(
+        |_| String::new(),
+        |output| String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
+}
+
+/// `phone-info` does not print the platform ID, so this asks with the call
+/// behind that command. The phone has to be in flash mode.
+fn platform_id(socket: &str) -> Result<String, String> {
+    let mut lumia = Lumia::new(UsbBus::new());
+    lumia.session_mut().follow(socket);
+    let info = lumia
+        .phone_info(&mut SwitchOptions::default())
+        .map_err(|error| format!("the platform ID cannot be read: {error}"))?;
+    info.platform_id
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| "the phone does not tell its platform ID".to_owned())
+}
+
+struct Runner<'a> {
+    /// The folder with the settings of this run.
+    home: &'a Path,
+    sudo: bool,
+    socket: &'a str,
+    product_type: &'a str,
+    /// `None` until everything is there that has to be.
+    report: Option<&'a Report>,
+}
+
+impl Runner<'_> {
+    /// Runs `wpi`, shows its output as it comes, and gives it when the exit
+    /// code is 0. Whatever happens here, `wpi` is never killed and nothing
+    /// returns before it has ended.
+    fn wpi(&self, args: &[String], disk: bool) -> Result<String, String> {
+        let root = disk && self.sudo;
+        say(&format!(
+            "\n> {}wpi {}",
+            if root { "sudo " } else { "" },
+            typed(args)
+        ));
+        let mut command = if root {
+            let mut home = std::ffi::OsString::from("HOME=");
+            home.push(self.home);
+            let mut command = Command::new("sudo");
+            command.arg("-n").arg(home).arg(WPI);
+            command
+        } else {
+            Command::new(WPI)
+        };
+        command
+            .args(args)
+            .env("ALLUSERSPROFILE", self.home)
+            .env("APPDATA", self.home.join("AppData"))
+            .env("HOME", self.home)
+            .env("XDG_CONFIG_HOME", self.home.join("config"))
+            .env("XDG_DATA_HOME", self.home.join("data"));
+        let start = Instant::now();
+        let (status, output) = run_shown(&mut command, &log_path(), |line| self.show(line))?;
+        say(&format!("  ({status}, {:.0?})", start.elapsed()));
+        if status.success() {
+            Ok(output)
+        } else {
+            Err(format!("`wpi {}` failed ({status})", args[0]))
+        }
+    }
+
+    /// One line of `wpi` on the screen. It is in the log already.
+    fn show(&self, line: &str) {
+        if !is_private(line) {
+            let _ = writeln!(std::io::stdout(), "  {line}");
+        }
+        if asks_for_a_person(line) {
+            self.person_acts();
+        }
+    }
+
+    fn person_acts(&self) {
+        call_the_person();
+        if let Some(report) = self.report {
+            report.person_acted();
+        }
+    }
+
+    /// The mode of the phone, once it is there. An error means that nothing
+    /// more may be sent to it.
+    fn look(&self) -> Result<String, String> {
+        let start = Instant::now();
+        loop {
+            match look_at(&devices(), self.socket, self.product_type) {
+                Look::There(mode) => return Ok(mode),
+                Look::Stop(why) => return Err(why),
+                Look::Away if start.elapsed() >= AWAY => {
+                    return Err("the phone is not seen on USB any more".to_owned());
+                }
+                Look::Away => sleep(Duration::from_secs(1)),
+            }
+        }
+    }
+
+    /// Runs a command on the phone, after a look at it. A phone that cannot
+    /// be told to leave mass storage mode is left to the person.
+    fn on_phone(&self, args: &[String], disk: bool) -> Result<String, String> {
+        self.look()?;
+        let result = self.wpi(args, disk);
+        let leaves = args[0] == "switch-mode" && args[1] != "mass-storage";
+        if result.is_ok() || !leaves || self.look()? != MASS_STORAGE {
+            return result;
+        }
+        self.person_acts();
+        let start = Instant::now();
+        while self.look()? == MASS_STORAGE {
+            if start.elapsed() >= AWAY {
+                return result;
+            }
+            sleep(Duration::from_secs(1));
+        }
+        self.wpi(args, disk)
+    }
+
+    fn on_computer(&self, args: &[&str]) -> Result<String, String> {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        self.wpi(&args, false)
+    }
+
+    /// Puts what is in the folder of the phone into the settings of this run.
+    fn add_firmware(&self, folder: &Path) -> Result<Vec<Image>, String> {
+        let mut images = Vec::new();
+        for path in find_images(folder)? {
+            self.on_computer(&["add-ffu", &path])?;
+            let image = image_in(&path, &self.on_computer(&["show-ffu", &path])?)?;
+            // Half an image would only be noticed half way through the flash.
+            if image.complete {
+                say("  Checking the image against its checksums. This can take minutes.");
+                match wpi_lumiadb::download::verify_ffu(Path::new(&path), None, None) {
+                    Ok(true) => {}
+                    Ok(false) => return Err(format!("{path} is damaged. Download it again.")),
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            images.push(image);
+        }
+        if !images.iter().any(|image| image.complete) {
+            return Err(format!(
+                "There is no complete FFU image in {}. See \"The life cycle of a phone\" in README.md.",
+                folder.display()
+            ));
+        }
+        self.on_computer(&["import-emergency", &text_of(folder)?])?;
+        let profiles = folder.join("flashing-profiles.xml");
+        if profiles.exists() {
+            self.on_computer(&["import-flashing-profiles", &text_of(&profiles)?])?;
+        }
+        Ok(images)
+    }
+
+    /// Whether the disk commands have to run through `sudo`, or what is
+    /// missing for them.
+    fn needs_sudo(&self) -> Result<bool, String> {
+        let Err(error) = SystemDisks::new().check_raw_access() else {
+            return Ok(false);
+        };
+        if !cfg!(target_os = "macos") {
+            return Err(format!(
+                "The disk of the phone cannot be opened later: {error}."
+            ));
+        }
+        // `-k`: a password that was typed a moment ago does not count. It
+        // would run out half way through the test.
+        let sudo = |args: &[&str]| {
+            let mut command = Command::new("sudo");
+            shield_from_ctrl_c(&mut command);
+            let output = command.args(["-n", "-k"]).args(args).output();
+            output
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        let home = format!("HOME={}", text_of(self.home)?);
+        // Root has to see the settings of this run, which have an image.
+        if !sudo(&[&home, WPI, "list-repository"]).is_some_and(|list| list.contains("FFU 0:")) {
+            return Err(format!(
+                "The commands that open the disk of the phone have to run as root, without a \
+                 password. Run\n  sudo visudo -f /etc/sudoers.d/wpi-phone-tests\nand write this \
+                 one line into it:\n  {}\nDelete that file after the tests: with it, any program \
+                 of yours can become root.",
+                sudo_rule(&std::env::var("USER").unwrap_or_else(|_| "<you>".to_owned()))
+            ));
+        }
+        // What the tool opens for the same question.
+        let first_disk = ["if=/dev/rdisk0", "of=/dev/null", "bs=4096", "count=1"];
+        if sudo(&[&["/bin/dd"], &first_disk[..]].concat()).is_none() {
+            return Err(
+                "Not even root may open a disk here. Give your terminal Full Disk Access (System \
+                 Settings > Privacy & Security), start it again and run this again."
+                    .to_owned(),
+            );
+        }
+        Ok(true)
+    }
+
+    /// Reads what the plan depends on and saves the partition table: whether
+    /// the phone has Bootloader Spec B, its platform ID, and the state of its
+    /// boot loader. It writes nothing to the phone and leaves it in the boot
+    /// manager.
+    fn read_the_phone(&self, backups: &Path) -> Result<(bool, String, Lock), String> {
+        let phone = |args: &[&str]| {
+            let args: Vec<String> = args
+                .iter()
+                .chain(&["--socket", self.socket, "--wait", WAIT])
+                .map(|arg| (*arg).to_owned())
+                .collect();
+            self.on_phone(&args, false)
+        };
+        phone(&["switch-mode", "normal"])?;
+        let info = phone(&["phone-info"])?;
+        if let Some(report) = self.report {
+            report.learn(&info);
+        }
+        let spec_b = is_spec_b(&info).ok_or("`phone-info` does not tell the flash protocol")?;
+        let platform_id = platform_id(self.socket)?;
+        let lock = lock_in(&phone(&["read-gpt"])?)
+            .ok_or("the partition table has no MainOS and EFIESP")?;
+
+        let xml = backups.join("gpt.xml");
+        phone(&["backup-gpt", &text_of(&xml)?])?;
+        if !fs::read_to_string(&xml).is_ok_and(|xml| xml.contains("MainOS")) {
+            return Err(format!(
+                "{} has no partition table in it",
+                backups.display()
+            ));
+        }
+        Ok((spec_b, platform_id, lock))
+    }
+
+    fn run_step(&self, step: &Step) -> Result<(), String> {
+        for action in &step.actions {
+            match action {
+                Action::Wpi { args, disk, checks } => {
+                    let output = if args.iter().any(|arg| arg == "--socket") {
+                        self.on_phone(args, *disk)?
+                    } else {
+                        self.wpi(args, *disk)?
+                    };
+                    for check in checks {
+                        check.holds(&output)?;
+                        say(&format!("  checked: {check}"));
+                    }
+                }
+                Action::Pause(seconds, why) => {
+                    say(&format!("\n  Waiting {seconds} s: {why}."));
+                    sleep(Duration::from_secs(*seconds));
+                }
+                Action::Remove(file) => fs::remove_file(file)
+                    .map_err(|error| format!("{file} cannot be deleted: {error}"))?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs the plan. Gives what failed, and why the test stopped if it did.
+    fn run_steps(&self, steps: &[Step]) -> Vec<String> {
+        let mut failures = Vec::new();
+        let mut index = 0;
+        while let Some(step) = steps.get(index) {
+            if step.name == FLASH_BACK && failures.is_empty() {
+                break;
+            }
+            say(&format!("\n===== {} =====", step.name));
+            if let Some(report) = self.report {
+                report.step(step.name);
+            }
+            let Err(why) = self.run_step(step) else {
+                index += 1;
+                continue;
+            };
+            if let Some(report) = self.report {
+                report.failed();
+            }
+            say(&format!("\n!!!!! FAILED: {}: {why}", step.name));
+            failures.push(format!("{}: {why}", step.name));
+            match self
+                .look()
+                .and_then(|mode| after_failure(steps, index, &mode))
+            {
+                Ok(next) => index = next,
+                Err(why) => {
+                    failures.push(format!(
+                        "STOPPED, nothing more is sent to the phone: {why}. \
+                         See \"When it stops\" in README.md."
+                    ));
+                    break;
+                }
+            }
+        }
+        failures
+    }
+}
+
+fn run() -> Result<(), String> {
+    // Any value: someone who writes "true" does not want the phone erased.
+    let dry_run = std::env::var_os(DRY_RUN).is_some_and(|value| !value.is_empty());
+
+    say("===== check the files and the rights =====");
+    let shown = devices();
+    let (device, product_type) = the_phone(&shown)?;
+    is_listed(&product_type, &std::env::var(PHONES).unwrap_or_default())?;
+    let folder = firmware_folder(&product_type)?;
+    let home = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut runner = Runner {
+        home: home.path(),
+        sudo: false,
+        socket: &device.socket,
+        product_type: &product_type,
+        report: None,
+    };
+    let images = runner.add_firmware(&folder)?;
+    runner.sudo = runner.needs_sudo()?;
+    let backups = new_backups_folder(&folder, runner.sudo)?;
+
+    // From here on there is a result. A dry run is none, so it goes where
+    // those of the simulated phone go.
+    let report = Report::start(&log_folder(), "cli", dry_run).life_cycle();
+    report.learn(&shown);
+    runner.report = Some(&report);
+    say(&format!("\n===== {READ} ====="));
+    report.step(READ);
+    let (spec_b, platform_id, found) = runner.read_the_phone(&backups)?;
+    say(&format!(
+        "\nThe partition table is in {}",
+        backups.display()
+    ));
+
+    let normal = ["switch-mode", "normal", "--socket", &device.socket].map(str::to_owned);
+    if !spec_b {
+        for step in [
+            SAVE_FIRST, FLASH, RESTART, UNLOCK, BACK_UP, ROOT_ON, ROOT_OFF, RELOCK,
+        ] {
+            report.skip(step, "older boot loader");
+        }
+        runner.on_phone(&normal, false)?;
+        report.passed();
+        say("\nThis phone has the older boot loader (Spec A). Nothing is written to it.");
+        return Ok(());
+    }
+
+    let (stock, donor) = choose(&images, &platform_id)?;
+    let steps = life_cycle(&Target {
+        socket: &device.socket,
+        stock: &stock.path,
+        donor: donor.map(|donor| donor.path.as_str()),
+        backups: &backups,
+        found,
+    });
+    say(&format!(
+        "\nThe plan for this {product_type}. Before each command the test looks at the phone, and \
+         stops for good when\nit is in emergency mode, away for {} minutes, not the same phone, or \
+         not the only one.\n{}",
+        AWAY.as_secs() / 60,
+        describe(&steps, runner.sudo)
+    ));
+    if found != Lock::Unlocked {
+        report.skip(SAVE_FIRST, "no finished unlock on the phone");
+    }
+    if dry_run {
+        for step in steps.iter().filter(|step| step.name != FLASH_BACK) {
+            report.skip(step.name, "dry run");
+        }
+        runner.on_phone(&normal, false)?;
+        report.passed();
+        say(&format!(
+            "\nDry run: nothing was written to the phone. Run it without {DRY_RUN} to do the above."
+        ));
+        return Ok(());
+    }
+
+    let mut failures = runner.run_steps(&steps);
+    // Also after a failure: the search for a profile can take hours.
+    let profiles = text_of(&folder.join("flashing-profiles.xml"))?;
+    if let Err(why) = runner.on_computer(&["export-flashing-profiles", &profiles]) {
+        failures.push(why);
+    }
+    if failures.is_empty() {
+        report.passed();
+        return Ok(());
+    }
+    report.failed();
+    Err(failures.join("\n"))
+}
+
+#[test]
+#[ignore = "ERASES the phone on USB"]
+fn the_command_line_takes_a_phone_through_its_life_cycle() {
+    fs::create_dir_all(log_folder()).unwrap();
+    fs::write(log_path(), "").unwrap();
+    let result = run();
+    println!("\nLog: {}", log_path().display());
+    if let Err(why) = result {
+        panic!("\n\n{why}\n");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lumia_flashapp::{FlashAppPhoneInfo, FlashAppType, LogAudience};
+
+    use super::*;
+
+    const SOCKET: &str = "02:1";
+
+    /// The output of `wpi devices` with these lines about phones.
+    fn listed(phones: &[&str]) -> String {
+        if phones.is_empty() {
+            return "No phone found in a mode this tool knows.\n".to_owned();
+        }
+        let lines: String = phones.iter().map(|line| format!("  {line}\n")).collect();
+        format!("Phones:\n{lines}")
+    }
+
+    fn windows(product_type: &str, socket: &str) -> String {
+        format!(
+            "0421:06FC \"Lumia 640 Dual SIM ({product_type})\": normal mode, bus 02 device 1, \
+             socket {socket}, serial number 5E71A1"
+        )
+    }
+
+    fn boot_loader(mode: &str) -> String {
+        format!("0421:066E \"Lumia\": {mode}, bus 02 device 4, socket {SOCKET}")
+    }
+
+    /// The output of `wpi read-gpt` with these partitions besides the usual.
+    fn table(more: &[&str]) -> String {
+        let names = ["DPP", "UEFI_BS_NV", "BACKUP_SBL1", "EFIESP", "MainOS"];
+        let rows = names.iter().chain(more).map(|name| {
+            format!(
+                "{name:<20}0x{:08X} - 0x{:08X}    \\\\?\\Volume{{b36a}}\\\n",
+                0x1000, 0x4FFF
+            )
+        });
+        format!("Phone found in flash mode\n{}", rows.collect::<String>())
+    }
+
+    fn plan(found: Lock, donor: Option<&str>) -> Vec<Step> {
+        life_cycle(&Target {
+            socket: SOCKET,
+            stock: "/fw/RM-1077/stock.ffu",
+            donor,
+            backups: Path::new("/fw/RM-1077/backups/1"),
+            found,
+        })
+    }
+
+    fn position(steps: &[Step], name: &str) -> usize {
+        steps.iter().position(|step| step.name == name).unwrap()
+    }
+
+    #[test]
+    fn only_one_phone_that_runs_windows_is_taken() {
+        let one = windows("RM-1077", SOCKET);
+        let (device, product_type) = the_phone(&listed(&[&one])).unwrap();
+        assert_eq!(product_type, "RM-1077");
+        assert_eq!((&*device.mode, &*device.socket), (NORMAL, SOCKET));
+
+        // The name of a bus on Windows has brackets.
+        let long = "PCIROOT(0)#PCI(1400)#USBROOT(0):1.2";
+        let (device, product_type) = the_phone(&listed(&[&windows("RM-1077", long)])).unwrap();
+        assert_eq!((&*product_type, &*device.socket), ("RM-1077", long));
+
+        for devices in [
+            listed(&[]),
+            listed(&[&one, &windows("RM-1040", "02:2")]),
+            listed(&[&boot_loader(BOOT_LOADER)]),
+            listed(&["0421:0661: normal mode, bus 02 device 1, socket 02:1"]),
+            format!(
+                "{}Devices that look like a phone in another mode:\n  0421:0001: not in a mode\n",
+                listed(&[&one])
+            ),
+        ] {
+            assert!(the_phone(&devices).is_err(), "{devices}");
+        }
+    }
+
+    #[test]
+    fn a_phone_that_is_not_listed_is_refused() {
+        for list in [
+            "RM-1077",
+            "RM-1040, rm-1077",
+            "RM-1040 RM-1077",
+            "RM-1040,RM-1077",
+        ] {
+            assert_eq!(is_listed("RM-1077", list), Ok(()), "{list}");
+        }
+        for list in [
+            "", " ", ",", "all", "*", "RM-107", "RM-10777", "1077", "RM-1040",
+        ] {
+            assert!(is_listed("RM-1077", list).is_err(), "{list}");
+        }
+    }
+
+    #[test]
+    fn the_test_stops_at_a_phone_it_may_not_touch() {
+        let look = |phones: &[&str]| look_at(&listed(phones), SOCKET, "RM-1077");
+        let stops = |phones: &[&str]| matches!(look(phones), Look::Stop(_));
+        assert!(matches!(look(&[]), Look::Away));
+        assert!(
+            matches!(look(&[&windows("RM-1077", SOCKET)]), Look::There(mode) if mode == NORMAL)
+        );
+        // Outside Windows the phone does not tell its type.
+        for mode in [BOOT_LOADER, MASS_STORAGE] {
+            assert!(matches!(look(&[&boot_loader(mode)]), Look::There(found) if found == mode));
+        }
+        assert!(stops(&[&windows("RM-1040", SOCKET)]));
+        assert!(stops(&[&windows("RM-1077", "02:2")]));
+        assert!(stops(&[
+            &windows("RM-1077", SOCKET),
+            &boot_loader(MASS_STORAGE)
+        ]));
+        assert!(stops(&[&boot_loader(
+            "Qualcomm emergency mode (waiting for a flash programmer)"
+        )]));
+    }
+
+    #[test]
+    fn the_partition_table_tells_the_unlock() {
+        assert_eq!(lock_in(&table(&[])), Some(Lock::Locked));
+        assert_eq!(
+            lock_in(&table(&["IS_UNLOCKED", "BACKUP_BS_NV"])),
+            Some(Lock::Unlocked)
+        );
+        for stopped in [
+            &["BACKUP_BS_NV"][..],
+            &["IS_UNLOCKED"],
+            &["BACKUP_BS_NV", "BACKUP_EFIESP"],
+            &["IS_UNLOCKED", "BACKUP_BS_NV", "BACKUP_EFIESP"],
+        ] {
+            assert_eq!(lock_in(&table(stopped)), Some(Lock::HalfWay), "{stopped:?}");
+        }
+        assert_eq!(lock_in(""), None);
+        assert_eq!(lock_in("MainOS and EFIESP cannot be read"), None);
+    }
+
+    #[test]
+    fn the_phone_info_tells_the_boot_loader() {
+        let info = |major, secure_boot| {
+            let info = FlashAppPhoneInfo {
+                app: Some(FlashAppType::FlashApp),
+                flash_app_protocol_version_major: major,
+                flash_app_protocol_version_minor: 34,
+                platform_secure_boot_enabled: true,
+                uefi_secure_boot_enabled: secure_boot,
+                ..FlashAppPhoneInfo::default()
+            };
+            info.log_lines(LogAudience::Console).join("\n")
+        };
+        assert_eq!(is_spec_b(&info(2, true)), Some(true));
+        assert_eq!(is_spec_b(&info(1, true)), Some(false));
+        assert_eq!(is_spec_b("Flash app: 2.57"), None);
+        let on = Check::Says("UEFI Secure Boot: Enabled".to_owned());
+        let off = Check::Says("UEFI Secure Boot: Disabled".to_owned());
+        assert!(on.holds(&info(2, true)).is_ok() && off.holds(&info(2, true)).is_err());
+        assert!(on.holds(&info(2, false)).is_err() && off.holds(&info(2, false)).is_ok());
+    }
+
+    #[test]
+    fn the_stock_image_is_the_complete_one_for_the_phone() {
+        let image = |path: &str, platform_id: &str, os_version: &str, partial: bool| {
+            let part = if partial {
+                "This image was only downloaded in part.\n"
+            } else {
+                ""
+            };
+            let shown = format!(
+                "FFU: {path}\n{part}Platform ID: {platform_id}\nFirmware version: 02177.0\n\
+                 OS version: {os_version}\n\nPartition table:\n"
+            );
+            image_in(path, &shown).unwrap()
+        };
+        const PHONE: &str = "Nokia.MSM8226.P6036.1.2";
+        const MINE: &str = "Nokia.MSM8226.P6036";
+        let new = image("new.ffu", MINE, "10.0.10586.318", false);
+        let old = image("old.ffu", MINE, "8.10.14234.375", false);
+        let part = image("part.ffupart", MINE, "10.0.10586.318", true);
+        let other = image("other.ffu", "Nokia.MSM8974.P6081", "10.0.10586.318", false);
+        let donor = image("donor.ffupart", "Microsoft.X", "10.0.10586.318", true);
+        let unknown = image("unknown.ffu", MINE, "10.0.1.1", false);
+
+        let images = [part.clone(), other.clone(), new.clone()];
+        assert_eq!(choose(&images, PHONE), Ok((&images[2], None)));
+        let images = [donor, old.clone()];
+        assert_eq!(choose(&images, PHONE), Ok((&images[1], Some(&images[0]))));
+        for images in [
+            &[][..],
+            &[part, other],
+            &[new, old.clone()],
+            // No donor, and a Windows that the patches do not know.
+            &[old],
+            &[unknown],
+        ] {
+            assert!(choose(images, PHONE).is_err(), "{images:?}");
+        }
+        assert!(image_in("x.ffu", "FFU: x.ffu\nPlatform ID: \n").is_err());
+    }
+
+    #[test]
+    fn the_plan_has_every_step_in_order() {
+        let names = |steps: &[Step]| steps.iter().map(|step| step.name).collect::<Vec<_>>();
+        let rest = [
+            FLASH, RESTART, UNLOCK, BACK_UP, ROOT_ON, ROOT_OFF, RELOCK, FLASH_BACK,
+        ];
+        assert_eq!(names(&plan(Lock::Locked, None)), rest);
+        assert_eq!(names(&plan(Lock::HalfWay, None)), rest);
+        let unlocked = names(&plan(Lock::Unlocked, None));
+        assert_eq!((unlocked[0], &unlocked[1..]), (SAVE_FIRST, &rest[..]));
+    }
+
+    #[test]
+    fn every_command_of_the_plan_is_for_this_phone_and_asks_nothing() {
+        const ASK: [&str; 7] = [
+            "unlock-bootloader",
+            "relock-phone",
+            "enable-root-access-on-phone",
+            "disable-root-access-on-phone",
+            "enable-root-access-on-image",
+            "backup",
+            "backup-archive",
+        ];
+        const NEVER_ASK: [&str; 4] = ["flash-ffu", "switch-mode", "phone-info", "read-gpt"];
+        for step in plan(Lock::Unlocked, Some("/fw/RM-1077/donor.ffupart")) {
+            for action in &step.actions {
+                let Action::Wpi { args, checks, .. } = action else {
+                    continue;
+                };
+                let name = args[0].trim_end_matches("-provisioning");
+                assert!(!checks.is_empty(), "{args:?} is not checked");
+                let asks = ASK.contains(&name);
+                assert!(asks || NEVER_ASK.contains(&name), "{args:?} is new");
+                assert_eq!(args.iter().any(|arg| arg == "--yes"), asks, "{args:?}");
+                if name != "enable-root-access-on-image" {
+                    assert!(
+                        args.ends_with(&["--socket", SOCKET, "--wait", WAIT].map(str::to_owned))
+                    );
+                }
+                if name == "switch-mode" {
+                    assert!(["normal", "flash", "mass-storage"].contains(&&*args[1]));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_after_a_failure_can_leave_mass_storage_mode() {
+        let steps = plan(Lock::Locked, None);
+        for name in [ROOT_OFF, RELOCK, FLASH_BACK] {
+            let first = &steps[position(&steps, name)].actions[0];
+            assert!(matches!(first, Action::Wpi { disk: true, .. }), "{name}");
+        }
+    }
+
+    /// `wpi` takes the plan: with a phone that is not there, every command
+    /// gets past the reading of its arguments.
+    #[test]
+    fn the_command_line_knows_every_command_of_the_plan() {
+        for step in plan(Lock::Unlocked, Some("/fw/RM-1077/donor.ffupart")) {
+            for action in &step.actions {
+                let Action::Wpi { args, .. } = action else {
+                    continue;
+                };
+                // `--help` wins over everything else, so nothing runs; wrong
+                // options before it are still refused.
+                let output = Command::new(WPI).args(args).arg("--help").output().unwrap();
+                assert!(output.status.success(), "{args:?}");
+                let shown = String::from_utf8_lossy(&output.stdout).into_owned();
+                for option in args.iter().filter(|arg| arg.starts_with("--")) {
+                    assert!(shown.contains(option.as_str()), "{option} of {args:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_failure_leads_to_the_step_that_helps() {
+        let steps = plan(Lock::Unlocked, None);
+        let next = |failed, mode| {
+            after_failure(&steps, position(&steps, failed), mode).map(|next| steps[next].name)
+        };
+        assert_eq!(next(UNLOCK, MASS_STORAGE), Ok(FLASH_BACK));
+        assert_eq!(next(BACK_UP, MASS_STORAGE), Ok(RELOCK));
+        assert_eq!(next(ROOT_ON, MASS_STORAGE), Ok(ROOT_OFF));
+        assert_eq!(next(ROOT_OFF, NORMAL), Ok(RELOCK));
+        assert_eq!(next(RELOCK, NORMAL), Ok(FLASH_BACK));
+        // Once more only while the phone takes an image.
+        assert_eq!(next(FLASH, BOOT_LOADER), Ok(FLASH_BACK));
+        assert!(next(FLASH, NORMAL).is_err());
+        for step in [SAVE_FIRST, RESTART, FLASH_BACK] {
+            assert!(next(step, BOOT_LOADER).is_err(), "{step}");
+        }
+        // No failure leads back, so the test cannot go round in circles.
+        for (index, step) in steps.iter().enumerate() {
+            if let Ok(next) = after_failure(&steps, index, BOOT_LOADER) {
+                assert!(next > index, "{}", step.name);
+            }
+        }
+    }
+
+    #[test]
+    fn exit_code_0_is_not_enough() {
+        let steps = plan(Lock::Locked, None);
+        let holds = |step: &str, command: &str, output: &str| {
+            let actions = &steps[position(&steps, step)].actions;
+            let checks = actions.iter().find_map(|action| match action {
+                Action::Wpi { args, checks, .. } if args[0] == command => Some(checks),
+                _ => None,
+            });
+            checks
+                .unwrap()
+                .iter()
+                .all(|check| check.holds(output).is_ok())
+        };
+        let relocked = "Command: Relock phone\nEdit BCD\nPhone is relocked";
+        assert!(holds(RELOCK, "relock-phone", relocked));
+        let skipped = format!("Skipping Mass Storage mode\n{relocked}");
+        assert!(!holds(RELOCK, "relock-phone", &skipped));
+
+        let on = "RootAccess-MainOS: was already patched (version 10.0.10586.318)";
+        let off = "RootAccess-MainOS: patched (version 10.0.10586.318)";
+        let command = "enable-root-access-on-image";
+        assert!(holds(ROOT_ON, command, on) && !holds(ROOT_ON, command, off));
+        assert!(holds(ROOT_OFF, command, off) && !holds(ROOT_OFF, command, on));
+    }
+
+    #[test]
+    fn files_are_looked_into() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name).display().to_string();
+        let mut zip = zip::ZipWriter::new(File::create(path("a.zip")).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("Partitions.xml", options).unwrap();
+        zip.write_all(b"<Partitions/>").unwrap();
+        zip.start_file("DPP.bin", options).unwrap();
+        zip.finish().unwrap();
+        fs::write(path("empty.img"), "").unwrap();
+
+        let has = |file: &str, entry| Check::ZipHas(path(file), entry).holds("").is_ok();
+        assert!(has("a.zip", "Partitions.xml"));
+        // An empty entry, no entry, no archive, no file.
+        assert!(!has("a.zip", "DPP.bin") && !has("a.zip", "x"));
+        assert!(!has("empty.img", "DPP.bin") && !has("missing.zip", "DPP.bin"));
+        assert!(Check::NotEmpty(path("a.zip")).holds("").is_ok());
+        assert!(Check::NotEmpty(path("empty.img")).holds("").is_err());
+
+        // Images below the folder count, those next to the backups do not.
+        for file in ["b.FFU", "RM-1085/a.ffupart", "backups/1/c.ffu", "d.xml"] {
+            let file = folder.path().join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "").unwrap();
+        }
+        let images = find_images(folder.path()).unwrap();
+        assert_eq!(images.len(), 2, "{images:?}");
+    }
+
+    /// The checks look for texts of the tool. When one is changed there, a
+    /// real run would take a success for a failure.
+    #[test]
+    fn the_texts_are_those_of_the_tool() {
+        let relock = include_str!("../../wpi-unlock/src/flow/relock.rs");
+        let unlock = include_str!("../../wpi-unlock/src/flow/unlock.rs");
+        let mass = include_str!("../../wpi-unlock/src/flow/mass.rs");
+        let flow = include_str!("../../wpi-unlock/src/flow/mod.rs");
+        let switch = include_str!("../../wpi-core/src/switch.rs");
+        let phone = include_str!("../src/phone.rs");
+        let printer = include_str!("../src/flashparts.rs");
+        for (text, source) in [
+            ("Bootloader unlocked!", unlock),
+            ("Phone is relocked", relock),
+            ("Skipping Mass Storage mode", relock),
+            ("The storage of the phone is encrypted", relock),
+            ("Root Access successfully enabled!", mass),
+            ("Root Access successfully disabled!", mass),
+            ("You need to manually reset your phone now!", flow),
+            ("You need to restart the phone by hand now!", printer),
+            ("Windows on the phone may not be ready", switch),
+            ("Phone is in {target} mode", phone),
+            ("FFU flashed successfully", phone),
+        ] {
+            assert!(
+                source.contains(&format!("\"{text}"))
+                    || source.contains(&format!("WARNING: {text}")),
+                "{text}"
+            );
+        }
+        for (mode, name) in [
+            (wpi_usb::PhoneMode::Normal, NORMAL),
+            (wpi_usb::PhoneMode::Uefi, BOOT_LOADER),
+            (wpi_usb::PhoneMode::MassStorage, MASS_STORAGE),
+            (wpi_usb::PhoneMode::QualcommEmergency, EMERGENCY),
+        ] {
+            assert_eq!(mode.name(), name);
+        }
+    }
+
+    #[test]
+    fn the_plan_can_be_read_beforehand() {
+        let text = describe(
+            &plan(Lock::Locked, Some("/fw/RM-1077/my donor.ffupart")),
+            true,
+        );
+        for part in [
+            "Step 1: flash the stock image\n  wpi flash-ffu /fw/RM-1077/stock.ffu --socket 02:1",
+            "  sudo wpi unlock-bootloader /fw/RM-1077/stock.ffu \"/fw/RM-1077/my donor.ffupart\" --yes",
+            "      passed when it does not say \"Skipping Mass Storage mode\"\n",
+            "  if it fails: go to \"flash the stock image after a failure\"\n",
+        ] {
+            assert!(text.contains(part), "no {part}\n{text}");
+        }
+        println!("{text}");
+    }
+
+    #[test]
+    fn a_command_is_shown_collected_and_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let log = folder.path().join("log");
+        fs::write(&log, "of the command before\n").unwrap();
+        let shown = std::cell::RefCell::new(Vec::new());
+        let run = |args: &[&str]| {
+            let show = |line: &str| shown.borrow_mut().push(line.to_owned());
+            run_shown(Command::new(WPI).args(args), &log, show).unwrap()
+        };
+        let (status, output) = run(&["show-ffu", "no-such-file.ffu"]);
+        assert!(!status.success());
+        // Standard error too, and nothing of the command before.
+        assert!(
+            output.starts_with("FFU: no-such-file.ffu\nError: "),
+            "{output}"
+        );
+        let (status, output) = run(&["--version"]);
+        assert!(status.success() && output.starts_with("wpi "), "{output}");
+        assert_eq!(shown.borrow().last(), Some(&output));
+        let log = fs::read_to_string(&log).unwrap();
+        assert!(log.starts_with("of the command before\nFFU: ") && log.contains(&output));
+    }
+
+    /// Root makes the backups on macOS, readable for root alone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_backup_made_by_root_can_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        for (sudo, number) in [(true, "1"), (false, "2")] {
+            let backups = new_backups_folder(folder.path(), sudo).unwrap();
+            assert!(backups.ends_with(number));
+            let file = backups.join("a.zip");
+            fs::write(&file, "x").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+            assert_eq!(fs::read(&file).is_ok(), sudo);
+        }
+    }
+
+    #[test]
+    fn output_is_shown_line_by_line() {
+        let mut pending = b"Flashing\n\r  1%\r  2".to_vec();
+        assert_eq!(take_lines(&mut pending), ["Flashing", "  1%"]);
+        assert_eq!(pending, b"  2");
+        assert!(take_lines(&mut pending).is_empty());
+        pending.extend(b"%\r\nDone\n");
+        assert_eq!(take_lines(&mut pending), ["  2%", "Done"]);
+
+        assert!(asks_for_a_person(
+            "You need to manually reset your phone now!"
+        ));
+        assert!(asks_for_a_person(
+            "You need to restart the phone by hand now!"
+        ));
+        assert!(!asks_for_a_person(
+            "Waiting for manual reset of the phone..."
+        ));
+        assert!(table(&[]).lines().skip(1).all(is_private));
+        assert!(!is_private("Flash protocol: 2.34"));
+    }
+}
