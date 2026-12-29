@@ -169,11 +169,12 @@ Everything that reads or writes the disk of a phone in mass storage mode needs a
 
 ## Leaving mass storage mode
 
-In mass storage mode most phones (USB ID 045E:9006) are only a disk, so there was no way to restart them from the computer. This tool adds a patch to `mobilestartup.efi`, the file the unlock patches anyway: when the disk is ejected (the SCSI command START STOP UNIT with the eject bit), the phone restarts. `switch-mode`, the unlock and the relock use it. A phone without the patch stays, and you are asked to hold the power button as before.
+In mass storage mode most phones (USB ID 045E:9006) are only a disk, so there was no way to restart them from the computer. This tool adds a patch to `mobilestartup.efi`, the file the unlock patches anyway: the phone restarts when a USB request asks for it (a vendor request on the control pipe that starts with the bytes 40 57 50 49), or when its disk is ejected (the SCSI command START STOP UNIT with the eject bit). `switch-mode`, the unlock and the relock use it. A phone without the patch stays, and you are asked to hold the power button as before.
 
 - Only version 10.0.10586.318 of the file has the patch so far. A phone gets that version when the unlock takes the file from another image because its own version isn't supported, which is always the case for Windows Phone 8.1. The other 20 versions are patched like the original does it.
 - A phone that was unlocked before gets the patch when you unlock it again, or with `wpi enable-root-access` in mass storage mode, which also enables root access. It works from the next time the phone goes to mass storage mode.
-- The tool can eject the disk on Linux and Windows. macOS doesn't send the eject bit to a disk that is not removable, so the power button is still needed there.
+- The tool sends the USB request on Linux and macOS, which needs no administrator rights. On macOS it unmounts the volumes of the phone first. Windows doesn't let a program send such a request to a disk, so the tool ejects the disk there.
+- Ejecting the disk in a file manager can restart the phone too.
 
 The original Windows Phone Internals doesn't know this patched file. It can still relock a phone with Bootloader Spec B, because the unlock keeps a copy of the original boot files on the phone and the original puts that copy back. Its `EnableRootAccess` command fails with "Patch failed". On an older phone (Bootloader Spec A) that got the file with `wpi enable-root-access` there is no such copy, and after a relock with the original Windows wouldn't start: relock it with `wpi relock-phone`. I read this in the source of the original and didn't try it.
 
