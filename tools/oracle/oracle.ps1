@@ -41,7 +41,7 @@ param(
     [string]$Repository = (Join-Path $env:ALLUSERSPROFILE 'WPinternals\Repository'),
     [string]$Out = (Join-Path $PSScriptRoot '..\..\target\oracle'),
     [string[]]$Extra = @(),
-    [string]$PatchDefinitions = (Join-Path $PSScriptRoot '..\..\..\WPinternals\Assets\PatchDefinitions.xml')
+    [string]$PatchDefinitions = (Join-Path $PSScriptRoot '..\..\assets\PatchDefinitions.xml')
 )
 
 $ErrorActionPreference = 'Stop'

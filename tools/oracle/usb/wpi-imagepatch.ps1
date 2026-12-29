@@ -231,7 +231,7 @@ public static class ImagePatchOracle
 
 $All = [Reflection.BindingFlags]'Instance,Static,Public,NonPublic'
 $NtfsFileSystemType = [DiscUtils.Ntfs.NtfsFileSystem]
-$definitionsPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\..\WPinternals\Assets\PatchDefinitions.xml'))
+$definitionsPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\assets\PatchDefinitions.xml'))
 $definitionsXml = [IO.File]::ReadAllText($definitionsPath)
 $repository = 'C:\ProgramData\WPinternals\Repository'
 

@@ -1,7 +1,7 @@
 //! Compares the patch engine with the original C# code on real EFIESP partitions.
 //!
 //! The inputs are the EFIESP partitions of FFU images, patched in place with
-//! the definitions of `WPinternals/Assets/PatchDefinitions.xml`: by the C#
+//! the definitions of `assets/PatchDefinitions.xml`: by the C#
 //! code through the FAT code of DiscUtils, and here through [`FatTarget`].
 //! See `wpi-test-oracle` for where the reference results come from; without
 //! `WPI_ORACLE_DIR` the test skips itself.

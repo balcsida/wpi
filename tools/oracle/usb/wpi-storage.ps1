@@ -469,7 +469,7 @@ function Export-DiskOperations {
 # The files of MainOS
 # ---------------------------------------------------------------------------
 
-$definitionsPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\..\WPinternals\Assets\PatchDefinitions.xml'))
+$definitionsPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\assets\PatchDefinitions.xml'))
 $definitionsXml = [IO.File]::ReadAllText($definitionsPath)
 $shippedNames = 'SecureBootHack-MainOS', 'RootAccess-MainOS'
 $syntheticName = 'Oracle-Synthetic'
