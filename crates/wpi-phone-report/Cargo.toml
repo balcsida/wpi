@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+wpi-usb.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

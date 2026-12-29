@@ -17,8 +17,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+mod plugged;
 mod table;
 
+pub use plugged::{PluggedIn, each_phone};
 pub use table::markdown;
 
 const SCHEMA: u32 = 1;

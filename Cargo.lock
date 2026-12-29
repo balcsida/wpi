@@ -3604,6 +3604,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "wpi-usb",
 ]
 
 [[package]]
