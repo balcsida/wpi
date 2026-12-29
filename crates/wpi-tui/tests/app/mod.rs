@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::fs;
 use std::io;
+use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -117,17 +118,22 @@ impl Screen {
 }
 
 /// Accepts the disclaimer and chooses the Advanced pages in the settings that
-/// a program with the variables `env` uses.
-pub fn settle(env: &[(String, String)]) -> io::Result<()> {
+/// a program with the variables `env` uses. Gives the file with the others.
+pub fn settle(env: &[(String, String)]) -> io::Result<PathBuf> {
     let variable = |name: &str| Some(env.iter().find(|(known, _)| known == name)?.1.clone());
     let places = Locations::find_for(Os::HOST, variable).map_err(io::Error::other)?;
     let settings = places.settings_file;
+    let accepted = settings.with_file_name("wpi-disclaimer.txt");
+    if accepted.exists() {
+        return Ok(settings);
+    }
     fs::create_dir_all(settings.parent().ok_or(io::ErrorKind::NotFound)?)?;
     fs::write(
         settings.with_file_name("wpi-gui.txt"),
         "mode=advanced\nshow_log=true\n",
     )?;
-    fs::write(settings.with_file_name("wpi-disclaimer.txt"), "accepted\n")
+    fs::write(accepted, "accepted\n")?;
+    Ok(settings)
 }
 
 /// The program in its terminal. The end of `terminal` ends the program too,
