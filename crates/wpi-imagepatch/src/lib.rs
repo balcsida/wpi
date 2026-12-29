@@ -11,6 +11,8 @@
 //!   `LumiaUnlockBootloaderViewModel`;
 //! * the image commands of the command line ([`run_image_command`],
 //!   [`run_image_command_on_files`]);
+//! * root access on images, as the Root Access page does it
+//!   ([`enable_root_access_on_images`]);
 //! * the Mass Storage parts of the unlock, relock and root access flows, on
 //!   a [`wpi_storage::MassStorage`] that holds the disk of the phone or an
 //!   image of it (the functions of the module `phone`, re-exported here);
@@ -50,8 +52,9 @@ pub use payload::{
 pub use phone::{
     EfiespSplit, GuidSource, OriginalEfiesp, RelockFindings, RelockPlan, RewriteStep,
     RootAccessReport, VolumeAccess, command_enable_root_access, disable_root_access,
-    enable_root_access, fix_boot, has_new_bootloader, has_v11_patches, is_encrypted,
-    partition_name_of, random_guid, relock_flash_parts, relock_mass_storage, restore_gpt_from_file,
-    rewrite_partitions_from_folder, unlock_mass_storage, unlock_old_method_mass_storage,
+    enable_root_access, enable_root_access_on_images, fix_boot, has_new_bootloader,
+    has_v11_patches, is_encrypted, partition_name_of, random_guid, relock_flash_parts,
+    relock_mass_storage, restore_gpt_from_file, rewrite_partitions_from_folder,
+    unlock_mass_storage, unlock_old_method_mass_storage,
 };
 pub use volume::{BcdChange, DirVolume, FatVolume, FileVolume, open_fat_image, open_ntfs_image};
