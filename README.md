@@ -242,7 +242,7 @@ WPI_TEST_BACKEND=$PWD/../target/debug/wpi-backend WPI_APP_TOUR=demo swift test -
 cargo phone-write-tests
 ```
 
-**This erases every plugged-in phone whose type you list, and it can break them.** `wpi` flashes the stock image, unlocks the boot loader, makes backups in mass storage mode, turns root access on and off if it can, and relocks the boot loader. After each step the test checks on the phone or in the files that it really worked. At the end the phone is locked and has a fresh stock Windows. `cargo phone-tests` never starts this test. It has not run on a real phone yet. The first run should not be on Windows, which may not let `wpi` write to a disk that it has mounted.
+**This erases every plugged-in phone whose type you list, and it can break them.** `wpi` flashes the stock image, unlocks the boot loader, makes backups in mass storage mode, turns root access on and off if it can, and relocks the boot loader. After each step the test checks on the phone or in the files that it really worked. At the end the phone is locked and has a fresh stock Windows. An unlocked phone may need the stock image twice: when it stays in flash mode after the first flash, the test flashes it once more. `cargo phone-tests` never starts this test. It has not run on a real phone yet. The first run should not be on Windows, which may not let `wpi` write to a disk that it has mounted.
 
 Expect two hours or more for each phone, and many more when there is no flashing profile for it. **Stay with the phone.** At least once you have to hold its power button for about 10 seconds. A large block of `#` signs tells you when, and which phone it is.
 
