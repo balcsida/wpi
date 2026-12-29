@@ -753,6 +753,154 @@ fn a_loader_that_never_starts_ends_the_restore() {
 }
 
 // ---------------------------------------------------------------------------
+// The relock of a made-up Spec B phone
+// ---------------------------------------------------------------------------
+
+/// A phone that this tool unlocked, with only a disk in mass storage mode
+/// and the original start of EFIESP in the second half of the partition.
+struct UnlockedPhone {
+    /// The partitions that tell how far the unlock came.
+    marks: &'static [&'static str],
+    /// MainOS looks encrypted, so no file is restored. Otherwise neither
+    /// EFIESP nor MainOS has a file system, and every restore fails.
+    encrypted: bool,
+    /// When the user holds the power button in mass storage mode.
+    button: Option<Duration>,
+    /// The repository has the image that the switch to mass storage mode
+    /// needs.
+    reaches_mass_storage: bool,
+}
+
+struct Relocked {
+    result: Result<&'static str, Error>,
+    log: Vec<String>,
+    table: Vec<String>,
+    /// Whether the original start of EFIESP was flashed.
+    efiesp_put_back: bool,
+}
+
+impl Relocked {
+    fn says_relocked(&self) -> bool {
+        self.result.is_ok() || self.log.iter().any(|line| line == "Phone is relocked")
+    }
+}
+
+impl UnlockedPhone {
+    fn relock(&self) -> Relocked {
+        const EFIESP: u64 = 0x3000;
+        const MAIN_OS: u64 = 0x4000;
+        let mut partitions = vec![
+            ("DPP", 0x800, 0x8FF),
+            ("SBL1", 0x900, 0x9FF),
+            ("TZ", 0xA00, 0xAFF),
+            ("PLAT", 0xB00, 0xBFF),
+            ("UEFI_BS_NV", 0x1000, 0x11FF),
+            ("UEFI", 0x2000, 0x2FFF),
+            ("EFIESP", EFIESP, MAIN_OS - 1),
+            ("MainOS", MAIN_OS, 0x40FF),
+        ];
+        for (mark, first) in self.marks.iter().zip((0x4200..).step_by(0x200)) {
+            partitions.push((mark, first, first + 0x1FF));
+        }
+        let mut disk = vec![0u8; 0x4800 * 0x200];
+        disk[..0x4400].copy_from_slice(&common::disk_start(&partitions));
+        let mut backup: Vec<u8> = (0..0x1000).map(|i| (i % 241) as u8).collect();
+        backup[3..11].copy_from_slice(b"MSDOS5.0");
+        let middle = (EFIESP + MAIN_OS) as usize / 2 * 0x200;
+        disk[middle..middle + backup.len()].copy_from_slice(&backup);
+        if self.encrypted {
+            let main_os = MAIN_OS as usize * 0x200;
+            disk[main_os + 3..main_os + 11].copy_from_slice(b"-FVE-FS-");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let ffu = dir.path().join("profile.ffu");
+        let mut efiesp = vec![0u8; common::CHUNK];
+        efiesp[0x0E] = 4;
+        let images = [
+            ("UEFI", &common::uefi_partition()[..]),
+            ("EFIESP", &efiesp[..]),
+        ];
+        std::fs::write(&ffu, common::synthetic_ffu_with(&images, 4000)).unwrap();
+        let mut store = MemoryStore::default();
+        if self.reaches_mass_storage {
+            store.ffus.push(KnownFfu {
+                platform_id: "Nokia.TEST.P0001".to_owned(),
+                firmware: None,
+                os_version: None,
+                path: ffu.clone(),
+            });
+        }
+
+        let phone = FakeLumia::new(Settings {
+            // No R&D certificate: the boot loader is secure.
+            security: [0x03, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x01],
+            gpt_answer: common::gpt_answer(&disk[..0x4400]),
+            boot_manager_boots_after: Some(Duration::from_secs(4)),
+            mass_storage_reset_after: self.button,
+            only_a_disk: true,
+            follows_nv: true,
+            ..Settings::default()
+        });
+        let disk: SharedDisk = Arc::new(Mutex::new(disk));
+        let disks = PhoneDisks::new(&phone, Some(disk.clone()));
+        let (bus, mut session, found) = fake_rig(&phone);
+        let mut host = Recorder::default();
+        let args = RelockUefi {
+            profile_ffu: &ffu,
+            do_reset_first: true,
+            volumes: VolumeAccess::Partitions,
+        };
+        let result = {
+            let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus);
+            wpi_unlock::relock_uefi(&mut hooks, &mut session, found, &disks, &args)
+                .map(|done| done.message)
+        };
+        Relocked {
+            result,
+            log: host.log,
+            table: names(&gpt_of(&disk))
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            efiesp_put_back: was_sent(&phone, &backup),
+        }
+    }
+}
+
+const UNLOCKED: &[&str] = &["BACKUP_BS_NV", "IS_UNLOCKED"];
+
+#[test]
+fn a_relock_keeps_what_it_found_until_the_user_restarts_the_phone() {
+    // The wait for the button is 600 s.
+    for button in [40, 700] {
+        let relocked = UnlockedPhone {
+            marks: UNLOCKED,
+            encrypted: true,
+            button: Some(Duration::from_secs(button)),
+            reaches_mass_storage: true,
+        }
+        .relock();
+        assert!(relocked.result.is_ok(), "{button}: {:?}", relocked.result);
+        assert!(relocked.efiesp_put_back, "{button}: {:?}", relocked.log);
+        assert!(!relocked.table.iter().any(|name| name == "IS_UNLOCKED"));
+    }
+}
+
+#[test]
+fn a_relock_that_nobody_restarts_the_phone_for_ends_unfinished() {
+    let relocked = UnlockedPhone {
+        marks: UNLOCKED,
+        encrypted: true,
+        button: None,
+        reaches_mass_storage: true,
+    }
+    .relock();
+    assert!(!relocked.says_relocked(), "{:?}", relocked.log);
+    assert!(relocked.table.iter().any(|name| name == "IS_UNLOCKED"));
+}
+
+// ---------------------------------------------------------------------------
 // The whole unlock and relock of a Spec B phone, on the records
 // ---------------------------------------------------------------------------
 

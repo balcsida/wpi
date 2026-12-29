@@ -144,8 +144,14 @@ pub(crate) fn relock<B: Bus, O: DiskOpener>(
                 run.log("Skipping Mass Storage mode");
             }
         }
-        // When the switch worked and something after it failed, the phone
-        // is still in mass storage mode.
+        // Out here a restart that fails does not lose the findings. The
+        // original waits for the user without a limit; here it is asked for
+        // a second time.
+        if run.mode() == Some(Mode::MassStorage)
+            && let Err(error) = run.leave_mass_storage("relock")
+        {
+            run.log(&error.to_string());
+        }
         if run.mode() == Some(Mode::MassStorage) {
             run.leave_mass_storage("relock")?;
         }
@@ -213,8 +219,7 @@ pub(crate) fn relock<B: Bus, O: DiskOpener>(
 
 /// The part of the relock in mass storage mode: the patches and the BCD
 /// change are undone (unless MainOS is encrypted), and EFIESP is looked
-/// at for what the flash has to put back. The phone is restarted at the
-/// end.
+/// at for what the flash has to put back. The phone stays in that mode.
 fn restore_in_mass_storage<B: Bus, O: DiskOpener>(
     run: &mut Run<'_, '_, '_, B>,
     opener: &O,
@@ -240,6 +245,5 @@ fn restore_in_mass_storage<B: Bus, O: DiskOpener>(
     } else {
         run.log("Edit BCD");
     }
-    run.leave_mass_storage("relock")?;
     Ok(findings)
 }
