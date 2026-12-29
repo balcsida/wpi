@@ -774,7 +774,7 @@ impl Rig {
                 .with_downloads(Downloads::with(client, hosts, folder.path()));
         Rig {
             state: AppState::new(true),
-            worker: Worker::spawn_with(bus, environment, || {}),
+            worker: Worker::spawn_with(bus, environment, None, || {}),
             _folder: folder,
         }
     }

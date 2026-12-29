@@ -4,8 +4,8 @@
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use wpi_app::demo::{self, DemoBus};
-use wpi_app::model::{Command, PreferencesFile, Screen, Target};
+use wpi_app::demo::{self, DemoBus, DemoConfig, DemoLumia};
+use wpi_app::model::{Command, Connection, PreferencesFile, Screen, Target};
 use wpi_app::session::ArgumentError;
 use wpi_app::ui::{self, Action, Effect, Frame, Input, Item, OverlayKind, Value};
 use wpi_app::{Demo, Options, Session};
@@ -257,6 +257,7 @@ fn the_mode_and_the_disclaimer_outlast_the_session() {
         disclaimer_accepted: false,
         can_elevate: false,
         screen: None,
+        socket: None,
     };
 
     let mut first = run(options());
@@ -295,6 +296,7 @@ fn the_mode_and_the_disclaimer_outlast_the_session() {
         disclaimer_accepted: true,
         can_elevate: false,
         screen: None,
+        socket: None,
     });
     assert_eq!(told.session.frame().overlay, None);
     told.session.finish();
@@ -373,6 +375,63 @@ fn the_arguments_choose_the_phone() {
     let options = arguments(&[]);
     assert!(options.is_ok_and(|options| options.demo.is_none()));
     assert!(Options::help().contains("--demo-unlocked"));
+}
+
+#[test]
+fn the_socket_says_which_phone_to_use() {
+    let arguments =
+        |list: &[&str]| Options::from_arguments(list.iter().map(|argument| (*argument).to_owned()));
+    for given in [&["--socket", "01:2.3"][..], &["--socket=01:2.3"]] {
+        let options = arguments(given).unwrap();
+        assert_eq!(options.socket.as_deref(), Some("01:2.3"));
+        assert_eq!(options.demo, None);
+    }
+    let both = arguments(&["--socket", "USB 1", "--demo"]).unwrap();
+    assert_eq!(both.socket.as_deref(), Some("USB 1"));
+    assert!(both.demo.is_some());
+    assert_eq!(arguments(&["--demo"]).unwrap().socket, None);
+    for without in [&["--socket"][..], &["--socket="], &["--socket", "--demo"]] {
+        assert_eq!(
+            arguments(without).unwrap_err(),
+            ArgumentError::NoSocket,
+            "{without:?}"
+        );
+    }
+    assert!(Options::help().contains("--socket"));
+
+    // The copy with administrator rights goes on with the same phone.
+    let given = ["--socket".to_owned(), "01:2.3".to_owned()];
+    let restart = wpi_app::session::arguments_for_restart(&given, Screen::Info);
+    let options = Options::from_arguments(restart).unwrap();
+    assert_eq!(options.socket.as_deref(), Some("01:2.3"));
+}
+
+#[test]
+fn a_session_with_a_socket_only_opens_the_phone_there() {
+    let bus = DemoBus::new();
+    let sim = bus.sim().clone();
+    let environment = demo::environment(&bus);
+    let options = Options {
+        socket: Some("USB 2".to_owned()),
+        ..accepted()
+    };
+    let (wake, woken) = mpsc::channel();
+    let session = Session::start_on(bus, environment, options, move || {
+        let _ = wake.send(());
+    });
+    let mut run = Run { session, woken };
+    let other = "The chosen phone is not connected, another one is";
+    run.until("the other phone to be seen", |frame| {
+        frame.phone_line.text == other
+    });
+    assert_eq!(sim.connections_opened(), 0);
+
+    sim.plug("USB 2", DemoLumia::new(DemoConfig::default()));
+    run.connected();
+    let Connection::Connected { device, .. } = &run.session.state().connection else {
+        panic!("{:?}", run.session.state().connection);
+    };
+    assert_eq!(device.socket, "USB 2");
 }
 
 #[test]

@@ -82,7 +82,7 @@ impl Rig<SimBus> {
         let environment =
             Environment::simulated(bus, Disks::none(), Settings::in_memory(Config::default()))
                 .with_downloads(server.downloads());
-        Rig::on(Worker::spawn_with(bus.clone(), environment, || {}))
+        Rig::on(Worker::spawn_with(bus.clone(), environment, None, || {}))
     }
 }
 
@@ -972,7 +972,7 @@ fn another_download_folder_is_used_from_then_on() {
 fn the_demo_downloads_without_a_network() {
     let bus = DemoBus::new();
     let environment = demo::environment(&bus);
-    let mut rig = Rig::on(Worker::spawn_with(bus, environment, || {}));
+    let mut rig = Rig::on(Worker::spawn_with(bus, environment, None, || {}));
 
     // The simulated phone tells its type and code, and the catalog of the
     // demo has them.

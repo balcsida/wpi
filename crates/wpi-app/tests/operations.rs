@@ -942,7 +942,7 @@ fn the_worker_stops_a_backup_on_cancel() {
     let bus = bus();
     bus.plug("1", demo_phone(DemoMode::MassStorage, true));
     let (environment, _) = environment(&bus, Config::default());
-    let worker = Worker::spawn_with(bus.clone(), environment, || {});
+    let worker = Worker::spawn_with(bus.clone(), environment, None, || {});
     let mut connected = false;
     while let Some(event) = worker.next_event(Duration::from_secs(5)) {
         if matches!(event, Event::Info(_)) {
