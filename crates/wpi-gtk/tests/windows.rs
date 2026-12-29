@@ -6,9 +6,14 @@
 //! say so and pass. GTK only works on the main thread, so the tests have a
 //! main of their own and run one after the other.
 //!
-//! No test opens a phone: sessions are `Options::demo`, and the frames of the
-//! scenes of `wpi-app` come without any session. Pictures go to
-//! `target/agent-wpi-gtk/screenshots/` unless `WPI_GTK_NO_SCREENSHOTS` is set.
+//! No test opens a phone unless asked for: sessions are `Options::demo`, and
+//! the frames of the scenes of `wpi-app` come without any session. Pictures go
+//! to `target/agent-wpi-gtk/screenshots/` unless `WPI_GTK_NO_SCREENSHOTS` is
+//! set.
+//!
+//! `cargo test -p wpi-gtk --test windows -- --ignored` runs only the tour of a
+//! real phone. It needs a display and exactly one phone on USB. It reads the
+//! phone and restarts it between modes, and writes nothing to it.
 
 #[cfg(not(target_os = "linux"))]
 fn main() {}
@@ -21,6 +26,7 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::cell::RefCell;
+    use std::panic::AssertUnwindSafe;
     use std::path::PathBuf;
     use std::rc::Rc;
     use std::time::{Duration, Instant};
@@ -28,21 +34,32 @@ mod linux {
     use adw::prelude::*;
     use gtk::{gio, glib};
     use wpi_app::demo::scenes;
+    use wpi_app::model::{Preferences, PreferencesFile, UiMode};
     use wpi_app::ui::{self, Action, Frame, Value};
     use wpi_gtk::Ui;
 
     type Done = Rc<RefCell<Vec<(Action, Option<Value>)>>>;
 
     pub fn main() {
-        let filters: Vec<String> = std::env::args()
-            .skip(1)
+        let arguments: Vec<String> = std::env::args().skip(1).collect();
+        let real_phone = arguments.iter().any(|argument| argument == "--ignored");
+        let filters: Vec<String> = arguments
+            .into_iter()
             .filter(|argument| !argument.starts_with('-'))
             .collect();
         if adw::init().is_err() {
+            if real_phone {
+                eprintln!("no display: the tour of the phone cannot run");
+                std::process::exit(101);
+            }
             println!("no display: the window tests are skipped");
             return;
         }
-        let tests: &[(&str, fn())] = &[
+        let with_a_phone: &[(&str, fn())] = &[(
+            "the_tour_goes_through_the_real_phone",
+            the_tour_goes_through_the_real_phone,
+        )];
+        let without_a_phone: &[(&str, fn())] = &[
             ("every_scene_is_drawn", every_scene_is_drawn),
             (
                 "the_long_pages_are_drawn_whole",
@@ -68,7 +85,16 @@ mod linux {
                 "the_demo_goes_through_the_unlock_assistant",
                 the_demo_goes_through_the_unlock_assistant,
             ),
+            (
+                "the_tour_goes_through_the_demo_phone",
+                the_tour_goes_through_the_demo_phone,
+            ),
         ];
+        let tests = if real_phone {
+            with_a_phone
+        } else {
+            without_a_phone
+        };
         let mut failed = Vec::new();
         let mut passed = 0;
         for (name, test) in tests {
@@ -699,9 +725,8 @@ mod linux {
         found
     }
 
-    /// Whether each button with this label in the window can be pressed, in
-    /// order of appearance.
-    fn buttons_are_sensitive(ui: &wpi_gtk::Ui, label: &str) -> Vec<bool> {
+    /// The buttons with this label in the window, in order of appearance.
+    fn buttons_with(ui: &wpi_gtk::Ui, label: &str) -> Vec<gtk::Button> {
         descendants(ui.window().upcast_ref())
             .into_iter()
             .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
@@ -712,6 +737,14 @@ mod linux {
                     .and_downcast::<gtk::Label>()
                     .is_some_and(|inner| inner.text() == label)
             })
+            .collect()
+    }
+
+    /// Whether each button with this label in the window can be pressed, in
+    /// order of appearance.
+    fn buttons_are_sensitive(ui: &wpi_gtk::Ui, label: &str) -> Vec<bool> {
+        buttons_with(ui, label)
+            .iter()
             .map(|button| button.is_sensitive())
             .collect()
     }
@@ -785,6 +818,333 @@ mod linux {
         assert!(names.contains(&"2. Confirm"), "{names:?}");
         assert_eq!(names.last(), Some(&"4. Done"), "{names:?}");
         finish(shell);
+    }
+
+    // ------------------------------------------------------------------
+    // The tour of a phone, the simulated one or a real one
+    // ------------------------------------------------------------------
+
+    /// How long the tour waits for the phone.
+    #[derive(Clone, Copy)]
+    struct Patience {
+        /// For flash mode, and for what the phone is asked.
+        short: Duration,
+        /// For the start of Windows.
+        boot: Duration,
+    }
+
+    const IN_NORMAL: &str = "The phone is in Normal (Windows Phone OS) mode.";
+    const IN_FLASH: &str = "The phone is in Flash mode.";
+
+    /// Advanced with the log, kept in memory, and the disclaimer accepted.
+    fn tour_options(options: wpi_app::Options) -> wpi_app::Options {
+        let preferences = PreferencesFile::in_memory();
+        preferences
+            .save(Preferences {
+                mode: UiMode::Advanced,
+                show_log: true,
+            })
+            .expect("the memory takes the preferences");
+        wpi_app::Options {
+            preferences,
+            disclaimer_accepted: true,
+            ..options
+        }
+    }
+
+    fn tour_folder() -> PathBuf {
+        let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("phone-tests");
+        std::fs::create_dir_all(&folder).expect("the folder of the tour is made");
+        folder
+    }
+
+    fn items_of<'a>(frame: &'a Frame, card: &str) -> &'a [ui::Item] {
+        frame
+            .page
+            .cards
+            .iter()
+            .find(|each| each.id == card)
+            .map_or(&[], |card| card.items.as_slice())
+    }
+
+    /// The button with this id on a card of the page.
+    fn button_on(frame: &Frame, card: &str, id: &str) -> Option<ui::Button> {
+        items_of(frame, card)
+            .iter()
+            .flat_map(|item| match item {
+                ui::Item::Buttons(row) => row.buttons.as_slice(),
+                ui::Item::File(file) => file.buttons.as_slice(),
+                _ => &[],
+            })
+            .find(|button| button.id == id)
+            .cloned()
+    }
+
+    /// What the Manual mode page says about the phone, while there is one.
+    fn mode_text(frame: &Frame) -> Option<&str> {
+        items_of(frame, "manual-mode")
+            .iter()
+            .find_map(|item| match item {
+                ui::Item::Text(text) if text.id == "mode" => Some(text.text.as_str()),
+                _ => None,
+            })
+    }
+
+    /// Clicks the widget of a button of the frame that is on the screen.
+    fn click(shell: &Rc<wpi_gtk::Shell>, button: &ui::Button) {
+        let found = buttons_with(shell.ui(), &button.label);
+        assert_eq!(found.len(), 1, "buttons {:?} in the window", button.label);
+        assert!(
+            found[0].is_sensitive(),
+            "{:?} cannot be pressed: {:?}",
+            button.label,
+            button.why_disabled
+        );
+        found[0].emit_clicked();
+    }
+
+    /// Presses the button with this id on a card of the page.
+    fn press(shell: &Rc<wpi_gtk::Shell>, card: &str, id: &str) {
+        let frame = shell.frame().expect("a frame");
+        let button = button_on(&frame, card, id)
+            .unwrap_or_else(|| panic!("no button {id:?} on the card {card:?}"));
+        click(shell, &button);
+    }
+
+    /// Presses the answer with this id in what lies over the page, if it is
+    /// there. Never by its place: the first answer of a question is the one
+    /// that changes the phone.
+    fn answer(shell: &Rc<wpi_gtk::Shell>, id: &str) {
+        pump(settle(&shell.frame().expect("a frame")));
+        let overlay = shell.frame().expect("a frame").overlay;
+        let button = overlay
+            .iter()
+            .flat_map(|overlay| &overlay.buttons)
+            .find(|button| button.id == id && button.enabled);
+        if let Some(button) = button {
+            click(shell, button);
+            pump(Duration::from_millis(200));
+        }
+    }
+
+    /// Cancels what the program asks the user for, and tells what it was. The
+    /// tour never needs a confirmation or a restart by hand.
+    fn refuse(shell: &Rc<wpi_gtk::Shell>) -> Option<String> {
+        let frame = shell.frame().expect("a frame");
+        let asked = match (&frame.attention, &frame.overlay) {
+            (Some(attention), _) => format!("{}. {}", attention.title, attention.text),
+            (None, Some(overlay))
+                if ["confirm", "confirm-flash"].contains(&overlay.id.as_str()) =>
+            {
+                format!("{:?}", overlay.title)
+            }
+            _ => return None,
+        };
+        answer(shell, "cancel");
+        Some(asked)
+    }
+
+    /// Lets the main loop work until the frame is as asked, and returns it. A
+    /// question to the user or a failed operation ends the wait at once.
+    fn pump_until(
+        shell: &Rc<wpi_gtk::Shell>,
+        limit: Duration,
+        what: &str,
+        done: impl Fn(&Frame) -> bool,
+    ) -> Frame {
+        let deadline = Instant::now() + limit;
+        loop {
+            if let Some(asked) = refuse(shell) {
+                panic!("the tour waited for {what:?} and was asked: {asked}");
+            }
+            let frame = shell.frame().expect("a frame");
+            if let Some(overlay) = &frame.overlay {
+                assert!(
+                    overlay.tone != ui::Tone::Bad,
+                    "the tour waited for {what:?} and got: {:?} {:?}",
+                    overlay.title,
+                    overlay.items
+                );
+            }
+            if done(&frame) {
+                return frame;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "waited {limit:?} in vain for {what:?}: {:?}",
+                frame.phone_line
+            );
+            pump(Duration::from_millis(50));
+        }
+    }
+
+    /// Sends the phone to a mode with the button on `card` of the Manual mode
+    /// page, unless the page says `wanted` already.
+    fn switch_to(shell: &Rc<wpi_gtk::Shell>, limit: Duration, card: &str, wanted: &str) {
+        go_to(shell, "manual_mode");
+        let frame = pump_until(shell, limit, "the mode of the phone", |frame| {
+            mode_text(frame).is_some()
+        });
+        if mode_text(&frame) != Some(wanted) {
+            press(shell, card, "switch");
+            pump_until(shell, limit, wanted, |frame| {
+                mode_text(frame) == Some(wanted)
+            });
+        }
+        let shown = shown_texts(shell.ui());
+        assert!(shown.iter().any(|text| text == wanted), "{shown:?}");
+    }
+
+    /// The part of the tour that a phone in normal mode starts and that may
+    /// leave it in another one.
+    fn read_the_phone(shell: &Rc<wpi_gtk::Shell>, limit: Duration, name: &str) {
+        go_to(shell, "info");
+        // Reading does not make the session busy and gives the same page
+        // again. The log says that the phone answered once more.
+        let answers = |frame: &Frame| {
+            frame
+                .log
+                .lines
+                .iter()
+                .filter_map(|line| line.text.strip_prefix("Firmware: "))
+                .filter(|version| !version.is_empty())
+                .count()
+        };
+        let frame = pump_until(shell, limit, "the info of the phone", |frame| {
+            button_on(frame, "actions", "read").is_some()
+        });
+        let before = answers(&frame);
+        press(shell, "actions", "read");
+        let frame = pump_until(shell, limit, "the info to be read again", |frame| {
+            answers(frame) > before
+        });
+        let firmware = items_of(&frame, "section-general-info")
+            .iter()
+            .find_map(|item| match item {
+                ui::Item::Rows(rows) => rows.rows.iter().find(|row| row.id == "firmware-version"),
+                _ => None,
+            })
+            .expect("the page has the firmware version");
+        // A value that the phone did not give is muted.
+        assert_ne!(firmware.tone, ui::Tone::Muted, "{firmware:?}");
+        let shown = shown_texts(shell.ui());
+        assert!(shown.contains(&normal(&firmware.value)), "{shown:?}");
+
+        switch_to(shell, limit, "mode-flash", IN_FLASH);
+
+        go_to(shell, "backup");
+        press(shell, "partition-table", "choose");
+        let effects = shell.take_effects();
+        let [ui::Effect::PickFile { then, .. }] = effects.as_slice() else {
+            panic!("a dialog is asked for: {effects:?}");
+        };
+        let file = tour_folder().join(format!("{name}-gpt.xml"));
+        // One of an earlier run would say nothing about this one.
+        let _ = std::fs::remove_file(&file);
+        let path = file.to_string_lossy().into_owned();
+        shell.act(then.clone(), Some(Value::Path(path)));
+        press(shell, "partition-table", "start");
+        let frame = pump_until(shell, limit, "the partition table", |frame| {
+            frame
+                .overlay
+                .as_ref()
+                .is_some_and(|overlay| overlay.id == "result")
+        });
+        let result = frame.overlay.expect("the result");
+        assert_eq!(result.tone, ui::Tone::Good, "{result:?}");
+        answer(shell, "ok");
+        assert_eq!(shell.frame().expect("a frame").overlay, None);
+        let table = std::fs::read_to_string(&file).expect("the partition table was written");
+        assert!(table.contains("MainOS"), "{table}");
+    }
+
+    /// Lets the operation of a failed step end and takes its result away, so
+    /// that the phone can be sent to another mode.
+    fn clear_up(shell: &Rc<wpi_gtk::Shell>, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        refuse(shell);
+        while shell.is_busy() && Instant::now() < deadline {
+            refuse(shell);
+            pump(Duration::from_millis(50));
+        }
+        answer(shell, "ok");
+        // shortcut: nothing tells when the phone was looked for again after an
+        // operation, and until then the page shows the mode of before. Wait
+        // for an event when the session gets one.
+        pump(Duration::from_secs(5));
+    }
+
+    fn save_log(shell: &Rc<wpi_gtk::Shell>, name: &str) {
+        let frame = shell.frame().expect("a frame");
+        let copy = frame.log.buttons.iter().find(|button| button.id == "copy");
+        click(shell, copy.expect("the log can be copied"));
+        let effects = shell.take_effects();
+        let Some(ui::Effect::Copy { text }) = effects.last() else {
+            panic!("the log is copied: {effects:?}");
+        };
+        let path = tour_folder().join(format!("{name}.log"));
+        std::fs::write(&path, text).expect("the log is written");
+        println!("Log: {}", path.display());
+    }
+
+    /// Reads a phone in normal and in flash mode and brings it back to normal
+    /// mode. Writes nothing to it.
+    fn tour(options: wpi_app::Options, patience: Patience) {
+        // A run with the demo leaves the files of a real phone alone.
+        let name = if options.demo.is_some() {
+            "gtk-demo"
+        } else {
+            "gtk"
+        };
+        set_dark(false);
+        let shell = wpi_gtk::Shell::start(&application(), tour_options(options));
+        shell.keep_effects();
+        shell.ui().window().set_default_size(1000, 900);
+        shell.ui().window().present();
+
+        let catch = |step: &dyn Fn()| std::panic::catch_unwind(AssertUnwindSafe(step));
+        let back = || switch_to(&shell, patience.boot, "mode-normal", IN_NORMAL);
+        let mut result = catch(&|| {
+            pump_until(&shell, patience.short, "a phone", |frame| {
+                frame.phone_line.detail.is_some()
+            });
+            back();
+        });
+        if result.is_ok() {
+            result = catch(&|| read_the_phone(&shell, patience.short, name));
+            // Also after a failed step: the phone goes back to Windows.
+            let failed = result.is_err();
+            let returned = catch(&|| {
+                if failed {
+                    clear_up(&shell, patience.boot);
+                }
+                back();
+            });
+            result = result.and(returned);
+        }
+        let saved = catch(&|| save_log(&shell, name));
+        finish(shell);
+        if let Err(panic) = result.and(saved) {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn the_tour_goes_through_the_demo_phone() {
+        let patience = Patience {
+            short: Duration::from_secs(30),
+            boot: Duration::from_secs(30),
+        };
+        tour(wpi_app::Options::demo(false), patience);
+    }
+
+    /// Only with `--ignored`: this opens the phone on USB.
+    fn the_tour_goes_through_the_real_phone() {
+        let patience = Patience {
+            short: Duration::from_secs(120),
+            // A phone may take 600 s to start Windows.
+            boot: Duration::from_secs(660),
+        };
+        tour(wpi_app::Options::system(), patience);
     }
 
     fn the_page_stays_where_it_was_scrolled() {
