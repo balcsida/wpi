@@ -13,6 +13,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use wpi_phone_report::Report;
+
 const SHORT: Duration = Duration::from_secs(120);
 /// A phone may take up to 600 s to start Windows.
 const BOOT: Duration = Duration::from_secs(720);
@@ -81,10 +83,11 @@ fn run(home: &Path, step_name: &str, args: &[&str], limit: Duration) -> String {
 }
 
 /// Asks the phone back to Windows when the tour ends early.
-struct BackToNormal<'a>(&'a Path);
+struct BackToNormal<'a>(&'a Path, &'a Report);
 
 impl Drop for BackToNormal<'_> {
     fn drop(&mut self) {
+        self.1.failed();
         // A failure here must not panic out of a drop during a panic.
         let _ =
             std::panic::catch_unwind(|| run(self.0, "cleanup", &["switch-mode", "normal"], BOOT));
@@ -99,8 +102,15 @@ fn the_command_line_tours_the_phone() {
     fs::write(log_path(), "").unwrap();
     let folder = tempfile::tempdir().unwrap();
     let home = folder.path();
+    let report = Report::start(log_path().parent().unwrap(), "cli", false);
+    let run = |home: &Path, step_name: &str, args: &[&str], limit| {
+        report.step(step_name);
+        let output = run(home, step_name, args, limit);
+        report.learn(&output);
+        output
+    };
 
-    let output = run(home, "step 1", &["devices"], SHORT);
+    let output = run(home, "list the phones", &["devices"], SHORT);
     let phones = output
         .lines()
         .skip_while(|line| *line != "Phones:")
@@ -109,22 +119,27 @@ fn the_command_line_tours_the_phone() {
         .count();
     assert_eq!(phones, 1, "plug in exactly one phone:\n{output}");
 
-    let output = run(home, "step 2", &["devices", "--verbose"], SHORT);
+    let output = run(
+        home,
+        "list the interfaces",
+        &["devices", "--verbose"],
+        SHORT,
+    );
     assert!(output.contains("<- used:"), "{output}");
 
-    let guard = BackToNormal(home);
+    let guard = BackToNormal(home, &report);
     let normal = |step| {
         let output = run(home, step, &["switch-mode", "normal"], BOOT);
         assert!(output.contains("Phone is in normal mode"), "{output}");
     };
-    normal("step 3");
+    normal("go to Normal mode");
 
-    let output = run(home, "step 4", &["phone-info"], SHORT);
+    let output = run(home, "read the info", &["phone-info"], SHORT);
     for label in ["Flash app:", "Flash protocol:", "SecureBoot:"] {
         assert!(output.contains(label), "no {label}\n{output}");
     }
 
-    let output = run(home, "step 5", &["read-gpt"], SHORT);
+    let output = run(home, "read the partition table", &["read-gpt"], SHORT);
     for name in ["MainOS", "EFIESP"] {
         assert!(
             output.lines().any(|line| line.starts_with(name)),
@@ -135,18 +150,24 @@ fn the_command_line_tours_the_phone() {
     let xml = home.join("gpt.xml");
     run(
         home,
-        "step 6",
+        "save the partition table",
         &["backup-gpt", xml.to_str().unwrap()],
         SHORT,
     );
     let written = fs::read_to_string(&xml).expect("the partition list was written");
     assert!(written.contains("MainOS"), "{written}");
 
-    let output = run(home, "step 7", &["switch-mode", "flash"], SHORT);
+    let output = run(
+        home,
+        "switch to Flash mode",
+        &["switch-mode", "flash"],
+        SHORT,
+    );
     assert!(output.contains("Phone is in flash mode"), "{output}");
 
-    normal("step 8");
+    normal("back to Normal mode");
     // The phone is in normal mode, so the guard has nothing to do.
     std::mem::forget(guard);
+    report.passed();
     println!("Log: {}", log_path().display());
 }

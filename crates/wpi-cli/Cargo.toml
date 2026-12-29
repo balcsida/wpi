@@ -31,6 +31,7 @@ getrandom.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+wpi-phone-report.workspace = true
 wpi-test-oracle.workspace = true
 tempfile.workspace = true
 
