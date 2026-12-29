@@ -409,6 +409,8 @@ pub struct AppState {
     /// a phone in a mode that does not tell its product type. Set by the
     /// caller from what was saved.
     pub known_phones: KnownPhones,
+    /// The socket of the phone that was connected last.
+    last_socket: Option<String>,
     /// The preferences changed and are not saved yet.
     preferences_changed: bool,
     /// The known phones changed and are not saved yet.
@@ -482,6 +484,7 @@ impl AppState {
             raw_access: RawAccess::Unknown,
             can_elevate: false,
             known_phones: KnownPhones::default(),
+            last_socket: None,
             preferences_changed: false,
             known_phones_changed: false,
             pending: Vec::new(),
@@ -689,6 +692,11 @@ impl AppState {
                 if let Some(product_type) = device.product.as_deref().and_then(product_type_in_name)
                 {
                     self.lumiadb.fill_from_phone(Some(&product_type), None);
+                }
+                // What decides about an unlock was read from another phone.
+                let before = self.last_socket.replace(device.socket.clone());
+                if before.is_some_and(|before| before != device.socket) {
+                    self.unlock.facts = None;
                 }
                 self.connection = Connection::Connected { device, mode };
                 self.info = None;
