@@ -2,9 +2,10 @@
 //! one: stock image, unlock, backup, root access on and off, relock.
 //! IT ERASES THE PHONE, and a phone can be bricked by it.
 //!
-//! `cargo phone-write-tests` runs it. "The life cycle of a phone" in README.md
-//! says what it needs. With `WPI_WRITE_DRY_RUN=1` it only reads the phone and
-//! prints every command that it would run.
+//! `cargo phone-write-tests` runs it, on one plugged-in phone after the other.
+//! "The life cycle of a phone" in README.md says what it needs. With
+//! `WPI_WRITE_DRY_RUN=1` it only reads the phones and prints every command that
+//! it would run.
 //!
 //! [`life_cycle`] is all that is ever sent to the phone after it was read
 //! ([`Runner::read_the_phone`]). The functions that decide something take
@@ -23,7 +24,7 @@ use wpi_imagepatch::{
     ROOT_ACCESS_MAIN_OS, SECURE_BOOT_HACK_MAIN_OS, default_engine, supports_os_version,
     unlock_definition,
 };
-use wpi_phone_report::Report;
+use wpi_phone_report::{PluggedIn, Report};
 use wpi_storage::{DiskOpener, SystemDisks};
 
 const WPI: &str = env!("CARGO_BIN_EXE_wpi");
@@ -456,6 +457,8 @@ struct Device {
     product_type: Option<String>,
     mode: String,
     socket: String,
+    /// All that was said about it.
+    line: String,
 }
 
 /// The phones in the output of `wpi devices`, which has a line such as
@@ -484,46 +487,95 @@ fn phones_in(devices: &str) -> Vec<Device> {
                 product_type: product_type.map(str::to_owned),
                 mode: rest.split(", ").next().unwrap_or_default().to_owned(),
                 socket: socket.unwrap_or_default().to_owned(),
+                line: line.to_owned(),
             }
         })
         .collect()
 }
 
-/// The one phone that is plugged in, or what to do about it.
-fn the_phone(devices: &str) -> Result<(Device, String), String> {
+/// The phones that are plugged in, or what to do before the test can start.
+fn all_phones(devices: &str) -> Result<Vec<PluggedIn>, String> {
     let phones = phones_in(devices);
-    let [phone] = &phones[..] else {
-        return Err(format!(
-            "{} phones are plugged in. Plug in exactly one, with Windows running on it.",
-            phones.len()
-        ));
-    };
+    if phones.is_empty() {
+        return Err("No phone is plugged in. Plug in one with Windows running on it.".to_owned());
+    }
     if devices.contains("Devices that look like a phone in another mode:") {
         return Err("Another device that looks like a phone is plugged in. Unplug it.".to_owned());
     }
-    match &phone.product_type {
-        Some(product_type) if phone.mode == NORMAL => Ok((phone.clone(), product_type.clone())),
-        _ => Err(format!(
-            "The phone is in {} and does not tell its type (such as RM-1077). \
-             If a `wpi` still works on it, wait until that has ended. Then start Windows on it \
-             and run this again.",
-            phone.mode
-        )),
+    // Only Windows tells the type, and a phone in another mode can be a disk.
+    if let Some(phone) = phones.iter().find(|phone| phone.mode != NORMAL) {
+        return Err(format!(
+            "The phone in socket {} is in {} and does not tell its type (such as RM-1077). \
+             If a `wpi` still works on it, wait until that has ended. Then start Windows on it, \
+             or unplug it, and run this again.",
+            phone.socket, phone.mode
+        ));
     }
+    let found = phones
+        .into_iter()
+        .map(|phone| (phone.socket, phone.product_type));
+    Ok(PluggedIn::all(found.collect()))
 }
 
 /// Whether the person wrote down that this type of phone may be erased.
-fn is_listed(product_type: &str, list: &str) -> Result<(), String> {
-    if list
-        .split([' ', ','])
-        .any(|listed| listed.eq_ignore_ascii_case(product_type))
-    {
-        return Ok(());
+fn is_listed(phone: &PluggedIn, list: &str) -> bool {
+    let product_type = phone.product_type.as_deref().unwrap_or_default();
+    list.split([' ', ','])
+        .any(|listed| !listed.is_empty() && listed.eq_ignore_ascii_case(product_type))
+}
+
+fn names(phones: &[PluggedIn]) -> String {
+    let names: Vec<String> = phones.iter().map(ToString::to_string).collect();
+    names.join(", ")
+}
+
+/// The phones that may be erased, and those that are left alone.
+fn split_by_list(
+    phones: &[PluggedIn],
+    list: &str,
+) -> Result<(Vec<PluggedIn>, Vec<PluggedIn>), String> {
+    let (listed, others): (Vec<_>, Vec<_>) = phones
+        .iter()
+        .cloned()
+        .partition(|phone| is_listed(phone, list));
+    if listed.is_empty() {
+        return Err(format!(
+            "This test ERASES phones, and no plugged-in phone is in {PHONES}. There is: {}. If you \
+             want one erased, set {PHONES} to its type, such as RM-1077, and run this again. A \
+             phone that does not tell its type is never erased.",
+            names(&others)
+        ));
     }
-    Err(format!(
-        "This test ERASES the phone, and the plugged-in {product_type} is not in {PHONES}. \
-         If you want that, set {PHONES}={product_type} and run this again."
-    ))
+    Ok((listed, others))
+}
+
+/// Takes the phones one after the other with `run`, and gives what failed. A
+/// failure does not stop the others, but a phone that stays a disk does: its
+/// disk could be taken for that of the next one.
+fn take_turns(
+    listed: &[PluggedIn],
+    run: impl Fn(&PluggedIn) -> Result<(), String>,
+    devices: impl Fn() -> String,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (index, phone) in listed.iter().enumerate() {
+        if let Err(why) = run(phone) {
+            failures.push(format!("{phone}: {why}"));
+        }
+        let is_disk = |shown: &Device| shown.socket == phone.socket && shown.mode == MASS_STORAGE;
+        if phones_in(&devices()).iter().any(is_disk) {
+            let mut why = format!(
+                "The {phone} is still in mass storage mode. Hold its power button for about 10 \
+                 seconds."
+            );
+            if let rest @ [_, ..] = &listed[index + 1..] {
+                why += &format!(" Because of that these were not started: {}.", names(rest));
+            }
+            failures.push(why);
+            break;
+        }
+    }
+    failures
 }
 
 enum Look {
@@ -534,23 +586,34 @@ enum Look {
     Stop(String),
 }
 
-/// Whether the phone that `wpi devices` shows is still the one of this run
-/// and in a state in which a command may be sent to it.
-fn look_at(devices: &str, socket: &str, product_type: &str) -> Look {
-    let phones = phones_in(devices);
-    let phone = match &phones[..] {
-        [] => return Look::Away,
-        [phone] => phone,
-        _ => return Look::Stop("more than one phone is plugged in".to_owned()),
+/// Whether `wpi devices` still shows `phone`, in a state in which a command
+/// may be sent to it, and no other of `all` as a disk.
+fn look_at(devices: &str, phone: &PluggedIn, all: &[PluggedIn]) -> Look {
+    let shown = phones_in(devices);
+    let other_disk = shown
+        .iter()
+        .find(|other| other.socket != phone.socket && other.mode == MASS_STORAGE);
+    if let Some(other) = other_disk {
+        let known = all.iter().find(|known| known.socket == other.socket);
+        return Look::Stop(format!(
+            "another phone is in mass storage mode, and nobody can tell its disk from the one of \
+             this phone. Restart the {}: hold its power button for about 10 seconds",
+            known.map_or_else(
+                || format!("phone in socket {}", other.socket),
+                ToString::to_string
+            )
+        ));
+    }
+    let Some(found) = shown.iter().find(|found| found.socket == phone.socket) else {
+        return Look::Away;
     };
-    if phone.mode.starts_with(EMERGENCY) {
+    if found.mode.starts_with(EMERGENCY) {
         return Look::Stop("the phone is in emergency download mode".to_owned());
     }
-    let other_type = phone.product_type.as_deref();
-    if phone.socket != socket || other_type.is_some_and(|other| other != product_type) {
-        return Look::Stop("this is not the phone, or not the USB port, of the start".to_owned());
+    if found.product_type.is_some() && found.product_type != phone.product_type {
+        return Look::Stop("another phone is in the USB port of this one".to_owned());
     }
-    Look::There(phone.mode.clone())
+    Look::There(found.mode.clone())
 }
 
 /// What `read-gpt` says about the unlock, or `None` when it is no partition
@@ -786,30 +849,10 @@ fn log_folder() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("phone-tests")
 }
 
-fn log_path() -> PathBuf {
-    log_folder().join("cli-life-cycle.log")
-}
-
-/// To the screen and to the log. A closed terminal must not end the test
-/// while `wpi` writes, so this never fails.
-fn say(text: &str) {
+/// To the screen only. A closed terminal must not end the test while `wpi`
+/// writes, so this never fails.
+fn print(text: &str) {
     let _ = writeln!(std::io::stdout(), "{text}");
-    let _ = OpenOptions::new()
-        .append(true)
-        .open(log_path())
-        .and_then(|mut log| writeln!(log, "{text}"));
-}
-
-fn call_the_person() {
-    let line = "#".repeat(70);
-    say(&format!(
-        "\x07\n{line}\n{line}\n##\n\
-         ##   THE PHONE NEEDS YOU NOW\n##\n\
-         ##   Hold its power button for about 10 seconds, until it vibrates.\n\
-         ##   Keep the cable plugged in. The test goes on by itself.\n\
-         ##   (If wpi itself names other buttons, press those.)\n##\n\
-         {line}\n{line}\n"
-    ));
 }
 
 /// Ctrl+C ends this test, but must not end a `wpi` that writes to the phone.
@@ -898,20 +941,31 @@ fn platform_id(socket: &str) -> Result<String, String> {
 struct Runner<'a> {
     /// The folder with the settings of this run.
     home: &'a Path,
+    log: &'a Path,
     sudo: bool,
-    socket: &'a str,
-    product_type: &'a str,
+    phone: &'a PluggedIn,
+    /// All that were plugged in at the start, with this one.
+    all: &'a [PluggedIn],
     /// `None` until everything is there that has to be.
     report: Option<&'a Report>,
 }
 
 impl Runner<'_> {
+    /// To the screen and to the log. This never fails either.
+    fn say(&self, text: &str) {
+        print(text);
+        let _ = OpenOptions::new()
+            .append(true)
+            .open(self.log)
+            .and_then(|mut log| writeln!(log, "{text}"));
+    }
+
     /// Runs `wpi`, shows its output as it comes, and gives it when the exit
     /// code is 0. Whatever happens here, `wpi` is never killed and nothing
     /// returns before it has ended.
     fn wpi(&self, args: &[String], disk: bool) -> Result<String, String> {
         let root = disk && self.sudo;
-        say(&format!(
+        self.say(&format!(
             "\n> {}wpi {}",
             if root { "sudo " } else { "" },
             typed(args)
@@ -933,8 +987,8 @@ impl Runner<'_> {
             .env("XDG_CONFIG_HOME", self.home.join("config"))
             .env("XDG_DATA_HOME", self.home.join("data"));
         let start = Instant::now();
-        let (status, output) = run_shown(&mut command, &log_path(), |line| self.show(line))?;
-        say(&format!("  ({status}, {:.0?})", start.elapsed()));
+        let (status, output) = run_shown(&mut command, self.log, |line| self.show(line))?;
+        self.say(&format!("  ({status}, {:.0?})", start.elapsed()));
         if status.success() {
             Ok(output)
         } else {
@@ -945,7 +999,7 @@ impl Runner<'_> {
     /// One line of `wpi` on the screen. It is in the log already.
     fn show(&self, line: &str) {
         if !is_private(line) {
-            let _ = writeln!(std::io::stdout(), "  {line}");
+            print(&format!("  {line}"));
         }
         if asks_for_a_person(line) {
             self.person_acts();
@@ -953,7 +1007,17 @@ impl Runner<'_> {
     }
 
     fn person_acts(&self) {
-        call_the_person();
+        let line = "#".repeat(70);
+        self.say(&format!(
+            "\x07\n{line}\n{line}\n##\n\
+             ##   THE PHONE NEEDS YOU NOW\n##\n\
+             ##   It is the {}.\n\
+             ##   Hold its power button for about 10 seconds, until it vibrates.\n\
+             ##   Keep the cable plugged in. The test goes on by itself.\n\
+             ##   (If wpi itself names other buttons, press those.)\n##\n\
+             {line}\n{line}\n",
+            self.phone
+        ));
         if let Some(report) = self.report {
             report.person_acted();
         }
@@ -964,7 +1028,7 @@ impl Runner<'_> {
     fn look(&self) -> Result<String, String> {
         let start = Instant::now();
         loop {
-            match look_at(&devices(), self.socket, self.product_type) {
+            match look_at(&devices(), self.phone, self.all) {
                 Look::There(mode) => return Ok(mode),
                 Look::Stop(why) => return Err(why),
                 Look::Away if start.elapsed() >= AWAY => {
@@ -1008,7 +1072,7 @@ impl Runner<'_> {
             let image = image_in(&path, &self.on_computer(&["show-ffu", &path])?)?;
             // Half an image would only be noticed half way through the flash.
             if image.complete {
-                say("  Checking the image against its checksums. This can take minutes.");
+                self.say("  Checking the image against its checksums. This can take minutes.");
                 match wpi_lumiadb::download::verify_ffu(Path::new(&path), None, None) {
                     Ok(true) => {}
                     Ok(false) => return Err(format!("{path} is damaged. Download it again.")),
@@ -1084,7 +1148,7 @@ impl Runner<'_> {
         let phone = |args: &[&str]| {
             let args: Vec<String> = args
                 .iter()
-                .chain(&["--socket", self.socket, "--wait", WAIT])
+                .chain(&["--socket", &self.phone.socket, "--wait", WAIT])
                 .map(|arg| (*arg).to_owned())
                 .collect();
             self.on_phone(&args, false)
@@ -1095,7 +1159,7 @@ impl Runner<'_> {
             report.learn(&info);
         }
         let spec_b = is_spec_b(&info).ok_or("`phone-info` does not tell the flash protocol")?;
-        let platform_id = platform_id(self.socket)?;
+        let platform_id = platform_id(&self.phone.socket)?;
         let lock = lock_in(&phone(&["read-gpt"])?)
             .ok_or("the partition table has no MainOS and EFIESP")?;
 
@@ -1121,11 +1185,11 @@ impl Runner<'_> {
                     };
                     for check in checks {
                         check.holds(&output)?;
-                        say(&format!("  checked: {check}"));
+                        self.say(&format!("  checked: {check}"));
                     }
                 }
                 Action::Pause(seconds, why) => {
-                    say(&format!("\n  Waiting {seconds} s: {why}."));
+                    self.say(&format!("\n  Waiting {seconds} s: {why}."));
                     sleep(Duration::from_secs(*seconds));
                 }
                 Action::Remove(file) => fs::remove_file(file)
@@ -1143,7 +1207,7 @@ impl Runner<'_> {
             if step.name == FLASH_BACK && failures.is_empty() {
                 break;
             }
-            say(&format!("\n===== {} =====", step.name));
+            self.say(&format!("\n===== {} =====", step.name));
             if let Some(report) = self.report {
                 report.step(step.name);
             }
@@ -1154,7 +1218,7 @@ impl Runner<'_> {
             if let Some(report) = self.report {
                 report.failed();
             }
-            say(&format!("\n!!!!! FAILED: {}: {why}", step.name));
+            self.say(&format!("\n!!!!! FAILED: {}: {why}", step.name));
             failures.push(format!("{}: {why}", step.name));
             match self
                 .look()
@@ -1174,41 +1238,46 @@ impl Runner<'_> {
     }
 }
 
-fn run() -> Result<(), String> {
+/// Takes one phone through its life cycle. `line` is what `wpi devices` said
+/// about it.
+fn run(phone: &PluggedIn, all: &[PluggedIn], line: &str, log: &Path) -> Result<(), String> {
     // Any value: someone who writes "true" does not want the phone erased.
     let dry_run = std::env::var_os(DRY_RUN).is_some_and(|value| !value.is_empty());
 
-    say("===== check the files and the rights =====");
-    let shown = devices();
-    let (device, product_type) = the_phone(&shown)?;
-    is_listed(&product_type, &std::env::var(PHONES).unwrap_or_default())?;
-    let folder = firmware_folder(&product_type)?;
+    let product_type = phone.product_type.as_deref().unwrap_or_default();
     let home = tempfile::tempdir().map_err(|error| error.to_string())?;
     let mut runner = Runner {
         home: home.path(),
+        log,
         sudo: false,
-        socket: &device.socket,
-        product_type: &product_type,
+        phone,
+        all,
         report: None,
     };
+    runner.say("===== check the files and the rights =====");
+    // The phones before this one took hours.
+    runner.look()?;
+    let folder = firmware_folder(product_type)?;
     let images = runner.add_firmware(&folder)?;
     runner.sudo = runner.needs_sudo()?;
     let backups = new_backups_folder(&folder, runner.sudo)?;
 
     // From here on there is a result. A dry run is none, so it goes where
     // those of the simulated phone go.
-    let report = Report::start(&log_folder(), "cli", dry_run).life_cycle();
-    report.learn(&shown);
+    let report = Report::start(&log_folder(), "cli", dry_run)
+        .on(phone)
+        .life_cycle();
+    report.learn(line);
     runner.report = Some(&report);
-    say(&format!("\n===== {READ} ====="));
+    runner.say(&format!("\n===== {READ} ====="));
     report.step(READ);
     let (spec_b, platform_id, found) = runner.read_the_phone(&backups)?;
-    say(&format!(
+    runner.say(&format!(
         "\nThe partition table is in {}",
         backups.display()
     ));
 
-    let normal = ["switch-mode", "normal", "--socket", &device.socket].map(str::to_owned);
+    let normal = ["switch-mode", "normal", "--socket", &phone.socket].map(str::to_owned);
     if !spec_b {
         for step in [
             SAVE_FIRST, FLASH, RESTART, UNLOCK, BACK_UP, ROOT_ON, ROOT_OFF, RELOCK,
@@ -1217,22 +1286,22 @@ fn run() -> Result<(), String> {
         }
         runner.on_phone(&normal, false)?;
         report.passed();
-        say("\nThis phone has the older boot loader (Spec A). Nothing is written to it.");
+        runner.say("\nThis phone has the older boot loader (Spec A). Nothing is written to it.");
         return Ok(());
     }
 
     let (stock, donor) = choose(&images, &platform_id)?;
     let steps = life_cycle(&Target {
-        socket: &device.socket,
+        socket: &phone.socket,
         stock: &stock.path,
         donor: donor.map(|donor| donor.path.as_str()),
         backups: &backups,
         found,
     });
-    say(&format!(
+    runner.say(&format!(
         "\nThe plan for this {product_type}. Before each command the test looks at the phone, and \
          stops for good when\nit is in emergency mode, away for {} minutes, not the same phone, or \
-         not the only one.\n{}",
+         when another phone is in mass storage mode.\n{}",
         AWAY.as_secs() / 60,
         describe(&steps, runner.sudo)
     ));
@@ -1245,7 +1314,7 @@ fn run() -> Result<(), String> {
         }
         runner.on_phone(&normal, false)?;
         report.passed();
-        say(&format!(
+        runner.say(&format!(
             "\nDry run: nothing was written to the phone. Run it without {DRY_RUN} to do the above."
         ));
         return Ok(());
@@ -1265,14 +1334,43 @@ fn run() -> Result<(), String> {
     Err(failures.join("\n"))
 }
 
+/// Takes the listed phones, one after the other.
+fn run_all() -> Result<(), String> {
+    let shown = devices();
+    let all = all_phones(&shown)?;
+    let (listed, others) = split_by_list(&all, &std::env::var(PHONES).unwrap_or_default())?;
+    if !others.is_empty() {
+        print(&format!("Skipped, not in {PHONES}: {}", names(&others)));
+    }
+    let failures = take_turns(
+        &listed,
+        |phone| {
+            print(&format!("\n########## {phone} ##########"));
+            let folder = phone.folder(&log_folder());
+            let log = folder.join("cli-life-cycle.log");
+            fs::create_dir_all(&folder)
+                .and_then(|()| fs::write(&log, ""))
+                .map_err(|error| format!("{} cannot be written: {error}", log.display()))?;
+            let line = phones_in(&shown)
+                .into_iter()
+                .find(|device| device.socket == phone.socket)
+                .map(|device| device.line);
+            let result = run(phone, &all, &line.unwrap_or_default(), &log);
+            print(&format!("\nLog: {}", log.display()));
+            result
+        },
+        devices,
+    );
+    if failures.is_empty() {
+        return Ok(());
+    }
+    Err(failures.join("\n\n"))
+}
+
 #[test]
-#[ignore = "ERASES the phone on USB"]
+#[ignore = "ERASES the phones on USB"]
 fn the_command_line_takes_a_phone_through_its_life_cycle() {
-    fs::create_dir_all(log_folder()).unwrap();
-    fs::write(log_path(), "").unwrap();
-    let result = run();
-    println!("\nLog: {}", log_path().display());
-    if let Err(why) = result {
+    if let Err(why) = run_all() {
         panic!("\n\n{why}\n");
     }
 }
@@ -1331,70 +1429,150 @@ mod tests {
         steps.iter().position(|step| step.name == name).unwrap()
     }
 
-    #[test]
-    fn only_one_phone_that_runs_windows_is_taken() {
-        let one = windows("RM-1077", SOCKET);
-        let (device, product_type) = the_phone(&listed(&[&one])).unwrap();
-        assert_eq!(product_type, "RM-1077");
-        assert_eq!((&*device.mode, &*device.socket), (NORMAL, SOCKET));
+    /// Phones in Windows, by type and socket.
+    fn plugged(phones: &[(&str, &str)]) -> Vec<PluggedIn> {
+        let lines: Vec<String> = phones
+            .iter()
+            .map(|(product_type, socket)| windows(product_type, socket))
+            .collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        all_phones(&listed(&lines)).unwrap()
+    }
 
+    #[test]
+    fn the_test_starts_only_with_phones_that_run_windows() {
         // The name of a bus on Windows has brackets.
         let long = "PCIROOT(0)#PCI(1400)#USBROOT(0):1.2";
-        let (device, product_type) = the_phone(&listed(&[&windows("RM-1077", long)])).unwrap();
-        assert_eq!((&*product_type, &*device.socket), ("RM-1077", long));
+        let phones = plugged(&[("RM-1077", long), ("RM-1040", SOCKET)]);
+        assert_eq!(
+            names(&phones),
+            format!("RM-1040 in socket {SOCKET}, RM-1077 in socket {long}")
+        );
 
+        let one = windows("RM-1077", SOCKET);
         for devices in [
             listed(&[]),
-            listed(&[&one, &windows("RM-1040", "02:2")]),
             listed(&[&boot_loader(BOOT_LOADER)]),
-            listed(&["0421:0661: normal mode, bus 02 device 1, socket 02:1"]),
+            listed(&[&windows("RM-1077", "02:2"), &boot_loader(BOOT_LOADER)]),
+            listed(&[&windows("RM-1077", "02:2"), &boot_loader(MASS_STORAGE)]),
             format!(
                 "{}Devices that look like a phone in another mode:\n  0421:0001: not in a mode\n",
                 listed(&[&one])
             ),
         ] {
-            assert!(the_phone(&devices).is_err(), "{devices}");
+            assert!(all_phones(&devices).is_err(), "{devices}");
         }
     }
 
     #[test]
-    fn a_phone_that_is_not_listed_is_refused() {
+    fn only_listed_phones_are_taken() {
+        let split = |phones: &[(&str, &str)], list| {
+            split_by_list(&plugged(phones), list)
+                .map(|(listed, others)| (names(&listed), names(&others)))
+        };
+        let one = [("RM-1077", SOCKET)];
+        let its_name = || "RM-1077 in socket 02:1".to_owned();
         for list in [
             "RM-1077",
             "RM-1040, rm-1077",
             "RM-1040 RM-1077",
             "RM-1040,RM-1077",
         ] {
-            assert_eq!(is_listed("RM-1077", list), Ok(()), "{list}");
+            assert_eq!(split(&one, list), Ok((its_name(), String::new())), "{list}");
         }
         for list in [
             "", " ", ",", "all", "*", "RM-107", "RM-10777", "1077", "RM-1040",
         ] {
-            assert!(is_listed("RM-1077", list).is_err(), "{list}");
+            assert!(split(&one, list).is_err(), "{list}");
+        }
+
+        let three = [
+            ("RM-1040", "02:3"),
+            ("RM-1077", "02:1"),
+            ("RM-1077", "02:2"),
+        ];
+        assert_eq!(
+            split(&three, "RM-1077"),
+            Ok((
+                "RM-1077 in socket 02:1, RM-1077 in socket 02:2".to_owned(),
+                "RM-1040 in socket 02:3".to_owned()
+            ))
+        );
+        // One without a type is no listed one, whatever the list says.
+        let silent = "0421:0661: normal mode, bus 02 device 1, socket 02:2";
+        let phones = all_phones(&listed(&[&windows("RM-1077", SOCKET), silent])).unwrap();
+        for list in ["RM-1077,", "RM-1077, ,"] {
+            let (listed, others) = split_by_list(&phones, list).unwrap();
+            assert_eq!(names(&listed), its_name());
+            assert_eq!(names(&others), "phone of unknown type in socket 02:2");
         }
     }
 
     #[test]
-    fn the_test_stops_at_a_phone_it_may_not_touch() {
-        let look = |phones: &[&str]| look_at(&listed(phones), SOCKET, "RM-1077");
-        let stops = |phones: &[&str]| matches!(look(phones), Look::Stop(_));
-        assert!(matches!(look(&[]), Look::Away));
+    fn a_phone_that_stays_a_disk_ends_the_test() {
+        let phones = plugged(&[("RM-1040", SOCKET), ("RM-1077", "02:2"), ("RM-976", "02:3")]);
+        let turns = |devices: &dyn Fn() -> String| {
+            let turns = std::cell::RefCell::new(Vec::new());
+            let run = |phone: &PluggedIn| {
+                turns.borrow_mut().push(phone.socket.clone());
+                Err("it failed".to_owned())
+            };
+            let failures = take_turns(&phones, run, devices);
+            (turns.into_inner(), failures)
+        };
+
+        // A failure alone does not stop the others.
+        let (taken, failures) = turns(&|| listed(&[&boot_loader(BOOT_LOADER)]));
+        assert_eq!(taken, [SOCKET, "02:2", "02:3"]);
+        assert_eq!(failures.len(), 3);
+        assert_eq!(failures[1], "RM-1077 in socket 02:2: it failed");
+
+        let (taken, failures) = turns(&|| listed(&[&boot_loader(MASS_STORAGE)]));
+        assert_eq!(taken, [SOCKET]);
+        assert!(failures[1].contains("The RM-1040 in socket 02:1 is still in mass storage mode"));
         assert!(
-            matches!(look(&[&windows("RM-1077", SOCKET)]), Look::There(mode) if mode == NORMAL)
+            failures[1].ends_with("not started: RM-1077 in socket 02:2, RM-976 in socket 02:3."),
+            "{failures:?}"
         );
+    }
+
+    #[test]
+    fn the_test_stops_at_a_phone_it_may_not_touch() {
+        let all = plugged(&[("RM-1077", SOCKET), ("RM-1040", "02:2")]);
+        let look = |phones: &[&str]| look_at(&listed(phones), &all[0], &all);
+        let stops = |phones: &[&str]| match look(phones) {
+            Look::Stop(why) => why,
+            _ => panic!("it goes on with {phones:?}"),
+        };
+        let mine = windows("RM-1077", SOCKET);
+        let other = windows("RM-1040", "02:2");
+        assert!(matches!(look(&[]), Look::Away));
+        assert!(matches!(look(&[&other]), Look::Away));
+        assert!(matches!(look(&[&mine]), Look::There(mode) if mode == NORMAL));
+        assert!(matches!(look(&[&other, &mine]), Look::There(mode) if mode == NORMAL));
         // Outside Windows the phone does not tell its type.
         for mode in [BOOT_LOADER, MASS_STORAGE] {
-            assert!(matches!(look(&[&boot_loader(mode)]), Look::There(found) if found == mode));
+            let mine = boot_loader(mode);
+            assert!(matches!(look(&[&mine, &other]), Look::There(found) if found == mode));
         }
-        assert!(stops(&[&windows("RM-1040", SOCKET)]));
-        assert!(stops(&[&windows("RM-1077", "02:2")]));
-        assert!(stops(&[
-            &windows("RM-1077", SOCKET),
-            &boot_loader(MASS_STORAGE)
-        ]));
-        assert!(stops(&[&boot_loader(
-            "Qualcomm emergency mode (waiting for a flash programmer)"
-        )]));
+        stops(&[&windows("RM-1040", SOCKET)]);
+        stops(&[&boot_loader(
+            "Qualcomm emergency mode (waiting for a flash programmer)",
+        )]);
+
+        // Whatever this phone does, no other one may be a disk.
+        for mine in [&mine, &boot_loader(BOOT_LOADER), &boot_loader(MASS_STORAGE)] {
+            for (socket, name) in [
+                ("02:2", "Restart the RM-1040 in socket 02:2:"),
+                ("02:3", "Restart the phone in socket 02:3:"),
+            ] {
+                let disk = boot_loader(MASS_STORAGE).replace(SOCKET, socket);
+                let why = stops(&[mine, &disk]);
+                assert!(why.contains(name), "{why}");
+            }
+        }
+        // Also while this one is away.
+        stops(&[&boot_loader(MASS_STORAGE).replace(SOCKET, "02:2")]);
     }
 
     #[test]
