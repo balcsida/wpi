@@ -19,6 +19,9 @@ wpi-reghive.workspace = true
 wpi-storage.workspace = true
 wpi-uefi.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 serde_json.workspace = true
 sha2.workspace = true

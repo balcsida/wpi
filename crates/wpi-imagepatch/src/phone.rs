@@ -61,11 +61,30 @@ fn with_efiesp<D: SectorDisk, R>(
             operation(&mut volume)
         }
         VolumeAccess::Mounted(root) => {
-            let target = wpi_storage::mounted_target(root.join("EFIESP"))?;
+            let root = root.join("EFIESP");
+            let target = wpi_storage::mounted_target(&root)?;
             let mut volume = DirVolume::with_target(target.root().to_owned(), target);
-            operation(&mut volume)
+            let result = operation(&mut volume)?;
+            write_out(&root)?;
+            Ok(result)
         }
     }
+}
+
+/// Writes out the volume mounted at `root`. The `sync` before the phone is
+/// restarted reports no error, so a write that failed would go unnoticed.
+#[cfg(target_os = "linux")]
+fn write_out(root: &Path) -> Result<()> {
+    fs::File::open(root)
+        .and_then(|folder| Ok(rustix::fs::syncfs(folder)?))
+        .map_err(|error| Error::file(root, error))
+}
+
+/// Windows and macOS report an error when they flush or unmount the volumes
+/// before the restart.
+#[cfg(not(target_os = "linux"))]
+fn write_out(_: &Path) -> Result<()> {
+    Ok(())
 }
 
 /// Opens MainOS of the phone and runs `operation` on it.
@@ -81,7 +100,9 @@ fn with_main_os<D: SectorDisk, R>(
         }
         VolumeAccess::Mounted(root) => {
             let target = wpi_storage::mounted_target(root)?;
-            mounted_main_os(target, operation)
+            let result = mounted_main_os(target, operation)?;
+            write_out(root)?;
+            Ok(result)
         }
     }
 }
