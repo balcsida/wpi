@@ -15,7 +15,7 @@ The tool writes to the bootloader and to the partitions of a phone, so a bug can
 What I know is missing or untested:
 
 - On real hardware, the Win32 interface unlocked a Lumia 640 (Bootloader Spec B) and a Lumia 820 (Bootloader Spec A) on Windows. On macOS the app unlocked a Lumia 1520 (RM-937, Bootloader Spec B) and enabled root access on it. Nothing was tried on Linux.
-- The tests don't use USB.
+- The normal tests don't use USB. Only the tests on a real phone do, and you have to ask for them.
 - Relock of the older phones (Bootloader Spec A) never ran on a real phone.
 - When the relock can't put the patched files back, it stops before it flashes. The original goes on and says that the phone is relocked, and Windows may not start after that. This part of the relock was only tried on simulated phones.
 - Root access needs mass storage mode. An older phone (Bootloader Spec A) only has it when it was unlocked with an engineering SBL3. The original asks such a phone for mass storage mode anyway, and a Lumia 820 unlocked without one fell to emergency download mode from that. This tool stops before it asks.
@@ -197,9 +197,41 @@ A phone that runs Windows can also stop answering altogether: every request then
 cargo test --workspace
 ```
 
-The tests don't need a phone. There are a bit more than 1,100 of them.
+These tests don't need a phone. There are a bit more than 1,100 of them.
 
 Most crates also have tests that compare the port with the original program. The scripts in `tools/oracle/` run the compiled original against scripted phones and image files and record what it does, and the tests read those records when `WPI_ORACLE_DIR` points to them. Recording needs Windows, PowerShell 7, a build of the original and a few FFU images, so the records are not in this repository. Without them these tests skip themselves.
+
+## Tests on a real phone
+
+```
+cargo phone-tests
+```
+
+This runs a tour through `wpi`, `wpi-tui` and the app of your system on the phone that is plugged in, one after the other. A tour reads the phone info, goes to flash mode, saves the partition table and goes back to normal mode. It writes nothing to the phone. It does not try unlock, relock, root access, flashing, backup or mass storage mode, because those write to the phone or can leave it stuck. If an app asks you to confirm something during a tour, the tour cancels it and fails.
+
+Plug in exactly one phone. No administrator rights are needed. A phone can take up to ten minutes to start Windows, so a full run takes a while. The logs are in `target/tmp/phone-tests/`. They hold the IMEI and other numbers of your phone, so look at them before you share them.
+
+- Windows: the phone needs the drivers from "Drivers and access".
+- Linux: install the udev rule from "Drivers and access" and run it in your desktop session, because `wpi-gtk` needs a display.
+- macOS: for the app, give your terminal the Accessibility permission (System Settings > Privacy & Security). You also need Swift, see "Building". Keep the screen unlocked. The app comes to the front at the start and for the save dialog.
+
+If you stop a run half way, the phone stays in the mode it was in. `wpi switch-mode normal` brings it back.
+
+To run one interface alone:
+
+```
+cargo test -p wpi-cli --test phone -- --ignored --nocapture
+cargo test -p wpi-tui --test phone -- --ignored --nocapture
+cargo test -p wpi-gtk --test windows -- --ignored --nocapture    # Linux
+cargo test -p wpi-win32 --test windows -- --ignored --nocapture  # Windows
+cargo test -p wpi-app --test phone -- --ignored --nocapture      # macOS app
+```
+
+Some tours also run on the simulated phone. `cargo test --workspace` does that for `wpi-tui` and for the app on Linux (it needs a display) and Windows. `wpi` has no simulated phone. For the macOS app, build as in "Building" and run this in `macos/`, with the same permission and an unlocked screen:
+
+```
+WPI_TEST_BACKEND=$PWD/../target/debug/wpi-backend WPI_APP_TOUR=demo swift test --filter AppTourTests
+```
 
 ## License and credits
 
