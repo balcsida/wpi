@@ -255,9 +255,11 @@ WPI_TEST_BACKEND=$PWD/../target/debug/wpi-backend WPI_APP_TOUR=demo swift test -
 cargo phone-write-tests
 ```
 
-**This erases every plugged-in phone whose type you list, and it can break them.** `wpi` flashes the stock image, unlocks the boot loader, makes backups in mass storage mode, turns root access on and off if it can, and relocks the boot loader. After each step the test checks on the phone or in the files that it really worked. At the end the phone is locked and has a fresh stock Windows. An unlocked phone may need the stock image twice: when it stays in flash mode after the first flash, the test flashes it once more. `cargo phone-tests` never starts this test. It has not run on a real phone yet. The first run should not be on Windows, which may not let `wpi` write to a disk that it has mounted.
+**This erases every plugged-in phone whose type you list, and it can break them.** It takes them through two life cycles, first with `wpi` and then with `wpi-tui`. Each flashes the stock image, unlocks the boot loader, makes backups in mass storage mode, turns root access on and off if it can, and relocks the boot loader. After each step the test checks on the phone or in the files that it really worked. At the end the phone is locked and has a fresh stock Windows. An unlocked phone may need the stock image twice: when it stays in flash mode after the first flash, the test flashes it once more. `cargo phone-tests` never starts this test. The life cycle with `wpi` has run on a real Lumia 640 on Linux, the one with `wpi-tui` on no real phone yet. The first run should not be on Windows, which may not let `wpi` write to a disk that it has mounted.
 
-Expect two hours or more for each phone, and many more when there is no flashing profile for it. **Stay with the phone.** At least once you have to hold its power button for about 10 seconds. A large block of `#` signs tells you when, and which phone it is.
+With `wpi-tui` the test opens the app in a terminal of its own, presses the buttons and answers the questions as you would. It ends the app after each step, and `wpi` then reads the phone to check it. All that changes the phone is done in the app. The app sends nothing to the service that shares flashing profiles during the test.
+
+Expect four hours or more for each phone, and many more when there is no flashing profile for it. **Stay with the phone.** At least once you have to hold its power button for about 10 seconds. A large block of `#` signs tells you when, and which phone it is.
 
 Several phones can be plugged in. They are handled one after the other, and one that fails does not stop the next. But only one phone at a time may be in mass storage mode, because nobody can tell which disk belongs to which phone. So before each command the test looks at all of them. If another phone is in that mode, it stops the life cycle of this one and tells you which phone to restart. If a phone is still in that mode when its life cycle ends, the whole test stops and the next phone is not touched.
 
@@ -280,7 +282,7 @@ Before you start:
    If you have flashing profiles, put them there as `flashing-profiles.xml`. The test writes that file again at the end, with the profiles it found. It never shares them, and it doesn't look up what others shared.
 2. Keep as much space free on the disk of that folder as the phone has storage, and 10 GB more. The try of root access needs about 3 GB there for a short time. Each run saves the partition table and the backups in `RM-1077/backups/`. They hold numbers of your phone, so don't share them.
 3. Charge the phones and plug them in. A USB hub works. Start Windows on every phone that is plugged in, also on those that you don't list, and wait until it is ready. Leave them in their USB ports until the end.
-4. Get the rights that the unlock needs, see "Drivers and access". On macOS the test runs `wpi` with `sudo` and can't stop for a password. It tells you which line to add for that. Remove the line after the tests.
+4. Get the rights that the unlock needs, see "Drivers and access". On macOS the test runs `wpi` and `wpi-tui` with `sudo` and can't stop for a password. It tells you which line to add for that. Remove the line after the tests.
 5. Keep the computer awake, on macOS with `caffeinate -is cargo phone-write-tests`.
 
 Do a dry run first. It reads each listed phone, prints every command with the real file names and what has to be true after it, and writes nothing to the phones:
@@ -293,11 +295,18 @@ WPI_WRITE_DRY_RUN=1 cargo phone-write-tests
 
 If you agree with all of it, run it without `WPI_WRITE_DRY_RUN`. `WPI_WRITE_PHONES` lists the types of phone that may be erased, separated by spaces or commas. Two plugged-in phones of a listed type are both erased. A phone that is not listed is not touched, and the test names it as skipped. An older phone (Bootloader Spec A) is only read.
 
+If the life cycle with `wpi` fails, the one with `wpi-tui` does not start. To run one alone, with the same variables:
+
+```
+cargo test --release -p wpi-cli --test phone_write -- --ignored --nocapture
+cargo test --release -p wpi-cli -p wpi-tui --test phone_write -- --ignored --nocapture the_terminal_app
+```
+
 #### When it stops
 
-If a step fails after the unlock has started, the test goes on to the step that brings the phone back: it turns root access off, relocks, and flashes the stock image. Before the unlock it stops, or flashes once more if the phone is still in flash mode. It stops for good with this phone when it is gone for ten minutes or is in emergency download mode, when another phone is in its USB port, when another phone is in mass storage mode, or when the last flash fails too. The end of the output says what failed on which phone. The whole output is in `cli-life-cycle.log`, in `target/tmp/phone-tests/` or in the folder of the phone there.
+If a step fails after the unlock has started, the test goes on to the step that brings the phone back: it turns root access off, relocks, and flashes the stock image. Before the unlock it stops, or flashes once more if the phone is still in flash mode. It stops for good with this phone when it is gone for ten minutes or is in emergency download mode, when another phone is in its USB port, when another phone is in mass storage mode, or when the last flash fails too. The end of the output says what failed on which phone. The whole output is in `cli-life-cycle.log` and `tui-life-cycle.log`, in `target/tmp/phone-tests/` or in the folder of the phone there.
 
-Ctrl+C stops the test, but not the `wpi` that it started, because the phone could break if that ends in the middle. Leave the cable in until `wpi` has ended too.
+Ctrl+C stops the test, but not the `wpi` that it started, because the phone could break if that ends in the middle. Leave the cable in until `wpi` has ended too. `wpi-tui` also finishes what it does on the phone, except on Windows, where it ends with the test. But you don't see it any more, and it does not end by itself. Wait until the phone has not restarted for 15 minutes, and then end it with `pkill wpi-tui`.
 
 Then ask `wpi devices` for the mode of the phone. With several phones plugged in, add `--socket` with its socket to the commands below:
 
