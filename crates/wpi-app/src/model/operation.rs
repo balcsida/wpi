@@ -485,6 +485,10 @@ impl<B: Bus> Operation<B> for Power {
                 Err(error) => Outcome::failure(failed).with_detail(error.to_string()),
             };
         }
+        if let Err(error) = context.with_switching(|lumia, options| lumia.wait_for_windows(options))
+        {
+            return Outcome::failure(failed).with_detail(error.to_string());
+        }
         let sent: Result<(), String> = match (context.lumia().phone_mut(), self.0) {
             (Some(Phone::Normal(suite) | Phone::Label(suite)), PowerAction::Restart) => {
                 suite.reboot().map_err(|error| error.to_string())

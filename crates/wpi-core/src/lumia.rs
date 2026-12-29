@@ -117,6 +117,19 @@ impl<B: Bus> Lumia<B> {
         Ok(self.phone.insert(phone))
     }
 
+    /// Waits until Windows on a phone in normal mode has finished starting.
+    /// [`switch_to`](Self::switch_to) does this by itself; it is needed
+    /// before a restart command that goes to the phone directly. Does nothing
+    /// in another mode.
+    pub fn wait_for_windows(&mut self, options: &mut SwitchOptions<'_>) -> Result<(), Error> {
+        match &mut self.phone {
+            Some(Phone::Normal(care)) => {
+                crate::switch::wait_for_windows(&mut self.session, care, options)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Switches the phone off (see [`crate::switch_off`]). The connection is
     /// given up whatever comes of it.
     pub fn switch_off(&mut self, options: &mut SwitchOptions<'_>) -> Result<(), Error> {

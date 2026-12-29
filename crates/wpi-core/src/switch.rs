@@ -404,6 +404,15 @@ pub fn switch_off<B: Bus>(
     Run::new(session, options).off(phone)
 }
 
+/// See [`Lumia::wait_for_windows`](crate::Lumia::wait_for_windows).
+pub(crate) fn wait_for_windows<B: Bus>(
+    session: &mut Session<B>,
+    care: &mut NokiaCareSuite<B::Link>,
+    options: &mut SwitchOptions<'_>,
+) -> Result<(), Error> {
+    Run::new(session, options).wait_for_windows(care)
+}
+
 /// What the original shows when it tells the phone to restart into a mode.
 fn rebooting_to(mode: Mode) -> &'static str {
     match mode {

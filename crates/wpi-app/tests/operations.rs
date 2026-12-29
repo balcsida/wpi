@@ -204,6 +204,56 @@ fn a_restart_may_take_windows_a_while() {
 }
 
 #[test]
+fn a_restart_waits_until_windows_has_started() {
+    for action in [PowerAction::Restart, PowerAction::Off] {
+        let bus = bus();
+        bus.plug("1", starting_phone(3));
+        let (environment, _) = environment(&bus, Config::default());
+        // This reads the info, which asks for the product code once.
+        let (mut engine, log) = start_engine(&bus, environment);
+        take(&log);
+
+        engine.handle(Request::Switch(Target::Power(action)));
+        let events = take(&log);
+        assert!(finished(&events).success, "{:?}", finished(&events));
+        assert!(
+            events.contains(&Event::Step(
+                "Waiting for Windows on the phone to finish starting...".to_owned()
+            )),
+            "{events:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_silent_phone_is_not_told_to_restart() {
+    for action in [PowerAction::Restart, PowerAction::Off] {
+        let bus = bus();
+        let phone = StagedPhone::new(vec![Stage::silent(Presence::new(0x0421, 0x0661))]);
+        let journal = phone.journal();
+        bus.plug("1", phone);
+        let (environment, _) = environment(&bus, Config::default());
+        let (mut engine, log) = start_engine(&bus, environment);
+        take(&log);
+
+        engine.handle(Request::Switch(Target::Power(action)));
+        let events = take(&log);
+        let outcome = finished(&events);
+        assert!(!outcome.success);
+        assert_eq!(
+            outcome.detail.as_deref(),
+            Some("no answer from the phone: the phone did not answer in time")
+        );
+        let journal = journal.lock().unwrap();
+        assert!(
+            !journal
+                .iter()
+                .any(|(_, data)| String::from_utf8_lossy(data).contains("SetDeviceMode"))
+        );
+    }
+}
+
+#[test]
 fn a_mode_that_the_phone_refuses_is_reported() {
     // A phone with its boot loader security on does not go to mass storage
     // mode; the library says so and the phone is found again.
