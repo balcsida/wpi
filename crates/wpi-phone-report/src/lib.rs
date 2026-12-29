@@ -1,5 +1,6 @@
-//! Test support for the tours of a phone: every tour leaves a small file with
-//! its result, and [`markdown`] makes one table of many of them.
+//! Test support for the tests on a real phone: every tour and every life cycle
+//! leaves a small file with its result, and [`markdown`] makes one table of
+//! many of them.
 //!
 //! The files are made to be published. What a tour prints also has the IMEI,
 //! the serial number and other numbers of the phone, so [`Report::learn`]
@@ -46,12 +47,20 @@ const FACTS: [&str; 9] = [
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Record {
     schema: u32,
+    /// Files from before the life cycle do not say it: those are tours.
+    #[serde(default)]
+    test: Test,
     interface: String,
     result: Outcome,
     /// `None` for a tour that passed, and when nobody knows.
     failed_step: Option<String>,
     /// The steps that were done.
     steps: Vec<Step>,
+    #[serde(default)]
+    skipped: Vec<Skipped>,
+    /// Whether someone had to press a button of the phone.
+    #[serde(default)]
+    person_acted: bool,
     /// The time of these steps together.
     seconds: f64,
     /// In UTC, such as `2026-12-29T16:41:07Z`.
@@ -59,6 +68,16 @@ struct Record {
     phone: Phone,
     host: Host,
     tool: Tool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Test {
+    /// Only reads the phone.
+    #[default]
+    Tour,
+    /// Flashes, unlocks and relocks the phone.
+    LifeCycle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +91,12 @@ enum Outcome {
 struct Step {
     name: String,
     seconds: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Skipped {
+    name: String,
+    why: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -117,10 +142,13 @@ impl Report {
         let or_unknown = |text: Option<String>| text.unwrap_or_else(|| "unknown".to_owned());
         let record = Record {
             schema: SCHEMA,
+            test: Test::Tour,
             interface: interface.to_owned(),
             result: Outcome::Failed,
             failed_step: None,
             steps: Vec::new(),
+            skipped: Vec::new(),
+            person_acted: false,
             seconds: 0.0,
             finished: String::new(),
             phone: Phone::default(),
@@ -144,6 +172,26 @@ impl Report {
                 ended: false,
             }),
         }
+    }
+
+    /// Makes this the report of a life cycle, which has a file of its own.
+    pub fn life_cycle(self) -> Self {
+        self.state.borrow_mut().record.test = Test::LifeCycle;
+        self
+    }
+
+    /// The step called `name` is left out. Both texts are published, so they
+    /// are fixed words of the test.
+    pub fn skip(&self, name: &'static str, why: &'static str) {
+        self.state.borrow_mut().record.skipped.push(Skipped {
+            name: name.to_owned(),
+            why: why.to_owned(),
+        });
+    }
+
+    /// Someone had to press a button of the phone.
+    pub fn person_acted(&self) {
+        self.state.borrow_mut().record.person_acted = true;
     }
 
     /// The step before is done, and the one called `name` starts. The name
@@ -225,10 +273,14 @@ impl Drop for Report {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |time| time.as_secs()));
         let file = self.folder.join(format!(
-            "phone-test-{}-{}-{}.json",
+            "phone-test-{}-{}-{}{}.json",
             record.phone.product_type.as_deref().unwrap_or("unknown"),
             record.host.os,
-            record.interface
+            record.interface,
+            match record.test {
+                Test::Tour => "",
+                Test::LifeCycle => "-life-cycle",
+            }
         ));
         let text = serde_json::to_string_pretty(record).expect("a record is JSON") + "\n";
         // Not a panic: this may run because of one.
@@ -458,6 +510,28 @@ mod tests {
         assert_eq!(record.failed_step, None);
         let steps: Vec<_> = record.steps.iter().map(|step| step.name.as_str()).collect();
         assert_eq!(steps, ["one", "two"]);
+    }
+
+    #[test]
+    fn a_life_cycle_says_what_it_skipped_and_who_helped() {
+        let folder = tempfile::tempdir().unwrap();
+        let report = Report::start(folder.path(), "cli", false).life_cycle();
+        report.step("one");
+        report.skip("two", "older boot loader");
+        report.person_acted();
+        report.passed();
+        drop(report);
+        let file = folder.path().join(format!(
+            "results/phone-test-unknown-{}-cli-life-cycle.json",
+            consts::OS
+        ));
+        let text = fs::read_to_string(file).unwrap();
+        assert!(text.contains("\"test\": \"life-cycle\""), "{text}");
+        let record = record(&text);
+        assert_eq!(record.result, Outcome::Passed);
+        assert!(record.person_acted);
+        assert_eq!(record.skipped[0].name, "two");
+        assert_eq!(record.skipped[0].why, "older boot loader");
     }
 
     #[test]

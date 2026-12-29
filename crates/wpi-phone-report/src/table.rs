@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::{FIRMWARE, FLASH_FIRMWARE, Outcome, PRODUCT_CODE, Record, SCHEMA};
+use crate::{FIRMWARE, FLASH_FIRMWARE, Outcome, PRODUCT_CODE, Record, SCHEMA, Test};
 
 /// The systems with the interfaces that a full test has on each.
 const SYSTEMS: [(&str, &str, [&str; 3]); 3] = [
@@ -53,14 +53,18 @@ fn parse(bytes: &[u8]) -> Result<Record, String> {
 }
 
 fn table(records: Vec<Record>, left_out: &[String]) -> String {
-    // The last run of each interface on each system, by phone.
-    let mut phones: BTreeMap<String, BTreeMap<(String, String), Record>> = BTreeMap::new();
+    // The last run of each test and interface on each system, by phone.
+    let mut phones: BTreeMap<String, BTreeMap<(String, Test, String), Record>> = BTreeMap::new();
     for record in records {
         let phone = record.phone.product_type.clone();
         let runs = phones
             .entry(phone.unwrap_or_else(|| "unknown".to_owned()))
             .or_default();
-        let key = (record.host.os.clone(), record.interface.clone());
+        let key = (
+            record.host.os.clone(),
+            record.test,
+            record.interface.clone(),
+        );
         if runs
             .get(&key)
             .is_none_or(|known| known.finished < record.finished)
@@ -95,41 +99,65 @@ fn table(records: Vec<Record>, left_out: &[String]) -> String {
         }
         for (os, _, interfaces) in SYSTEMS {
             let result = |interface: &str| {
-                let run = runs.get(&(os.to_owned(), interface.to_owned()));
-                run.map_or("not run", |run| match run.result {
-                    Outcome::Passed => "passed",
-                    Outcome::Failed => "FAILED",
-                })
+                let run = runs.get(&(os.to_owned(), Test::Tour, interface.to_owned()));
+                run.map_or("not run", outcome)
             };
-            let cell = if interfaces.iter().all(|each| result(each) == "not run") {
-                "not run".to_owned()
+            let mut cells = if interfaces.iter().all(|each| result(each) == "not run") {
+                vec!["not run".to_owned()]
             } else {
                 interfaces
                     .map(|each| format!("{each} {}", result(each)))
-                    .join(", ")
+                    .to_vec()
             };
+            let life_cycles = runs
+                .values()
+                .filter(|run| run.host.os == os && run.test == Test::LifeCycle);
+            cells.extend(life_cycles.map(|run| {
+                let mut notes = Vec::new();
+                if !run.skipped.is_empty() {
+                    notes.push(format!("steps skipped: {}", run.skipped.len()));
+                }
+                if run.person_acted {
+                    notes.push("a person helped".to_owned());
+                }
+                let mut cell = format!("{} {}", name_of(run), outcome(run));
+                if !notes.is_empty() {
+                    cell += &format!(" ({})", notes.join(", "));
+                }
+                cell
+            }));
+            let cell = cells.join(", ");
             text += &format!("| {cell} ");
         }
         text += "|\n";
     }
 
+    let which = |run: &Record| {
+        let phone = &run.phone;
+        format!(
+            "{} ({}), {}, {}",
+            phone.name.as_deref().unwrap_or("Unknown phone"),
+            phone.product_type.as_deref().unwrap_or("type unknown"),
+            title_of(&run.host.os),
+            name_of(run)
+        )
+    };
     let failures = runs()
         .filter(|run| run.result == Outcome::Failed)
         .map(|run| {
-            let phone = &run.phone;
-            format!(
-                "{} ({}), {}, {}: {}",
-                phone.name.as_deref().unwrap_or("Unknown phone"),
-                phone.product_type.as_deref().unwrap_or("type unknown"),
-                title_of(&run.host.os),
-                run.interface,
-                match &run.failed_step {
-                    Some(step) => format!("failed at the step \"{step}\""),
-                    None => "failed, the step is not known".to_owned(),
-                }
-            )
+            let what = match &run.failed_step {
+                Some(step) => format!("failed at the step \"{step}\""),
+                None => "failed, the step is not known".to_owned(),
+            };
+            format!("{}: {what}", which(run))
         });
     text += &list("Failed", failures);
+    let skipped = runs().flat_map(|run| {
+        run.skipped
+            .iter()
+            .map(move |step| format!("{}: \"{}\", {}", which(run), step.name, step.why))
+    });
+    text += &list("Skipped steps", skipped);
     let hosts: BTreeSet<_> = runs()
         .map(|run| {
             let host = &run.host;
@@ -146,9 +174,24 @@ fn table(records: Vec<Record>, left_out: &[String]) -> String {
     text
 }
 
+fn outcome(run: &Record) -> &'static str {
+    match run.result {
+        Outcome::Passed => "passed",
+        Outcome::Failed => "FAILED",
+    }
+}
+
+/// The interface, and the test when it is not a tour.
+fn name_of(run: &Record) -> String {
+    match run.test {
+        Test::Tour => run.interface.clone(),
+        Test::LifeCycle => format!("{} life cycle", run.interface),
+    }
+}
+
 /// Says what was tested, and does not hide that it was not one commit.
 fn head(sources: &BTreeSet<String>) -> String {
-    const WHAT: &str = "Read-only tests, without unlock and flashing, of";
+    const WHAT: &str = "Tests that only read the phone, and where it says \"life cycle\" also flash, unlock and relock it, of";
     if sources.len() == 1 {
         return sources
             .iter()
@@ -256,7 +299,7 @@ mod tests {
         assert_eq!(
             table_of(&[cli, result("macos", "tui"), failed, other]),
             "\
-Read-only tests, without unlock and flashing, of version 0.1.0, commit 23a637d.
+Tests that only read the phone, and where it says \"life cycle\" also flash, unlock and relock it, of version 0.1.0, commit 23a637d.
 
 | Phone | Type | Product code | Firmware | macOS | Linux | Windows |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -278,15 +321,39 @@ Run on:
     }
 
     #[test]
+    fn a_life_cycle_stands_next_to_the_tours() {
+        let mut cycle = result("macos", "cli");
+        cycle["test"] = json!("life-cycle");
+        cycle["person_acted"] = json!(true);
+        let mut skipping = result("windows", "cli");
+        skipping["test"] = json!("life-cycle");
+        skipping["result"] = json!("failed");
+        skipping["failed_step"] = json!("read the phone");
+        skipping["skipped"] =
+            json!([{ "name": "flash the stock image", "why": "older boot loader" }]);
+        // The tour is a file from before there were life cycles.
+        let table = table_of(&[result("macos", "cli"), cycle, skipping]);
+        for part in [
+            "| cli passed, tui not run, macos-app not run, cli life cycle passed (a person helped) |",
+            "| not run | not run, cli life cycle FAILED (steps skipped: 1) |",
+            "Windows, cli life cycle: failed at the step \"read the phone\"\n",
+            "Skipped steps:\n\n- Lumia 730 Dual SIM (RM-1040), Windows, cli life cycle: \
+             \"flash the stock image\", older boot loader\n",
+        ] {
+            assert!(table.contains(part), "no {part}\n{table}");
+        }
+    }
+
+    #[test]
     fn the_head_does_not_hide_other_sources() {
         let mut changed = result("macos", "tui");
         changed["tool"]["modified"] = json!(true);
-        assert!(table_of(&[changed.clone()]).starts_with(
-            "Read-only tests, without unlock and flashing, of version 0.1.0, commit 23a637d \
+        assert!(table_of(&[changed.clone()]).contains(
+            " relock it, of version 0.1.0, commit 23a637d \
              with changes that are not in the commit.\n"
         ));
-        assert!(table_of(&[changed, result("macos", "cli")]).starts_with(
-            "Read-only tests, without unlock and flashing, of more than one state of the source, \
+        assert!(table_of(&[changed, result("macos", "cli")]).contains(
+            " relock it, of more than one state of the source, \
              so no single one had all of them:\n\n\
              - version 0.1.0, commit 23a637d\n\
              - version 0.1.0, commit 23a637d with changes that are not in the commit\n\n| Phone"
