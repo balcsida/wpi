@@ -30,7 +30,7 @@ pub struct Engine<B: Bus> {
     announced: Option<(BusDevice, Mode)>,
     /// The info that was last read from the connected phone.
     page: Option<InfoPage>,
-    /// The socket of the phone the user chose, when several are plugged in.
+    /// The socket of the phone the user chose. Only that one is used then.
     chosen: Option<String>,
     /// A phone that could not be opened. It is tried again when the bus
     /// changes or when the user asks for it.
@@ -119,12 +119,14 @@ impl<B: Bus> Engine<B> {
         self.connect(target);
     }
 
-    /// The phone to work with: the one the user chose, or the only one.
+    /// The phone to work with: the one the user chose and no other, also
+    /// while it is away, or else the only one.
     fn target(&self, devices: &[BusDevice]) -> Option<BusDevice> {
-        if let Some(socket) = &self.chosen
-            && let Some(device) = devices.iter().find(|device| device.socket == *socket)
-        {
-            return Some(device.clone());
+        if let Some(socket) = &self.chosen {
+            return devices
+                .iter()
+                .find(|device| device.socket == *socket)
+                .cloned();
         }
         match devices {
             [only] => Some(only.clone()),
@@ -212,6 +214,9 @@ impl<B: Bus> Engine<B> {
         match request {
             Request::Use(socket) => {
                 self.forget_phone();
+                // An operation looks for the phone itself when none is
+                // connected.
+                self.lumia.session_mut().follow(&socket);
                 self.chosen = Some(socket);
                 self.failed = None;
                 self.poll();

@@ -51,8 +51,8 @@ pub type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 /// screen needs to know nothing about buses and phones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
-    /// Work with the phone in this socket. Needed when several are plugged
-    /// in.
+    /// Work with the phone in this socket and no other. Needed when several
+    /// are plugged in.
     Use(String),
     /// Read the info of the connected phone again.
     RefreshInfo,
