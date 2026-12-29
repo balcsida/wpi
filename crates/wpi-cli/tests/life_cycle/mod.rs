@@ -1038,12 +1038,14 @@ pub struct Runner<'a> {
     pub all: &'a [PluggedIn],
     /// `None` until everything is there that has to be.
     pub report: Option<&'a Report>,
+    /// Shows a text on the screen.
+    pub print: fn(&str),
 }
 
 impl Runner<'_> {
     /// To the screen and to the log. This never fails either.
     pub fn say(&self, text: &str) {
-        print(text);
+        (self.print)(text);
         self.keep(text);
     }
 
@@ -1433,6 +1435,7 @@ fn run(
         phone,
         all,
         report: None,
+        print,
     };
     runner.say("===== check the files and the rights =====");
     // The phones before this one took hours.
