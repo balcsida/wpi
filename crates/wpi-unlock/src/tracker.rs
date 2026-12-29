@@ -117,6 +117,14 @@ impl<'s, B: Bus> Tracker<'s, B> {
         }
     }
 
+    /// Whether the phone is in the mass storage mode that is left by
+    /// ejecting its disk.
+    pub(crate) fn has_only_a_disk(&self) -> bool {
+        self.watched
+            .as_ref()
+            .is_some_and(wpi_core::switch::has_only_a_disk)
+    }
+
     /// Lets time pass (`Task.Delay`).
     pub(crate) fn pause(&mut self, duration: Duration) {
         self.session.bus_mut().pause(duration);

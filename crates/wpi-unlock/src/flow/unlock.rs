@@ -333,7 +333,11 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
         )?;
         drop(storage);
         // The original always has the user restart the phone here.
-        run.manual_reset_in_mass_storage("unlock")?;
+        if run.t.has_only_a_disk() {
+            run.leave_mass_storage(Mode::BootManager, "unlock")?;
+        } else {
+            run.manual_reset_in_mass_storage("unlock")?;
+        }
         if run.mode() != Some(Mode::BootManager) {
             return Err(wrong_mode_not_boot_manager(run.mode()));
         }
@@ -588,7 +592,7 @@ fn put_back_encrypted<B: Bus, O: DiskOpener>(
         Some(ENCRYPTED),
     );
     let not_restored = || Error::failed(FAILED, Some(&format!("{ENCRYPTED}{NOT_RESTORED}")));
-    if let Err(error) = run.leave_mass_storage("restore") {
+    if let Err(error) = run.leave_mass_storage(Mode::Flash, "restore") {
         run.log(&error.to_string());
         return not_restored();
     }
