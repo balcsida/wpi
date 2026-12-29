@@ -383,6 +383,9 @@ pub(crate) fn flash_ffu(args: &PhoneArgs, path: &Path) -> CliResult {
         println!("The boot loader is not secure: the signature of the image was not checked");
     }
     println!("FFU flashed successfully");
+    if let Some(hint) = report.hint() {
+        println!("{hint}");
+    }
     Ok(())
 }
 

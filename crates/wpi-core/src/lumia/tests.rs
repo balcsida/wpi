@@ -137,6 +137,22 @@ fn the_partition_table_from_flash_mode() {
 }
 
 #[test]
+fn a_flash_of_an_unlocked_phone_comes_with_a_hint() {
+    for secure_boot_loader in [true, false] {
+        let profile = LumiaProfile {
+            secure_boot_loader,
+            ..LumiaProfile::default()
+        };
+        let (mut lumia, _, _) = lumia(profile, Mode::Flash);
+        let ffu = Ffu::new(Cursor::new(synthetic_ffu(3))).unwrap();
+        let report = lumia
+            .flash_ffu(ffu, None, &mut SwitchOptions::default())
+            .unwrap();
+        assert_eq!(report.hint().is_some(), !secure_boot_loader);
+    }
+}
+
+#[test]
 fn an_ffu_image_from_the_operating_system() {
     let (mut lumia, bus, journal) = lumia(LumiaProfile::default(), Mode::Normal);
     let image = synthetic_ffu(3);
