@@ -2096,6 +2096,36 @@ fn the_images_card_takes_a_file_or_a_mounted_folder() {
 }
 
 #[test]
+fn root_access_on_images_takes_no_donor_and_leaves_the_bcd_alone() {
+    use crate::model::{ImageCard, ImageFile};
+
+    let asked = |card_of: ImageCard| {
+        let mut state = given("root-enable-images");
+        for (file, path) in [
+            (ImageFile::Efiesp, "EFIESP.bin"),
+            (ImageFile::MainOs, "MainOS.bin"),
+        ] {
+            state.command(Command::Page(PageCommand::ChooseImage(
+                card_of,
+                file,
+                Some(path.into()),
+            )));
+        }
+        state.command(Command::Page(PageCommand::StartImages(card_of)));
+        state.confirmation.expect("the change asks first").lines
+    };
+    let root = asked(ImageCard::Root).join(" ");
+    assert!(root.contains("SecureBootHack-V1-EFIESP"), "{root}");
+    assert!(!root.contains("BCD"), "{root}");
+    let unlock = asked(ImageCard::Unlock).join(" ");
+    assert!(unlock.contains("nointegritychecks in its BCD"), "{unlock}");
+
+    let donor = |scene: &str| has_item(&card(&shown(scene), "images").items, "donor");
+    assert!(!donor("root-enable-images"));
+    assert!(donor("unlock-unread"));
+}
+
+#[test]
 fn the_restore_and_root_pages_have_their_own_words() {
     let frame = shown("restore-unread");
     assert_eq!(card_ids(&frame), ["assistant-link", "general-info"]);

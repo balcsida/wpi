@@ -1534,19 +1534,22 @@ fn images_card(state: &AppState, card_of: ImageCard) -> Card {
             ),
         ));
     }
-    items.push(text(
-        "donor-text",
-        "Optionally, an FFU-image whose boot files replace those of EFIESP, when its OS version \
-         is not supported:",
-    ));
-    items.push(choose(
-        state,
-        "donor",
-        "Select an FFU-image with supported OS-version...",
-        form.donor.as_deref(),
-        FileChoice::Image(card_of, ImageFile::Donor, false),
-        Some(PageCommand::ChooseImage(card_of, ImageFile::Donor, None)),
-    ));
+    // The patch for Root Access also covers bootarm.efi, which a donor does not replace.
+    if card_of == ImageCard::Unlock {
+        items.push(text(
+            "donor-text",
+            "Optionally, an FFU-image whose boot files replace those of EFIESP, when its OS \
+             version is not supported:",
+        ));
+        items.push(choose(
+            state,
+            "donor",
+            "Select an FFU-image with supported OS-version...",
+            form.donor.as_deref(),
+            FileChoice::Image(card_of, ImageFile::Donor, false),
+            Some(PageCommand::ChooseImage(card_of, ImageFile::Donor, None)),
+        ));
+    }
     items.extend(start(
         state,
         &state.image_readiness(card_of),
