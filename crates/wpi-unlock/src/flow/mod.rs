@@ -290,8 +290,10 @@ impl<'r, 'h, 's, B: Bus> Run<'r, 'h, 's, B> {
     }
 
     /// Refuses to go on when this program may not open the disk of the
-    /// phone, before anything is written that would need it.
+    /// phone or could take that of another phone for it, before anything is
+    /// written that would need it.
     pub(crate) fn require_disk_access<O: DiskOpener>(&mut self, opener: &O) -> Result<()> {
+        self.t.session_mut().refuse_other_phone_disk()?;
         match preflight::raw_access_problem(opener) {
             Some(problem) => Err(Error::Preflight(vec![problem])),
             None => Ok(()),

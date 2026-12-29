@@ -43,7 +43,8 @@ pub struct RelockUefi<'a> {
 ///
 /// The phone must be in flash mode. It ends restarting, in the boot manager
 /// or in flash mode. Like the original, a failure in mass storage mode is
-/// logged and the rest goes on without it ("Skipping Mass Storage mode").
+/// logged and the rest goes on without it ("Skipping Mass Storage mode");
+/// only another phone in mass storage mode ends the relock.
 pub fn relock_uefi<B: Bus, O: DiskOpener>(
     hooks: &mut SwitchHooks<'_>,
     session: &mut Session<B>,
@@ -133,6 +134,9 @@ pub(crate) fn relock<B: Bus, O: DiskOpener>(
     if !skip_mass_storage && (spec_b || sbl3_unlocked) {
         match restore_in_mass_storage(run, opener, &args.volumes, &gpt, &profile, spec_b) {
             Ok(found) => findings = found,
+            // Without this part the phone would be relocked with patched
+            // files, and here the user can do something about it.
+            Err(error @ Error::Core(wpi_core::Error::OtherPhoneDisk)) => return Err(error),
             Err(error) => {
                 run.log("An unexpected error happened");
                 run.log(&error.to_string());

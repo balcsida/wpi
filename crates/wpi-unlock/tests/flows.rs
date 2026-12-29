@@ -30,8 +30,8 @@ use wpi_storage::{Access, Candidate, DiskOpener, StreamDisk};
 use wpi_storage::{MassStorage, NtfsTarget};
 use wpi_test_oracle::{Oracle, Value, list, number, text};
 use wpi_unlock::{
-    Activity, Error, Event, Generation, Host, KnownFfu, MemoryStore, RelockFirmware, SwitchHooks,
-    UnlockFirmware, UnlockUefi,
+    Activity, Error, Event, Generation, Host, KnownFfu, MemoryStore, RelockFirmware, RelockUefi,
+    SwitchHooks, UnlockFirmware, UnlockUefi,
 };
 
 /// Hears everything.
@@ -570,6 +570,33 @@ fn unlock_with_a_missing_profile_ffu_writes_nothing() {
 // ---------------------------------------------------------------------------
 // The older generation
 // ---------------------------------------------------------------------------
+
+#[test]
+fn a_relock_does_not_start_while_another_phone_is_a_disk() {
+    let phone = FakeLumia::new(Settings::default());
+    let (bus, mut session, found) = fake_rig(&phone);
+    bus.plug(
+        "2",
+        SimLumia::new(LumiaProfile::default(), Mode::MassStorage),
+    );
+    let disks = PhoneDisks::new(&phone, None);
+    let mut host = Recorder::default();
+    let mut store = MemoryStore::default();
+    let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus.clone());
+    let args = RelockUefi {
+        profile_ffu: Path::new("missing.ffu"),
+        do_reset_first: true,
+        volumes: VolumeAccess::Partitions,
+    };
+    let error = wpi_unlock::relock_uefi(&mut hooks, &mut session, found, &disks, &args)
+        .err()
+        .unwrap();
+    assert!(
+        matches!(error, Error::Core(wpi_core::Error::OtherPhoneDisk)),
+        "{error:?}"
+    );
+    assert!(phone.sent("NOKXFS").is_empty());
+}
 
 #[test]
 fn the_firmware_unlock_refuses_an_old_flash_application() {
@@ -1599,6 +1626,44 @@ fn an_unlock_that_could_not_reach_mass_storage_mode_does_not_start() {
     assert_eq!(names(&gpt_of(&disk)), names(&original_gpt));
     assert!(disks.opened.lock().unwrap().is_empty());
     assert!(bus.now() - start < Duration::from_secs(120));
+}
+
+#[test]
+fn an_unlock_does_not_start_while_another_phone_is_a_disk() {
+    let Some(rig) = spec_b_rig() else {
+        return;
+    };
+    let SpecBRig {
+        recorded,
+        phone,
+        disks,
+        bus,
+        mut session,
+        found,
+        mut store,
+        ..
+    } = rig;
+    bus.plug(
+        "2",
+        SimLumia::new(LumiaProfile::default(), Mode::MassStorage),
+    );
+    let mut host = Recorder::default();
+    let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus.clone());
+    let args = UnlockUefi {
+        profile_ffu: &recorded.ffu,
+        programmer: None,
+        donor_ffu: None,
+        re_unlock: false,
+        volumes: VolumeAccess::Partitions,
+    };
+    let error = wpi_unlock::unlock_uefi(&mut hooks, &mut session, found.unwrap(), &disks, &args)
+        .err()
+        .unwrap();
+    assert!(
+        matches!(error, Error::Core(wpi_core::Error::OtherPhoneDisk)),
+        "{error:?}"
+    );
+    assert!(phone.sent("NOKXFS").is_empty());
 }
 
 #[test]
