@@ -33,6 +33,7 @@ mod tests {
     use wpi_app::demo::scenes;
     use wpi_app::model::{Preferences, PreferencesFile, UiMode};
     use wpi_app::ui::{self, ButtonRole, Frame, Item, OverlayKind, Tone, Value};
+    use wpi_phone_report::Report;
     use wpi_win32::app::{App, Config, Host, Shown};
     use wpi_win32::geom::Rect;
     use wpi_win32::plan::{self, Class};
@@ -1409,6 +1410,7 @@ mod tests {
         let xml = folder.join(format!("{name}-gpt.xml"));
         // The file of an earlier run must not pass for the one of this run.
         let _ = std::fs::remove_file(&xml);
+        let report = Report::start(&folder, "win32", options.demo.is_some());
         let preferences = PreferencesFile::in_memory();
         preferences
             .save(Preferences {
@@ -1431,15 +1433,28 @@ mod tests {
         );
         app.resize(1000, 860);
 
+        report.step("go to Normal mode");
         let mut outcome = catch_unwind(AssertUnwindSafe(|| bring_to_normal(&app, patience)));
         if outcome.is_ok() {
-            outcome = catch_unwind(AssertUnwindSafe(|| read_and_save(&app, patience, &xml)));
+            outcome = catch_unwind(AssertUnwindSafe(|| {
+                read_and_save(&app, patience, &xml, &report);
+            }));
+            if outcome.is_err() {
+                report.failed();
+            }
             // Also after a failure: the phone must not stay in another mode.
-            let back = catch_unwind(AssertUnwindSafe(|| bring_to_normal(&app, patience)));
+            let back = catch_unwind(AssertUnwindSafe(|| {
+                report.step("back to Normal mode");
+                bring_to_normal(&app, patience);
+                report.step("save the log");
+            }));
             outcome = outcome.and(back);
         }
+        if let Some(detail) = app.frame().and_then(|frame| frame.phone_line.detail) {
+            report.learn(&detail);
+        }
         let log = catch_unwind(AssertUnwindSafe(|| {
-            save_log(&app, &host, &folder.join(format!("{name}.log")));
+            report.learn(&save_log(&app, &host, &folder.join(format!("{name}.log"))));
         }));
         // This waits for an operation that still runs. A panic that drops
         // the app would cut it off.
@@ -1448,6 +1463,7 @@ mod tests {
             resume_unwind(panic);
         }
         assert!(ending.panic.is_none());
+        report.passed();
     }
 
     /// Brings the phone to Normal mode, also after a step that failed.
@@ -1491,13 +1507,14 @@ mod tests {
 
     /// From Normal mode: reads the info again, goes to Flash mode and saves
     /// the partition table there.
-    fn read_and_save(app: &App, patience: Patience, xml: &Path) {
+    fn read_and_save(app: &App, patience: Patience, xml: &Path, report: &Report) {
         const READ: &str = "c:actions/i:actions/b:read";
         const PRODUCT_CODE: &str = "c:section-general-info/i:rows/r:product-code/value";
         const CHOOSE: &str = "c:partition-table/i:file/buttons/b:choose";
         const START: &str = "c:partition-table/i:start/b:start";
         let enabled = |key: &str| app.find(key).is_some_and(|control| control.enabled);
 
+        report.step("read the info");
         visit(app, "info", patience);
         wait_for(app, patience.short, |_| enabled(READ), "the info");
         // Reading again is no operation that the frame shows as busy. This
@@ -1520,6 +1537,7 @@ mod tests {
             "the product code of the phone, read again",
         );
 
+        report.step("switch to Flash mode");
         visit(app, "manual_mode", patience);
         press(app, "c:mode-flash/i:switch/b:switch");
         wait_for(
@@ -1529,6 +1547,7 @@ mod tests {
             "Flash mode",
         );
 
+        report.step("save the partition table");
         visit(app, "backup", patience);
         press(app, CHOOSE);
         wait_for(app, patience.short, |_| enabled(START), "the chosen file");
@@ -1553,13 +1572,16 @@ mod tests {
         assert!(written.contains("MainOS"), "{written}");
     }
 
-    /// Writes the log of the program, as its copy button gives it.
-    fn save_log(app: &App, host: &TestHost, path: &Path) {
+    /// Writes the log of the program, as its copy button gives it, and
+    /// returns it.
+    fn save_log(app: &App, host: &TestHost, path: &Path) -> String {
         assert!(app.click("log/b:copy"), "the log cannot be copied");
         app.pump(Duration::from_millis(100));
         let copied = host.notes.borrow().copied.last().cloned();
-        std::fs::write(path, copied.expect("the copied log")).expect("the log is written");
+        let copied = copied.expect("the copied log");
+        std::fs::write(path, &copied).expect("the log is written");
         println!("    log: {}", path.display());
+        copied
     }
 
     /// What Manual mode says about the phone, while one is connected.

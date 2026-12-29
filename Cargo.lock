@@ -3745,6 +3745,7 @@ dependencies = [
  "serde_json",
  "windows 0.101.0",
  "wpi-app",
+ "wpi-phone-report",
 ]
 
 [[package]]
