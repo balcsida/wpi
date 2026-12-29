@@ -1,5 +1,5 @@
 //! Test support for the tours of a phone: every tour leaves a small file with
-//! its result.
+//! its result, and [`markdown`] makes one table of many of them.
 //!
 //! The files are made to be published. What a tour prints also has the IMEI,
 //! the serial number and other numbers of the phone, so [`Report::learn`]
@@ -15,6 +15,10 @@ use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+
+mod table;
+
+pub use table::markdown;
 
 const SCHEMA: u32 = 1;
 

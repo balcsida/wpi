@@ -1,5 +1,6 @@
 # `cargo phone-tests` runs the tour of each interface on the real phone that is
-# plugged in, one test binary after the other. See "Tests on a real phone" in
-# README.md.
+# plugged in, one test binary after the other. `cargo phone-report` makes a
+# table of their results. See "Tests on a real phone" in README.md.
 [alias]
 phone-tests = "test --locked --no-fail-fast -p wpi-cli -p wpi-tui -p wpi-gtk -p wpi-win32 -p wpi-app --test phone --test windows -- --ignored --nocapture --test-threads=1"
+phone-report = "run --locked --quiet -p wpi-phone-report --"

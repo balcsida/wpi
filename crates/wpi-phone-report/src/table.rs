@@ -1,0 +1,334 @@
+//! The table of many result files, as Markdown for a release.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::PathBuf;
+
+use serde_json::Value;
+
+use crate::{FIRMWARE, FLASH_FIRMWARE, Outcome, PRODUCT_CODE, Record, SCHEMA};
+
+/// The systems with the interfaces that a full test has on each.
+const SYSTEMS: [(&str, &str, [&str; 3]); 3] = [
+    ("macos", "macOS", ["cli", "tui", "macos-app"]),
+    ("linux", "Linux", ["cli", "tui", "gtk"]),
+    ("windows", "Windows", ["cli", "tui", "win32"]),
+];
+
+/// Reads every `phone-test-*.json` in the folders and gives the Markdown.
+/// Fails when a folder cannot be read or there is no such file.
+pub fn markdown(folders: &[PathBuf]) -> Result<String, String> {
+    let mut records = Vec::new();
+    let mut left_out = Vec::new();
+    for folder in folders {
+        let in_folder = |error| format!("{}: {error}", folder.display());
+        let mut files = fs::read_dir(folder)
+            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+            .map_err(in_folder)?;
+        files.sort_by_key(fs::DirEntry::file_name);
+        for file in files {
+            let name = file.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("phone-test-") || !name.ends_with(".json") {
+                continue;
+            }
+            let bytes = fs::read(file.path()).map_err(in_folder)?;
+            match parse(&bytes) {
+                Ok(record) => records.push(record),
+                Err(why) => left_out.push(format!("{name}: {why}")),
+            }
+        }
+    }
+    if records.is_empty() && left_out.is_empty() {
+        return Err("there is no phone-test-*.json to make a table of".to_owned());
+    }
+    Ok(table(records, &left_out))
+}
+
+fn parse(bytes: &[u8]) -> Result<Record, String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    if value["schema"] != SCHEMA {
+        return Err(format!("unknown schema {}", value["schema"]));
+    }
+    serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
+fn table(records: Vec<Record>, left_out: &[String]) -> String {
+    // The last run of each interface on each system, by phone.
+    let mut phones: BTreeMap<String, BTreeMap<(String, String), Record>> = BTreeMap::new();
+    for record in records {
+        let phone = record.phone.product_type.clone();
+        let runs = phones
+            .entry(phone.unwrap_or_else(|| "unknown".to_owned()))
+            .or_default();
+        let key = (record.host.os.clone(), record.interface.clone());
+        if runs
+            .get(&key)
+            .is_none_or(|known| known.finished < record.finished)
+        {
+            runs.insert(key, record);
+        }
+    }
+
+    let runs = || phones.values().flat_map(BTreeMap::values);
+    let mut text = head(&runs().map(source).collect());
+    text += "\n| Phone | Type | Product code | Firmware |";
+    for (_, title, _) in SYSTEMS {
+        text += &format!(" {title} |");
+    }
+    text += "\n| --- | --- | --- | --- | --- | --- | --- |\n";
+    for (product_type, runs) in &phones {
+        let names = joined(runs.values().filter_map(|run| run.phone.name.as_deref()));
+        let fact = |key| {
+            joined(
+                runs.values()
+                    .filter_map(|run| Some(run.phone.facts.get(key)?.as_str())),
+            )
+        };
+        let firmware = fact(FIRMWARE).or_else(|| fact(FLASH_FIRMWARE));
+        for cell in [
+            names,
+            Some(product_type.clone()),
+            fact(PRODUCT_CODE),
+            firmware,
+        ] {
+            text += &format!("| {} ", cell.as_deref().unwrap_or("unknown"));
+        }
+        for (os, _, interfaces) in SYSTEMS {
+            let result = |interface: &str| {
+                let run = runs.get(&(os.to_owned(), interface.to_owned()));
+                run.map_or("not run", |run| match run.result {
+                    Outcome::Passed => "passed",
+                    Outcome::Failed => "FAILED",
+                })
+            };
+            let cell = if interfaces.iter().all(|each| result(each) == "not run") {
+                "not run".to_owned()
+            } else {
+                interfaces
+                    .map(|each| format!("{each} {}", result(each)))
+                    .join(", ")
+            };
+            text += &format!("| {cell} ");
+        }
+        text += "|\n";
+    }
+
+    let failures = runs()
+        .filter(|run| run.result == Outcome::Failed)
+        .map(|run| {
+            let phone = &run.phone;
+            format!(
+                "{} ({}), {}, {}: {}",
+                phone.name.as_deref().unwrap_or("Unknown phone"),
+                phone.product_type.as_deref().unwrap_or("type unknown"),
+                title_of(&run.host.os),
+                run.interface,
+                match &run.failed_step {
+                    Some(step) => format!("failed at the step \"{step}\""),
+                    None => "failed, the step is not known".to_owned(),
+                }
+            )
+        });
+    text += &list("Failed", failures);
+    let hosts: BTreeSet<_> = runs()
+        .map(|run| {
+            let host = &run.host;
+            format!(
+                "{} ({}, {})",
+                title_of(&host.os),
+                host.os_version,
+                host.arch
+            )
+        })
+        .collect();
+    text += &list("Run on", hosts);
+    text += &list("Left out, because it could not be read", left_out.to_vec());
+    text
+}
+
+/// Says what was tested, and does not hide that it was not one commit.
+fn head(sources: &BTreeSet<String>) -> String {
+    const WHAT: &str = "Read-only tests, without unlock and flashing, of";
+    if sources.len() == 1 {
+        return sources
+            .iter()
+            .map(|one| format!("{WHAT} {one}.\n"))
+            .collect();
+    }
+    let lines: String = sources.iter().map(|one| format!("- {one}\n")).collect();
+    format!(
+        "{WHAT} more than one state of the source, so no single one had all of them:\n\n{lines}"
+    )
+}
+
+fn source(run: &Record) -> String {
+    let tool = &run.tool;
+    format!(
+        "version {}, commit {}{}",
+        tool.version,
+        tool.commit,
+        match tool.modified {
+            Some(false) => "",
+            Some(true) => " with changes that are not in the commit",
+            None => ", and it is not known if the source was changed",
+        }
+    )
+}
+
+fn title_of(os: &str) -> &str {
+    SYSTEMS
+        .iter()
+        .find(|(id, ..)| *id == os)
+        .map_or(os, |(_, title, _)| title)
+}
+
+/// The different values, or `None` when there is none.
+fn joined<'a>(values: impl Iterator<Item = &'a str>) -> Option<String> {
+    let values: Vec<&str> = values.collect::<BTreeSet<_>>().into_iter().collect();
+    (!values.is_empty()).then(|| values.join(", "))
+}
+
+/// A title with a list under it, or nothing without lines.
+fn list(title: &str, lines: impl IntoIterator<Item = String>) -> String {
+    let lines: String = lines
+        .into_iter()
+        .map(|line| format!("- {line}\n"))
+        .collect();
+    if lines.is_empty() {
+        return lines;
+    }
+    format!("\n{title}:\n\n{lines}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use serde_json::json;
+
+    use super::*;
+
+    /// A made-up result of a Lumia 730 that passed.
+    fn result(os: &str, interface: &str) -> Value {
+        json!({
+            "schema": 1,
+            "interface": interface,
+            "result": "passed",
+            "failed_step": null,
+            "steps": [{ "name": "read the info", "seconds": 5.8 }],
+            "seconds": 5.8,
+            "finished": "2026-12-29T16:41:07Z",
+            "phone": {
+                "name": "Lumia 730 Dual SIM",
+                "type": "RM-1040",
+                "facts": { "Product Code": "059W5Q2", "Firmware": "02040.1" },
+            },
+            "host": { "os": os, "os_version": "27.3", "arch": "aarch64" },
+            "tool": { "version": "0.1.0", "commit": "23a637d", "modified": false },
+        })
+    }
+
+    fn write(folder: &Path, name: &str, value: &Value) {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join(name), value.to_string()).unwrap();
+    }
+
+    /// The table of these results.
+    fn table_of(results: &[Value]) -> String {
+        let folder = tempfile::tempdir().unwrap();
+        for (number, value) in results.iter().enumerate() {
+            write(folder.path(), &format!("phone-test-{number}.json"), value);
+        }
+        markdown(&[folder.path().to_owned()]).unwrap()
+    }
+
+    #[test]
+    fn each_phone_has_a_row() {
+        let mut cli = result("macos", "cli");
+        // The command line does not tell the product code.
+        cli["phone"]["facts"] = json!({ "Firmware version": "02040.0" });
+        let mut other = result("windows", "win32");
+        other["phone"] = json!({ "name": null, "type": null, "facts": {} });
+        other["result"] = json!("failed");
+        let mut failed = result("linux", "gtk");
+        failed["result"] = json!("failed");
+        failed["failed_step"] = json!("switch to Flash mode");
+        assert_eq!(
+            table_of(&[cli, result("macos", "tui"), failed, other]),
+            "\
+Read-only tests, without unlock and flashing, of version 0.1.0, commit 23a637d.
+
+| Phone | Type | Product code | Firmware | macOS | Linux | Windows |
+| --- | --- | --- | --- | --- | --- | --- |
+| Lumia 730 Dual SIM | RM-1040 | 059W5Q2 | 02040.1 | cli passed, tui passed, macos-app not run | cli not run, tui not run, gtk FAILED | not run |
+| unknown | unknown | unknown | unknown | not run | not run | cli not run, tui not run, win32 FAILED |
+
+Failed:
+
+- Lumia 730 Dual SIM (RM-1040), Linux, gtk: failed at the step \"switch to Flash mode\"
+- Unknown phone (type unknown), Windows, win32: failed, the step is not known
+
+Run on:
+
+- Linux (27.3, aarch64)
+- Windows (27.3, aarch64)
+- macOS (27.3, aarch64)
+"
+        );
+    }
+
+    #[test]
+    fn the_head_does_not_hide_other_sources() {
+        let mut changed = result("macos", "tui");
+        changed["tool"]["modified"] = json!(true);
+        assert!(table_of(&[changed.clone()]).starts_with(
+            "Read-only tests, without unlock and flashing, of version 0.1.0, commit 23a637d \
+             with changes that are not in the commit.\n"
+        ));
+        assert!(table_of(&[changed, result("macos", "cli")]).starts_with(
+            "Read-only tests, without unlock and flashing, of more than one state of the source, \
+             so no single one had all of them:\n\n\
+             - version 0.1.0, commit 23a637d\n\
+             - version 0.1.0, commit 23a637d with changes that are not in the commit\n\n| Phone"
+        ));
+    }
+
+    #[test]
+    fn the_later_result_wins() {
+        let mut later = result("macos", "cli");
+        later["finished"] = json!("2026-12-30T08:00:00Z");
+        later["result"] = json!("failed");
+        for results in [
+            [result("macos", "cli"), later.clone()],
+            [later, result("macos", "cli")],
+        ] {
+            let table = table_of(&results);
+            assert!(table.contains("| cli FAILED, "), "{table}");
+            assert!(!table.contains("cli passed"), "{table}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_known_is_named() {
+        let folder = tempfile::tempdir().unwrap();
+        let more = folder.path().join("more");
+        write(folder.path(), "phone-test-a.json", &json!({ "schema": 2 }));
+        write(folder.path(), "phone-test-b.json", &json!({ "schema": 1 }));
+        write(folder.path(), "other.json", &json!({}));
+        write(&more, "phone-test-c.json", &result("linux", "cli"));
+        let table = markdown(&[folder.path().to_owned(), more]).unwrap();
+        assert!(table.contains("| cli passed, "), "{table}");
+        assert!(
+            table.contains("- phone-test-a.json: unknown schema 2\n- phone-test-b.json: missing"),
+            "{table}"
+        );
+        assert!(!table.contains("other.json"), "{table}");
+    }
+
+    #[test]
+    fn no_file_is_an_error() {
+        let folder = tempfile::tempdir().unwrap();
+        assert!(markdown(&[folder.path().to_owned()]).is_err());
+        assert!(markdown(&[folder.path().join("missing")]).is_err());
+    }
+}
