@@ -163,15 +163,9 @@ pub const GETTING_STARTED: Doc = &[
         )]),
         Block::Subheading("Lumia drivers"),
         Block::Para(&[
+            // The link of the original to that tool is dead, so there is none.
             Text(
-                "The majority of the Lumia drivers which are required by this tool are installed by the ",
-            ),
-            L(
-                "Windows Device Recovery Tool",
-                Link::Url("http://go.microsoft.com/fwlink/?LinkID=525569"),
-            ),
-            Text(
-                ". Please download and install this tool on the computer on which you will run this tool.",
+                "The majority of the Lumia drivers which are required by this tool are installed by the Windows Device Recovery Tool. Please download and install this tool on the computer on which you will run this tool.",
             ),
         ]),
         Block::Subheading("Qualcomm Emergency Download drivers"),
