@@ -1,0 +1,19 @@
+[package]
+name = "wpi-phone-report"
+description = "Test support: the result file of a tour of a phone, and the table of them for a release"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

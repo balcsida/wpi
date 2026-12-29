@@ -3595,6 +3595,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wpi-phone-report"
+version = "0.1.0-alpha.4"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "wpi-qcom-image"
 version = "0.1.0-alpha.4"
 dependencies = [
