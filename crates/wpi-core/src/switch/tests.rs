@@ -148,6 +148,22 @@ fn a_switch_without_a_route_sends_nothing() {
 }
 
 #[test]
+fn one_phone_at_a_time_goes_to_mass_storage_mode() {
+    for (other, refused) in [(Mode::MassStorage, true), (Mode::Normal, false)] {
+        let mut rig = Rig::legacy(Mode::Flash);
+        let next_to_it = SimLumia::new(LumiaProfile::legacy(), other);
+        rig.bus.plug("port-2", next_to_it);
+        let result = rig.switch(Mode::MassStorage, &mut SwitchOptions::default());
+        if refused {
+            assert!(matches!(result, Err(Error::OtherPhoneDisk)), "{result:?}");
+            assert!(rig.sent().is_empty());
+        } else {
+            assert_eq!(result.unwrap(), Mode::MassStorage);
+        }
+    }
+}
+
+#[test]
 fn a_phone_in_the_target_mode_is_given_back_as_it_is() {
     let mut rig = Rig::modern(Mode::Flash);
     assert_eq!(

@@ -10,44 +10,49 @@ use wpi_storage::{DiskOpener, PhoneDisk, find_phone_disks};
 
 use crate::bus::{Bus, POLL_INTERVAL};
 use crate::error::Error;
+use crate::session::Session;
 
 /// How long the disk of a phone gets to show up after the phone has entered
 /// mass storage mode.
 pub const DISK_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Waits until `opener` lists exactly one disk with the partition table of a
-/// phone, and returns it.
+/// phone, and returns it. `session` follows that phone.
 ///
 /// The disk is not opened for writing here: [`PhoneDisk::open`] does that,
 /// and checks once more that it is still the same disk.
 ///
-/// Time is taken from `bus`, so that tests on a simulated bus do not wait.
+/// Time is taken from the bus, so that tests on a simulated bus do not wait.
 /// When no disk has shown up after `timeout` the error is [`Error::NoDisk`];
 /// it carries what the last look found, such as the disks that this user may
 /// not read. Two disks of phones at once are an error right away
-/// ([`Error::Disk`]): nothing here guesses which one is meant.
+/// ([`Error::Disk`]), and so is another phone in mass storage mode
+/// ([`Error::OtherPhoneDisk`]): nothing here guesses which one is meant.
 pub fn wait_for_phone_disk<B, O>(
-    bus: &mut B,
+    session: &mut Session<B>,
     opener: &O,
     timeout: Duration,
 ) -> Result<PhoneDisk, Error>
 where
-    B: Bus + ?Sized,
+    B: Bus,
     O: DiskOpener,
 {
-    let start = bus.elapsed();
+    let start = session.bus_mut().elapsed();
     loop {
-        match find_phone_disks(opener).and_then(|survey| survey.single()) {
+        let found = find_phone_disks(opener).and_then(|survey| survey.single());
+        // Asked after the look, so that no phone can come in between.
+        session.refuse_other_phone_disk()?;
+        match found {
             Ok(disk) => return Ok(disk),
             Err(source @ wpi_storage::Error::NoPhoneDisk { .. }) => {
-                let waited = bus.elapsed().saturating_sub(start);
+                let waited = session.bus_mut().elapsed().saturating_sub(start);
                 if waited >= timeout {
                     return Err(Error::NoDisk {
                         waited: timeout,
                         source: Box::new(source),
                     });
                 }
-                bus.pause(POLL_INTERVAL.min(timeout - waited));
+                session.bus_mut().pause(POLL_INTERVAL.min(timeout - waited));
             }
             Err(error) => return Err(Error::Disk(Box::new(error))),
         }
@@ -63,7 +68,9 @@ mod tests {
     use wpi_storage::{Access, Candidate, SECTOR_SIZE, StreamDisk};
 
     use super::*;
+    use crate::phone::Mode;
     use crate::sim::SimBus;
+    use crate::sim_lumia::{LumiaProfile, SimLumia};
 
     /// The partitions of a small phone and of a small PC.
     const PHONE: &[&str] = &["DPP", "SBL1", "UEFI", "TZ", "EFIESP", "MainOS", "Data"];
@@ -142,9 +149,10 @@ mod tests {
 
     #[test]
     fn a_disk_that_is_already_there_is_found_at_once() {
-        let mut bus = SimBus::new();
+        let bus = SimBus::new();
         let disks = Disks::new(1, 1);
-        let disk = wait_for_phone_disk(&mut bus, &disks, DISK_TIMEOUT).unwrap();
+        let disk =
+            wait_for_phone_disk(&mut Session::new(bus.clone()), &disks, DISK_TIMEOUT).unwrap();
         assert_eq!(disk.path().to_string_lossy(), "phone0");
         assert_eq!(bus.now(), Duration::ZERO);
         assert_eq!(disks.looks.get(), 1);
@@ -152,9 +160,10 @@ mod tests {
 
     #[test]
     fn a_disk_that_shows_up_later_is_waited_for() {
-        let mut bus = SimBus::new();
+        let bus = SimBus::new();
         let disks = Disks::new(1, 5);
-        let disk = wait_for_phone_disk(&mut bus, &disks, DISK_TIMEOUT).unwrap();
+        let disk =
+            wait_for_phone_disk(&mut Session::new(bus.clone()), &disks, DISK_TIMEOUT).unwrap();
         assert_eq!(disk.path().to_string_lossy(), "phone0");
         assert_eq!(bus.now(), POLL_INTERVAL * 4);
         assert!(disk.open(&disks, Access::Read).is_ok());
@@ -162,9 +171,14 @@ mod tests {
 
     #[test]
     fn the_wait_ends_when_no_disk_shows_up() {
-        let mut bus = SimBus::new();
+        let bus = SimBus::new();
         let disks = Disks::new(0, 1);
-        let error = wait_for_phone_disk(&mut bus, &disks, Duration::from_secs(10)).unwrap_err();
+        let error = wait_for_phone_disk(
+            &mut Session::new(bus.clone()),
+            &disks,
+            Duration::from_secs(10),
+        )
+        .unwrap_err();
         assert!(matches!(error, Error::NoDisk { waited, .. } if waited == Duration::from_secs(10)));
         assert_eq!(bus.now(), Duration::from_secs(10));
         assert!(error.to_string().contains("within 10 s"), "{error}");
@@ -172,18 +186,42 @@ mod tests {
 
     #[test]
     fn two_disks_of_phones_are_an_error_at_once() {
-        let mut bus = SimBus::new();
+        let bus = SimBus::new();
         let disks = Disks::new(2, 1);
-        let error = wait_for_phone_disk(&mut bus, &disks, DISK_TIMEOUT).unwrap_err();
+        let error =
+            wait_for_phone_disk(&mut Session::new(bus.clone()), &disks, DISK_TIMEOUT).unwrap_err();
         assert!(matches!(error, Error::Disk(_)), "{error}");
         assert_eq!(bus.now(), Duration::ZERO);
     }
 
     #[test]
+    fn a_disk_is_not_taken_while_two_phones_are_in_mass_storage_mode() {
+        let bus = SimBus::new();
+        for socket in ["1", "2"] {
+            bus.plug(
+                socket,
+                SimLumia::new(LumiaProfile::default(), Mode::MassStorage),
+            );
+        }
+        let mut session = Session::new(bus.clone());
+        session.follow("2");
+        session.connect(Duration::ZERO).unwrap();
+        // The disk of one of them is there, and nobody knows of which.
+        let disks = Disks::new(1, 1);
+        let error = wait_for_phone_disk(&mut session, &disks, DISK_TIMEOUT).unwrap_err();
+        assert!(matches!(error, Error::OtherPhoneDisk), "{error}");
+        assert_eq!(bus.now(), Duration::ZERO);
+
+        bus.unplug("1");
+        assert!(wait_for_phone_disk(&mut session, &disks, DISK_TIMEOUT).is_ok());
+    }
+
+    #[test]
     fn a_timeout_of_zero_is_one_look() {
-        let mut bus = SimBus::new();
+        let bus = SimBus::new();
         let disks = Disks::new(1, 2);
-        let error = wait_for_phone_disk(&mut bus, &disks, Duration::ZERO).unwrap_err();
+        let error = wait_for_phone_disk(&mut Session::new(bus.clone()), &disks, Duration::ZERO)
+            .unwrap_err();
         assert!(matches!(error, Error::NoDisk { .. }));
         assert_eq!(disks.looks.get(), 1);
     }

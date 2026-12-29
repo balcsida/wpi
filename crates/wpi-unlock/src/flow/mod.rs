@@ -263,14 +263,14 @@ impl<'r, 'h, 's, B: Bus> Run<'r, 'h, 's, B> {
             VolumeAccess::Mounted(_) => Access::Read,
         };
         loop {
-            let error = match wpi_core::wait_for_phone_disk(self.t.bus_mut(), opener, DISK_TIMEOUT)
-            {
-                Ok(disk) => match disk.open(opener, access) {
-                    Ok(storage) => return Ok(storage),
+            let error =
+                match wpi_core::wait_for_phone_disk(self.t.session_mut(), opener, DISK_TIMEOUT) {
+                    Ok(disk) => match disk.open(opener, access) {
+                        Ok(storage) => return Ok(storage),
+                        Err(error) => Error::from(error),
+                    },
                     Err(error) => Error::from(error),
-                },
-                Err(error) => Error::from(error),
-            };
+                };
             match self.hooks.retry_disk(&error) {
                 Some(true) => {
                     self.log(&format!(

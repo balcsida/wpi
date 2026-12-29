@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use wpi_usb::PhoneMode;
+
 use crate::bus::{self, Bus, BusDevice, BusError};
 use crate::error::Error;
 use crate::phone::{Mode, Recognised, recognise};
@@ -163,6 +165,25 @@ impl<B: Bus> Session<B> {
     ) -> Result<Recognised<B::Link>, Error> {
         self.wait_until_gone(leave_within)?;
         self.connect(back_within)
+    }
+
+    /// Fails with [`Error::OtherPhoneDisk`] while a phone other than the one
+    /// this session follows is in mass storage mode. Nothing tells which
+    /// phone a disk belongs to, so this is asked before a phone becomes a
+    /// disk and before a disk is used. A session that has not found a phone
+    /// yet lets one disk pass, whichever phone it is of.
+    pub fn refuse_other_phone_disk(&mut self) -> Result<(), Error> {
+        let mut disks = self.bus.devices()?;
+        disks.retain(|device| device.mode == PhoneMode::MassStorage);
+        let refused = match (disks.as_slice(), self.last_mode) {
+            ([], _) | ([_], None) => false,
+            ([only], Some(Mode::MassStorage)) => !fits(&self.socket, only),
+            _ => true,
+        };
+        if refused {
+            return Err(Error::OtherPhoneDisk);
+        }
+        Ok(())
     }
 
     /// Notes that another application took over on the connection that is
@@ -344,6 +365,43 @@ mod tests {
                 .mode(),
             Mode::Normal
         );
+    }
+
+    #[test]
+    fn the_disk_of_another_phone_is_refused() {
+        let disk = || StagedPhone::new(vec![Stage::silent(Presence::new(0x05C6, 0x9006))]);
+        let refused = |session: &mut Session<SimBus>| match session.refuse_other_phone_disk() {
+            Ok(()) => false,
+            Err(Error::OtherPhoneDisk) => true,
+            Err(error) => panic!("{error}"),
+        };
+        let bus = SimBus::new();
+        let mut nobody = Session::new(bus.clone());
+        assert!(!refused(&mut nobody));
+
+        // The phone of the session is in another mode, or is the disk.
+        bus.plug("1", StagedPhone::new(vec![normal()]));
+        bus.plug("2", disk());
+        let mut first = Session::new(bus.clone());
+        first.follow("1");
+        first.connect(Duration::ZERO).unwrap();
+        let mut second = Session::new(bus.clone());
+        second.follow("2");
+        second.connect(Duration::ZERO).unwrap();
+        assert!(refused(&mut first));
+        assert!(!refused(&mut second));
+        assert!(!refused(&mut nobody));
+
+        bus.plug("1", disk());
+        first.connect(Duration::ZERO).unwrap();
+        for session in [&mut first, &mut second, &mut nobody] {
+            assert!(refused(session));
+        }
+
+        // The wrong one of the two was unplugged.
+        bus.unplug("1");
+        assert!(refused(&mut first));
+        assert!(!refused(&mut second));
     }
 
     #[test]

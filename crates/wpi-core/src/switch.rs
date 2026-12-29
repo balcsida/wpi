@@ -356,7 +356,8 @@ pub fn mass_storage_nv_image() -> io::Result<Vec<u8>> {
 /// gives the phone back.
 ///
 /// Fails with [`Error::NoRoute`] before anything is sent when there is no
-/// way, with [`Error::WrongMode`] when the phone comes back in a mode that
+/// way, and with [`Error::OtherPhoneDisk`] when another phone is in mass
+/// storage mode already and this one is to go there; with [`Error::WrongMode`] when the phone comes back in a mode that
 /// the way does not pass, and with [`Error::StillThere`] or
 /// [`Error::NoPhone`] when it does not leave or does not come back in time.
 ///
@@ -589,6 +590,9 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
             // The original returns without a word and its caller waits
             // forever.
             return Err(Error::NoRoute { from, to });
+        }
+        if to == Mode::MassStorage {
+            self.session.refuse_other_phone_disk()?;
         }
         match phone {
             Phone::Ufp(mut ufp) => {

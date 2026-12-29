@@ -632,6 +632,81 @@ fn a_backup_of_a_partition_is_written_in_mass_storage_mode() {
     assert_eq!(connected_mode(&engine), Some(Mode::MassStorage));
 }
 
+/// The operations that use the disk of a phone, on the phone in socket `1`
+/// in `mode` with another one in `other` mode next to it: how each ended,
+/// and in which mode the phone is then.
+fn with_another_phone(mode: DemoMode, other: DemoMode) -> Vec<(Outcome, Option<Mode>)> {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("EFIESP.bin");
+    [
+        Request::Switch(Target::Mode(Mode::MassStorage)),
+        Request::Backup(Job::Files(FileTargets {
+            efiesp: Some(file.clone()),
+            ..FileTargets::default()
+        })),
+        Request::RootAccess {
+            enable: true,
+            mounted: None,
+        },
+    ]
+    .into_iter()
+    .map(|request| {
+        let bus = bus();
+        bus.plug("1", demo_phone(mode, true));
+        bus.plug("2", demo_phone(other, true));
+        let (environment, disks) = environment(&bus, Config::default());
+        let before = disks.image();
+        let (mut engine, log) = start_engine(&bus, environment);
+        engine.handle(Request::Use("1".to_owned()));
+        engine.handle(request);
+        assert_eq!(disks.image(), before);
+        let outcome = finished(&take(&log)).clone();
+        assert_eq!(
+            file.exists(),
+            outcome.message == wpi_backup::SUCCESS_MESSAGE
+        );
+        let _ = std::fs::remove_file(&file);
+        (outcome, connected_mode(&engine))
+    })
+    .collect()
+}
+
+#[test]
+fn no_phone_becomes_a_disk_while_another_one_is_a_disk() {
+    for (outcome, mode) in with_another_phone(DemoMode::Normal, DemoMode::MassStorage) {
+        let detail = outcome.detail.as_deref().unwrap_or_default();
+        assert!(!outcome.success, "{outcome:?}");
+        assert!(detail.contains("cannot be told apart"), "{outcome:?}");
+        assert!(detail.contains("unplug the other phone"), "{outcome:?}");
+        assert_eq!(mode, Some(Mode::Normal), "the phone was left alone");
+    }
+}
+
+#[test]
+fn no_disk_is_used_while_two_phones_are_disks() {
+    // The first one asks for the mode that the phone is in already.
+    for (outcome, _) in &with_another_phone(DemoMode::MassStorage, DemoMode::MassStorage)[1..] {
+        let detail = outcome.detail.as_deref().unwrap_or_default();
+        assert!(!outcome.success, "{outcome:?}");
+        assert!(detail.contains("cannot be told apart"), "{outcome:?}");
+    }
+}
+
+#[test]
+fn a_second_phone_that_is_no_disk_is_in_nobodys_way() {
+    for other in [DemoMode::Normal, DemoMode::Flash] {
+        let ended = with_another_phone(DemoMode::Normal, other);
+        assert!(ended[0].0.success, "{:?}", ended[0]);
+        assert!(ended[1].0.success, "{:?}", ended[1]);
+        // The demo disk has no files to patch; it was opened and looked at.
+        let detail = ended[2].0.detail.as_deref().unwrap_or_default();
+        assert!(!detail.contains("told apart"), "{:?}", ended[2]);
+        for (_, mode) in ended {
+            assert_eq!(mode, Some(Mode::MassStorage));
+        }
+    }
+}
+
 #[test]
 fn a_backup_to_an_archive_is_written() {
     let folder = tempfile::tempdir().unwrap();

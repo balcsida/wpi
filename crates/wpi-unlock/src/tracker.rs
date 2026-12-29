@@ -122,9 +122,9 @@ impl<'s, B: Bus> Tracker<'s, B> {
         self.session.bus_mut().pause(duration);
     }
 
-    /// The bus, to look for the disk of a phone in mass storage mode.
-    pub(crate) fn bus_mut(&mut self) -> &mut B {
-        self.session.bus_mut()
+    /// The session, to look for the disk of a phone in mass storage mode.
+    pub(crate) fn session_mut(&mut self) -> &mut Session<B> {
+        self.session
     }
 
     pub(crate) fn elapsed(&mut self) -> Duration {
