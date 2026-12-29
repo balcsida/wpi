@@ -147,7 +147,7 @@ pub(crate) fn relock<B: Bus, O: DiskOpener>(
         // When the switch worked and something after it failed, the phone
         // is still in mass storage mode.
         if run.mode() == Some(Mode::MassStorage) {
-            run.leave_mass_storage(Mode::Flash, "relock")?;
+            run.leave_mass_storage("relock")?;
         }
     }
 
@@ -240,6 +240,6 @@ fn restore_in_mass_storage<B: Bus, O: DiskOpener>(
     } else {
         run.log("Edit BCD");
     }
-    run.leave_mass_storage(Mode::Flash, "relock")?;
+    run.leave_mass_storage("relock")?;
     Ok(findings)
 }

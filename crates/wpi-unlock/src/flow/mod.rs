@@ -308,17 +308,27 @@ impl<'r, 'h, 's, B: Bus> Run<'r, 'h, 's, B> {
         self.hooks.with_store(check)
     }
 
-    /// `LeaveMassStorageMode`: restarts the phone into `target` through its
-    /// diagnostic channel (`DoesDeviceSupportReboot`) or the patch of this
-    /// tool, or, where the phone stays, has the user restart it.
-    pub(crate) fn leave_mass_storage(&mut self, target: Mode, sequence: &str) -> Result<()> {
+    /// `LeaveMassStorageMode`: restarts the phone through its diagnostic
+    /// channel into flash mode (`DoesDeviceSupportReboot`) or with the patch
+    /// of this tool, or, where that does not work, has the user restart it.
+    pub(crate) fn leave_mass_storage(&mut self, sequence: &str) -> Result<()> {
         self.status(Activity::Initializing, "Rebooting phone...", None);
+        // The patch stands in for the restart by hand, so the phone ends
+        // where that leaves it: the callers go on from the boot manager, and
+        // look themselves whether the phone came back in another mode.
+        let by_patch = self.t.has_only_a_disk();
+        let target = if by_patch {
+            Mode::BootManager
+        } else {
+            Mode::Flash
+        };
         match self.switch_to(target) {
             Ok(()) => Ok(()),
             Err(error) if cannot_restart_mass_storage(&error) => {
                 self.log(&format!("The phone cannot be restarted from here: {error}"));
                 self.manual_reset_in_mass_storage(sequence)
             }
+            Err(Error::Core(wpi_core::Error::WrongMode { .. })) if by_patch => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -411,7 +421,9 @@ impl<'r, 'h, 's, B: Bus> Run<'r, 'h, 's, B> {
 }
 
 /// Whether a switch out of mass storage mode failed because the phone could
-/// not be told to restart, so that the user has to do it.
+/// not be told to restart, so that the user has to do it. A phone that is
+/// back in that mode only reconnected (see [`MASS_STORAGE_RECONNECT`]), and
+/// one that is not back yet is waited for as after a restart by hand.
 pub(crate) fn cannot_restart_mass_storage(error: &Error) -> bool {
     matches!(
         error,
@@ -419,6 +431,11 @@ pub(crate) fn cannot_restart_mass_storage(error: &Error) -> bool {
             wpi_core::Error::Supplied(_)
                 | wpi_core::Error::NotSupplied { .. }
                 | wpi_core::Error::StillThere { .. }
+                | wpi_core::Error::NoPhone { .. }
+                | wpi_core::Error::WrongMode {
+                    found: Mode::MassStorage,
+                    ..
+                }
         )
     )
 }
@@ -453,8 +470,10 @@ pub(crate) const RESTART_LIMIT: Duration = wpi_core::BOOT_LOADER_TIMEOUT;
 
 #[cfg(test)]
 mod tests {
-    use wpi_core::sim::SimBus;
+    use wpi_core::sim::{Presence, SimBus, SimPhone};
     use wpi_core::sim_lumia::{LumiaProfile, OnEject, SimLumia};
+
+    use wpi_transport::Result as TransferResult;
 
     use super::*;
     use crate::store::MemoryStore;
@@ -470,15 +489,69 @@ mod tests {
         }
     }
 
-    /// Leaves the mass storage mode that has only a disk, and returns how it
-    /// ended, the mode of the phone then, and the log.
-    fn leave(on_eject: OnEject) -> (Result<()>, Option<Mode>, Vec<String>) {
-        let bus = SimBus::new();
+    fn lumia(on_eject: OnEject, mode: Mode) -> SimLumia {
         let profile = LumiaProfile {
             on_eject: Some(on_eject),
             ..LumiaProfile::default()
         };
-        bus.plug("1", SimLumia::new(profile, Mode::MassStorage));
+        SimLumia::new(profile, mode)
+    }
+
+    /// A phone that ignores the eject. From each of these seconds on it is in
+    /// that mode, or off the bus (`None`).
+    struct Timeline {
+        steps: Vec<(u64, Option<Mode>)>,
+        clock: Duration,
+        phone: Option<SimLumia>,
+    }
+
+    impl Timeline {
+        fn new(steps: &[(u64, Option<Mode>)]) -> Self {
+            let mut phone = Timeline {
+                steps: steps.to_vec(),
+                clock: Duration::ZERO,
+                phone: None,
+            };
+            phone.advance(Duration::ZERO);
+            phone
+        }
+    }
+
+    impl SimPhone for Timeline {
+        fn presence(&self) -> Option<Presence> {
+            self.phone.as_ref()?.presence()
+        }
+
+        fn write(&mut self, data: &[u8]) -> TransferResult<()> {
+            self.phone.as_mut().unwrap().write(data)
+        }
+
+        fn read(&mut self, max: usize) -> TransferResult<Vec<u8>> {
+            self.phone.as_mut().unwrap().read(max)
+        }
+
+        fn advance(&mut self, by: Duration) {
+            self.clock += by;
+            if let Some(phone) = &mut self.phone {
+                phone.advance(by);
+            }
+            while let Some(&(from, mode)) = self.steps.first()
+                && self.clock >= Duration::from_secs(from)
+            {
+                self.phone = mode.map(|mode| lumia(OnEject::Refuse, mode));
+                self.steps.remove(0);
+            }
+        }
+    }
+
+    /// Leaves the mass storage mode that has only a disk, and returns how it
+    /// ended, the mode of the phone then, and the log.
+    fn leave(
+        phone: impl SimPhone + 'static,
+        sequence: &str,
+    ) -> (Result<()>, Option<Mode>, Vec<String>) {
+        let bus = SimBus::new();
+        bus.plug("1", phone);
         let mut session = Session::new(bus.clone());
         let phone = session.connect(Duration::ZERO).unwrap().phone;
         let (mut host, mut store) = (Log::default(), MemoryStore::default());
@@ -486,7 +559,7 @@ mod tests {
             let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus);
             let mut run = Run::new(&mut hooks, &mut session, phone);
             assert!(run.t.has_only_a_disk());
-            let result = run.leave_mass_storage(Mode::BootManager, "unlock");
+            let result = run.leave_mass_storage(sequence);
             (result, run.mode())
         };
         (result, mode, host.0)
@@ -494,7 +567,8 @@ mod tests {
 
     #[test]
     fn a_phone_with_the_eject_patch_restarts_without_the_user() {
-        let (result, mode, log) = leave(OnEject::Restart);
+        let phone = lumia(OnEject::Restart, Mode::MassStorage);
+        let (result, mode, log) = leave(phone, "unlock");
         result.unwrap();
         assert_eq!(mode, Some(Mode::BootManager));
         assert!(!log.iter().any(|line| line.contains("manual")), "{log:?}");
@@ -503,7 +577,8 @@ mod tests {
     #[test]
     fn the_user_restarts_a_phone_that_stays_after_the_eject() {
         for on_eject in [OnEject::Refuse, OnEject::Hang] {
-            let (result, mode, log) = leave(on_eject);
+            let phone = lumia(on_eject, Mode::MassStorage);
+            let (result, mode, log) = leave(phone, "unlock");
             // Nobody holds the button of the simulated phone.
             assert!(
                 matches!(
@@ -521,6 +596,58 @@ mod tests {
                     .any(|line| line == "Waiting for manual reset of the phone..."),
                 "{log:?}"
             );
+        }
+    }
+    fn asked_the_user(log: &[String]) -> bool {
+        log.iter()
+            .any(|line| line == "Waiting for manual reset of the phone...")
+    }
+
+    #[test]
+    fn a_phone_that_only_reconnects_after_the_eject_is_restarted_by_the_user() {
+        for sequence in ["unlock", "relock"] {
+            let phone = Timeline::new(&[
+                (0, Some(Mode::MassStorage)),
+                (2, None),
+                (3, Some(Mode::MassStorage)),
+                // The user holds the button.
+                (60, None),
+                (64, Some(Mode::BootManager)),
+            ]);
+            let (result, mode, log) = leave(phone, sequence);
+            assert!(result.is_ok(), "{sequence}: {result:?}");
+            assert_eq!(mode, Some(Mode::BootManager), "{sequence}");
+            assert!(asked_the_user(&log), "{log:?}");
+        }
+    }
+
+    #[test]
+    fn a_phone_that_stays_away_after_the_eject_is_waited_for() {
+        for sequence in ["unlock", "relock"] {
+            let phone = Timeline::new(&[
+                (0, Some(Mode::MassStorage)),
+                (2, None),
+                (300, Some(Mode::BootManager)),
+            ]);
+            let (result, mode, log) = leave(phone, sequence);
+            assert!(result.is_ok(), "{sequence}: {result:?}");
+            assert_eq!(mode, Some(Mode::BootManager), "{sequence}");
+            assert!(asked_the_user(&log), "{log:?}");
+        }
+    }
+
+    #[test]
+    fn a_phone_that_comes_back_in_windows_after_the_eject_has_restarted() {
+        for sequence in ["unlock", "relock"] {
+            let phone = Timeline::new(&[
+                (0, Some(Mode::MassStorage)),
+                (2, None),
+                (30, Some(Mode::Normal)),
+            ]);
+            let (result, mode, log) = leave(phone, sequence);
+            assert!(result.is_ok(), "{sequence}: {result:?}");
+            assert_eq!(mode, Some(Mode::Normal), "{sequence}");
+            assert!(!asked_the_user(&log), "{log:?}");
         }
     }
 }
