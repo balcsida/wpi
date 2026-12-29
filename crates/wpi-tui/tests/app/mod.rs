@@ -316,19 +316,17 @@ impl App {
     /// Moves the focus to `label` (see [`Screen::is_on`]), one key at a time.
     pub fn focus(&self, label: &str, card: Option<&str>) -> Result<(), String> {
         let start = Instant::now();
-        loop {
-            let screen = self.look()?;
-            if screen.is_on(label, card) {
-                return Ok(());
-            }
+        let mut screen = self.look()?;
+        while !screen.is_on(label, card) {
             if start.elapsed() > self.limit(READ) {
                 return Err(format!("nothing to press is called {label}"));
             }
             self.key("down")?;
-            self.wait("the next target in focus", READ, |next| {
+            screen = self.wait("the next target in focus", READ, |next| {
                 next.focus.is_some() && next.focus != screen.focus
             })?;
         }
+        Ok(())
     }
 
     pub fn press(&self, label: &str, card: Option<&str>) -> Result<(), String> {
