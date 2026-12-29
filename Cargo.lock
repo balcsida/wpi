@@ -3423,6 +3423,7 @@ dependencies = [
  "wpi-imagepatch",
  "wpi-lumiadb",
  "wpi-patch",
+ "wpi-phone-report",
  "wpi-repo",
  "wpi-storage",
  "wpi-test-oracle",
