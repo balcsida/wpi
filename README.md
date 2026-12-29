@@ -30,7 +30,7 @@ What I know is missing or untested:
 
 ## What is in it
 
-- `wpi`, a command line tool with the commands of the original: `flash-ffu`, `unlock-bootloader`, `relock-phone`, `enable-root-access`, `backup`, `switch-mode` and so on. `wpi --help` lists all of them. The original names work as aliases, e.g. `flashffu`.
+- `wpi`, a command line tool with the commands of the original: `flash-ffu`, `unlock-bootloader`, `relock-phone`, `enable-root-access`, `backup`, `switch-mode` and so on. `wpi --help` lists all of them. `unlock-bootloader` and `relock-phone` refuse a phone with the older boot loader (Bootloader Spec A); use one of the apps for it. The original names work as aliases, e.g. `flashffu`.
 - `wpi-gtk`, a Linux interface built with GTK 4 and libadwaita. It draws the screens with the controls of GNOME.
 - `wpi-win32`, a Windows interface built with the controls of Windows itself. It draws the same screens as `wpi-gtk` in a small program that needs nothing installed.
 - `macos/`, a macOS interface built with SwiftUI. It starts `wpi-backend`, which does the work, and draws what that describes.
