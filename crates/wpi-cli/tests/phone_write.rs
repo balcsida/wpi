@@ -1290,7 +1290,15 @@ fn run(phone: &PluggedIn, all: &[PluggedIn], line: &str, log: &Path) -> Result<(
         return Ok(());
     }
 
-    let (stock, donor) = choose(&images, &platform_id)?;
+    let (stock, donor) = match choose(&images, &platform_id) {
+        Ok(chosen) => chosen,
+        Err(why) => {
+            return Err(match runner.on_phone(&normal, false) {
+                Ok(_) => why,
+                Err(more) => format!("{why}\n{more}"),
+            });
+        }
+    };
     let steps = life_cycle(&Target {
         socket: &phone.socket,
         stock: &stock.path,
