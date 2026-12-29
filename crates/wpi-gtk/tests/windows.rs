@@ -1105,9 +1105,12 @@ mod linux {
         let catch = |step: &dyn Fn()| std::panic::catch_unwind(AssertUnwindSafe(step));
         let back = || switch_to(&shell, patience.boot, "mode-normal", IN_NORMAL);
         let mut result = catch(&|| {
-            pump_until(&shell, patience.short, "a phone", |frame| {
-                frame.phone_line.detail.is_some()
-            });
+            pump_until(
+                &shell,
+                patience.short,
+                "a phone on USB: plug in exactly one",
+                |frame| frame.phone_line.detail.is_some(),
+            );
             back();
         });
         if result.is_ok() {
