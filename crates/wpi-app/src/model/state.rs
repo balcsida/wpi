@@ -1003,8 +1003,11 @@ impl AppState {
             }
             Command::StartBackup => {
                 let xml = self.backup.xml.clone()?;
-                (self.can_start() && self.mode().is_some())
-                    .then_some(Request::BackupPartitionTable { xml })
+                // The table is read in the boot manager.
+                (self.can_start()
+                    && self.mode().is_some()
+                    && self.no_way_to(Mode::BootManager).is_none())
+                .then_some(Request::BackupPartitionTable { xml })
             }
             Command::Page(command) => self.page_command(command),
             Command::Confirm => {

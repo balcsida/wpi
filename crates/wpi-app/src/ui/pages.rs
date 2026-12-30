@@ -661,7 +661,8 @@ fn start(
 ) -> Vec<Item> {
     let mut items = Vec::new();
     for (index, blocker) in readiness.blockers.iter().enumerate() {
-        if blocker != CONNECT_FIRST {
+        // The line about the phone says these two itself.
+        if blocker != CONNECT_FIRST && Some(blocker) != phone_line.as_ref() {
             items.push(hint(&format!("blocker-{index}"), blocker.as_str()));
         }
     }
@@ -929,6 +930,7 @@ fn dump(state: &AppState) -> Vec<Card> {
 
 fn backup(state: &AppState) -> Vec<Card> {
     let connected = state.mode().is_some();
+    let no_way = state.no_way_to(Mode::BootManager);
     let items = vec![
         text(
             "text",
@@ -959,10 +961,12 @@ fn backup(state: &AppState) -> Vec<Card> {
         ),
         text(
             "phone-line",
-            if connected {
-                "When you continue, the partition table will be read from the phone."
-            } else {
-                CONNECT_FIRST
+            match &no_way {
+                Some(line) => line.as_str(),
+                None if connected => {
+                    "When you continue, the partition table will be read from the phone."
+                }
+                None => CONNECT_FIRST,
             },
         ),
         buttons(
@@ -970,8 +974,17 @@ fn backup(state: &AppState) -> Vec<Card> {
             vec![
                 command("start", "Save partition table", Command::StartBackup)
                     .main()
-                    .enabled_if(state.can_start() && connected && state.backup.xml.is_some())
-                    .because((!connected).then(|| CONNECT_FIRST.to_owned())),
+                    .enabled_if(
+                        state.can_start()
+                            && connected
+                            && no_way.is_none()
+                            && state.backup.xml.is_some(),
+                    )
+                    .because(if connected {
+                        no_way.clone()
+                    } else {
+                        Some(CONNECT_FIRST.to_owned())
+                    }),
             ],
         ),
     ];
@@ -1156,10 +1169,15 @@ fn assistant_link(task: Task) -> Card {
 /// The "General info" of the original, and the button that reads it.
 fn general_info(state: &AppState) -> Card {
     let connected = state.mode().is_some();
+    let no_way = state.no_way_to(Mode::Flash);
     let read = |label: &str| {
         command("read", label, page(PageCommand::ReadPhone))
-            .enabled_if(state.can_start() && connected)
-            .because((!connected).then(|| CONNECT_FIRST.to_owned()))
+            .enabled_if(state.can_start() && connected && no_way.is_none())
+            .because(if connected {
+                no_way.clone()
+            } else {
+                Some(CONNECT_FIRST.to_owned())
+            })
     };
     let items = match &state.unlock.facts {
         None => {
@@ -1171,6 +1189,9 @@ fn general_info(state: &AppState) -> Card {
             )];
             if !connected {
                 items.push(text("connect", CONNECT_FIRST));
+            }
+            if let Some(line) = &no_way {
+                items.push(text("no-way", line.as_str()));
             }
             items.push(buttons("read", vec![read("Read the phone").main()]));
             items

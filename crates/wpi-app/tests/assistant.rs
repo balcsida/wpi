@@ -12,15 +12,20 @@ use std::time::{Duration, Instant};
 use wpi_app::demo::firmware;
 use wpi_app::demo::{DEMO_PLATFORM, DemoConfig, DemoLumia, DemoMode};
 use wpi_app::model::assistant::{DISK_NEEDS_FULL_ACCESS, POINT_OF_NO_EASY_RETURN, RawAccess};
-use wpi_app::model::guide::{FIND_ON_LUMIADB, nav_label, navigation};
+use wpi_app::model::guide::{
+    FIND_ON_LUMIADB, START_WINDOWS_FIRST, mode_in_words, nav_label, navigation,
+};
 use wpi_app::model::unlock::READING_TITLE;
 use wpi_app::model::{
     AppState, AssistantBody, AssistantCommand, Button, CheckItem, CheckLine, Command, Connection,
     Disks, Does, DonorSearch, Downloads, Engine, Environment, Event, FfuCheck, FileChoice,
     LineState, LumiadbCommand, LumiadbEvent, LumiadbRequest, Outcome, PageCommand, Preferences,
-    PreferencesFile, Request, Screen, Settings, Sink, Stage, Task, UiMode, UnlockFacts, Worker,
+    PreferencesFile, Request, Screen, Settings, Sink, Stage, Target, Task, UiMode, UnlockFacts,
+    Worker,
 };
+use wpi_core::Mode;
 use wpi_core::sim::{EndlessWait, SimBus};
+use wpi_core::sim_lumia::{LumiaProfile, SimLumia};
 use wpi_lumiadb::http::HttpClient;
 use wpi_repo::Config;
 
@@ -43,6 +48,18 @@ fn with_phone(start: Option<DemoMode>) -> AppState {
             }),
         );
     }
+    let mut state = AppState::new(true);
+    for event in engine_events(&bus, |engine| engine.poll()) {
+        state.apply(event);
+    }
+    state
+}
+
+/// The state of the app with a phone in `mode`, for the modes that the demo
+/// phone does not have.
+fn with_lumia_in(mode: Mode) -> AppState {
+    let bus = bus();
+    bus.plug("USB 1", SimLumia::new(LumiaProfile::default(), mode));
     let mut state = AppState::new(true);
     for event in engine_events(&bus, |engine| engine.poll()) {
         state.apply(event);
@@ -298,9 +315,86 @@ fn home_tells_what_is_connected_and_what_can_start() {
     );
 }
 
+#[test]
+fn home_holds_back_the_tasks_that_have_no_way_to_their_mode() {
+    for mode in [Mode::SimpleIo, Mode::Ufp] {
+        let page = with_lumia_in(mode).home_page();
+        // The unlock and the restore look at the phone in flash mode, and
+        // there is no way to it from here.
+        for task in &page.tasks[..2] {
+            assert!(!task.ready, "{mode:?}: {}", task.title);
+            assert_eq!(task.status, START_WINDOWS_FIRST);
+        }
+        // The backup asks for mass storage mode, which the phone is sent to.
+        assert!(page.tasks[2].ready, "{mode:?}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The checklist
 // ---------------------------------------------------------------------------
+
+#[test]
+fn a_phone_that_cannot_go_to_flash_mode_is_sent_to_windows_first() {
+    for mode in [Mode::SimpleIo, Mode::Ufp] {
+        let mut state = with_lumia_in(mode);
+        for task in [Task::Unlock, Task::Restore] {
+            let lines = state.check_lines(task);
+            let phone = &lines[0];
+            assert_eq!(phone.item, CheckItem::Phone);
+            assert_eq!(phone.state, LineState::Missing, "{mode:?}");
+            assert!(
+                phone.explanation.contains(&format!(
+                    "It is {}. This assistant does not start from that mode",
+                    mode_in_words(mode)
+                )),
+                "{}",
+                phone.explanation
+            );
+            let buttons: Vec<(&str, &Does)> = phone
+                .buttons
+                .iter()
+                .map(|button| (button.label.as_str(), &button.does))
+                .collect();
+            assert_eq!(
+                buttons,
+                [(
+                    "Start Windows",
+                    &Does::Command(Command::Switch(Target::Mode(Mode::Normal)))
+                )],
+                "{mode:?}"
+            );
+            // The look at the phone waits for that, without the button that
+            // reads: the phone could not follow.
+            let read = &lines[1];
+            assert_eq!(read.item, CheckItem::PhoneRead);
+            assert_eq!(read.state, LineState::Unknown, "{mode:?}");
+            assert_eq!(read.explanation, START_WINDOWS_FIRST);
+            assert!(read.buttons.is_empty(), "{:?}", read.buttons);
+        }
+        // And nothing is asked of it.
+        assert_eq!(state.command(Command::Page(PageCommand::ReadPhone)), None);
+
+        // A phone that was read before and is found in this mode: the first
+        // line still holds the work back.
+        state.command(Command::Navigate(Screen::UnlockAssistant));
+        state.apply(Event::RawAccess(Ok(())));
+        state.apply(Event::UnlockFacts(Box::new(facts(true, true))));
+        let AssistantBody::Check(check) = state.assistant_page(Task::Unlock).body else {
+            panic!("not the check");
+        };
+        assert!(!check.ready, "{mode:?}: {check:#?}");
+        assert_eq!(check.summary, "One line above is not done yet.");
+        assert_eq!(check.lines[1].state, LineState::Done, "{mode:?}");
+        assert!(!button(&check.lines[1], "Read again").enabled);
+    }
+    // A phone that has a way is read as before.
+    let mut state = with_phone(Some(DemoMode::Normal));
+    assert_eq!(
+        state.command(Command::Page(PageCommand::ReadPhone)),
+        Some(Request::ReadUnlockFacts)
+    );
+}
 
 #[test]
 fn without_a_phone_every_line_waits_for_one() {

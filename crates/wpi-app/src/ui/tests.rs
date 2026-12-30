@@ -1636,6 +1636,87 @@ fn the_flash_page_follows_the_image_and_the_phone() {
     assert!(button(&frame, "Flash FFU image").enabled);
 }
 
+/// The scene `name` with its phone in `mode`.
+fn with_phone_in(name: &str, mode: wpi_core::Mode) -> AppState {
+    let mut state = given(name);
+    let crate::model::Connection::Connected { mode: current, .. } = &mut state.connection else {
+        panic!("the scene {name} has no phone");
+    };
+    *current = mode;
+    state
+}
+
+#[test]
+fn a_page_says_when_the_phone_cannot_go_to_the_mode_it_starts_in() {
+    use wpi_core::Mode;
+    for mode in [Mode::SimpleIo, Mode::Ufp] {
+        // The custom flashes start in flash mode.
+        let state = with_phone_in("flash-ready", mode);
+        let no_way = state.no_way_to(Mode::Flash).expect("there is no way");
+        let frame = frame(&state);
+        let rom = card(&frame, "custom-rom");
+        assert_eq!(text_of(&rom.items, "phone-line").text, no_way);
+        // It is said once, by the line about the phone.
+        let said = rom
+            .items
+            .iter()
+            .filter(|item| matches!(item, Item::Text(text) if text.text == no_way))
+            .count();
+        assert_eq!(said, 1, "{mode:?}");
+        assert!(!button(&frame, "Flash custom ROM").enabled);
+        assert!(!button(&frame, "Flash partitions").enabled);
+        // The original image is taken where the phone is.
+        assert!(button(&frame, "Flash FFU image").enabled, "{mode:?}");
+
+        // So do the unlock and the look at the phone before it.
+        let state = with_phone_in("unlock-spec-b", mode);
+        let frame = super::frame(&state);
+        let read = button(&frame, "Read again");
+        assert!(!read.enabled);
+        assert_eq!(read.why_disabled.as_deref(), Some(no_way.as_str()));
+        let unlock = button(&frame, "Unlock");
+        assert!(!unlock.enabled);
+        assert_eq!(unlock.why_disabled.as_deref(), Some(no_way.as_str()));
+
+        let state = with_phone_in("unlock-unread", mode);
+        let frame = super::frame(&state);
+        assert!(!button(&frame, "Read the phone").enabled);
+        let info = card(&frame, "general-info");
+        assert_eq!(text_of(&info.items, "no-way").text, no_way);
+
+        // A backup starts in mass storage mode, which the phone is sent to.
+        assert_eq!(state.no_way_to(Mode::MassStorage), None, "{mode:?}");
+    }
+
+    // The partition table is read in the boot manager, which only the
+    // flashing platform leads to.
+    let mut state = with_phone_in("backup-files", Mode::SimpleIo);
+    let no_way = state.no_way_to(Mode::BootManager).expect("there is no way");
+    let frame = super::frame(&state);
+    let table = card(&frame, "partition-table");
+    assert_eq!(text_of(&table.items, "phone-line").text, no_way);
+    let save = button(&frame, "Save partition table");
+    assert!(!save.enabled);
+    assert_eq!(save.why_disabled.as_deref(), Some(no_way.as_str()));
+    assert_eq!(state.command(Command::StartBackup), None);
+    let mut state = with_phone_in("backup-files", Mode::Ufp);
+    assert!(button(&super::frame(&state), "Save partition table").enabled);
+    assert!(matches!(
+        state.command(Command::StartBackup),
+        Some(crate::model::Request::BackupPartitionTable { .. })
+    ));
+    // A phone that has a way is switched, as the original says.
+    let state = with_phone_in("flash-ready", wpi_core::Mode::Normal);
+    assert_eq!(state.no_way_to(wpi_core::Mode::Flash), None);
+    let frame = super::frame(&state);
+    let line = &text_of(&card(&frame, "custom-rom").items, "phone-line").text;
+    assert!(line.starts_with("When you continue, the phone will be switched to Flash mode"));
+    // And one in emergency mode is left to the operation, which may take it
+    // where it is.
+    let state = with_phone_in("unlock-spec-b", wpi_core::Mode::QualcommDownload);
+    assert_eq!(state.no_way_to(wpi_core::Mode::Flash), None);
+}
+
 #[test]
 fn the_custom_flashes_take_their_files() {
     let mut state = given("flash");

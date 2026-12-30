@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 use wpi_backup::{FileTargets, Job};
-use wpi_core::Mode;
+use wpi_core::{Mode, route_exists};
 
 use super::download::LumiadbCommand;
 use super::event::Severity;
@@ -353,6 +353,23 @@ fn shown(path: &Path) -> String {
 }
 
 impl AppState {
+    /// What to tell about a phone that cannot go to `mode` from the mode it
+    /// is in, but can start Windows: SimpleIO mode and the flashing platform
+    /// (UFP), where the boot loader only takes an image. `None` when there is
+    /// a way, and for a phone in emergency mode, which some operations take
+    /// where it is.
+    pub fn no_way_to(&self, mode: Mode) -> Option<String> {
+        let current = self.mode()?;
+        (!route_exists(current, mode) && route_exists(current, Mode::Normal)).then(|| {
+            format!(
+                "The phone is in {} mode and cannot be switched to {} mode from there. Start \
+                 Windows on it first: switch it to Normal mode.",
+                mode_name(current),
+                mode_name(mode)
+            )
+        })
+    }
+
     /// The line that the original shows about the phone above the button
     /// of an operation: `action` is what happens once the phone is in
     /// `mode`, such as "a backup will be made".
@@ -363,10 +380,12 @@ impl AppState {
                 "The phone is in {} mode. You can continue to {ready}.",
                 mode_name(mode)
             ),
-            Some(_) => format!(
-                "When you continue, the phone will be switched to {} mode and then {action}.",
-                mode_name(mode)
-            ),
+            Some(_) => self.no_way_to(mode).unwrap_or_else(|| {
+                format!(
+                    "When you continue, the phone will be switched to {} mode and then {action}.",
+                    mode_name(mode)
+                )
+            }),
         }
     }
 
@@ -444,6 +463,7 @@ impl AppState {
         if self.mode().is_none() {
             readiness.blockers.push(CONNECT_FIRST.to_owned());
         }
+        readiness.blockers.extend(self.no_way_to(Mode::Flash));
         let Some(facts) = &self.unlock.facts else {
             readiness
                 .blockers
@@ -594,6 +614,7 @@ impl AppState {
         if self.mode().is_none() {
             readiness.blockers.push(CONNECT_FIRST.to_owned());
         }
+        readiness.blockers.extend(self.no_way_to(Mode::Flash));
         readiness
     }
 
@@ -612,7 +633,8 @@ impl AppState {
     pub(crate) fn page_command(&mut self, command: PageCommand) -> Option<Request> {
         match command {
             PageCommand::ReadPhone => {
-                (self.can_start() && self.mode().is_some()).then_some(Request::ReadUnlockFacts)
+                (self.can_start() && self.mode().is_some() && self.no_way_to(Mode::Flash).is_none())
+                    .then_some(Request::ReadUnlockFacts)
             }
             PageCommand::ChooseProfile(path) => {
                 self.unlock.profile = Some(path.clone());
