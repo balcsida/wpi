@@ -11,6 +11,8 @@
 //! they are, and all others stay packed. So nothing has to be packed, and
 //! Windows and its boot loader read the file as before.
 
+use std::ops::Range;
+
 /// The tag of a reparse point of the Windows Overlay Filter.
 const TAG_WOF: u32 = 0x8000_0017;
 /// The provider of the filter that packs single files.
@@ -106,15 +108,23 @@ impl<'a> Packed<'a> {
         Some(content)
     }
 
+    /// The chunks that hold these bytes of the content.
+    fn chunks_of(&self, bytes: &Range<usize>) -> Range<usize> {
+        bytes.start / self.chunk_size..bytes.end.div_ceil(self.chunk_size)
+    }
+
     /// The stream for `content`, which differs from the content of this one
-    /// only in the bytes `start..end`: the chunks with those bytes are
+    /// only in the bytes of `changed`: the chunks with those bytes are
     /// stored as they are.
-    pub(crate) fn repack(&self, content: &[u8], start: usize, end: usize) -> Vec<u8> {
+    pub(crate) fn repack(&self, content: &[u8], changed: &[Range<usize>]) -> Vec<u8> {
         let chunks = self.bounds.len() - 1;
-        let changed = start / self.chunk_size..end.div_ceil(self.chunk_size);
+        let changed = |index| {
+            let holds = |bytes| self.chunks_of(bytes).contains(&index);
+            changed.iter().any(holds)
+        };
         let parts: Vec<&[u8]> = (0..chunks)
             .map(|index| {
-                if changed.contains(&index) {
+                if changed(index) {
                     let from = index * self.chunk_size;
                     &content[from..from + self.unpacked_len(index)]
                 } else {
@@ -136,15 +146,15 @@ impl<'a> Packed<'a> {
         stream
     }
 
-    /// Whether the chunks with the bytes `start..end` of the content are
-    /// stored as they are. Returns where `start` is in the stream then.
-    pub(crate) fn stored_plain(&self, start: usize, end: usize) -> Option<usize> {
-        let first = start / self.chunk_size;
-        let plain = (first..end.div_ceil(self.chunk_size))
-            .all(|index| self.chunk(index).len() == self.unpacked_len(index));
+    /// Whether the chunks with these bytes of the content are stored as
+    /// they are. Returns where the first of the bytes is in the stream then.
+    pub(crate) fn stored_plain(&self, bytes: &Range<usize>) -> Option<usize> {
+        let mut chunks = self.chunks_of(bytes);
+        let first = chunks.start;
+        let plain = chunks.all(|index| self.chunk(index).len() == self.unpacked_len(index));
         // Chunks that are stored as they are follow each other like the
         // content does.
-        plain.then(|| self.bounds[first] + (start - first * self.chunk_size))
+        plain.then(|| self.bounds[first] + (bytes.start - first * self.chunk_size))
     }
 }
 

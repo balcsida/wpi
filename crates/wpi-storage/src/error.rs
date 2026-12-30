@@ -266,7 +266,7 @@ pub enum Error {
     ReparsePoint(String),
 
     /// A file that Windows stores compressed as a whole cannot get its new
-    /// content: nothing was written.
+    /// content: nothing of it was written.
     #[error(
         "\"{path}\" is stored compressed and cannot be patched in place: {reason}. Mount the volume and give the mounted folder instead"
     )]

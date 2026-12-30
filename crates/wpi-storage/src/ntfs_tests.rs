@@ -1050,6 +1050,77 @@ fn a_patch_reaches_every_chunk_of_a_compressed_file() {
     target.write_at(COMPACT, 0x2800, &NEW).unwrap();
     assert_eq!(target.read(COMPACT).unwrap()[0x2800..0x2804], NEW);
     assert_eq!(differences(&image, &image_of(target)).len(), NEW.len());
+
+    // Bytes that the file has already are not written.
+    let mut target = open(image.clone());
+    target
+        .write_at(COMPACT, 0x10, &content[0x10..0x30])
+        .unwrap();
+    assert_eq!(image_of(target), image);
+}
+
+#[test]
+fn the_patches_of_a_compressed_file_move_it_once() {
+    let (builder, record) = compact_builder();
+    let image = builder.build();
+    let (stored, mut chunks) = compact_chunks();
+    let content = chunks.concat();
+    let (_, old_clusters) = packed_stream_of(&image, record);
+
+    // As the patch engine writes: in two packed chunks and in the one that
+    // is stored as it is.
+    let mut target = open(image.clone());
+    target.start_patching(COMPACT).unwrap();
+    for (index, chunk) in chunks.iter_mut().enumerate().take(3) {
+        let offset = index * 0x1000 + 0x10;
+        target.write_at(COMPACT, offset as u64, &NEW).unwrap();
+        chunk[0x10..0x14].copy_from_slice(&NEW);
+    }
+    // Nothing is written before the last patch is known.
+    assert_eq!(target.read(COMPACT).unwrap(), content);
+    target.finish_patching(COMPACT).unwrap();
+    assert_eq!(target.read(COMPACT).unwrap(), chunks.concat());
+    let after = image_of(target);
+
+    // The packed content went to free clusters, which it would not have
+    // done on a second move: the clusters that it left are the first free
+    // ones then.
+    let (new_stream, new_clusters) = packed_stream_of(&after, record);
+    let expected = [&chunks[0], &chunks[1], &chunks[2], &stored[3]].map(Vec::clone);
+    assert_eq!(new_stream, stream(&expected));
+    let was_used = used_clusters(&image);
+    assert!(new_clusters.iter().all(|new| !was_used.contains(new)));
+    let mut expected: Vec<u64> = was_used
+        .into_iter()
+        .filter(|cluster| !old_clusters.contains(cluster))
+        .chain(new_clusters)
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(used_clusters(&after), expected);
+
+    // Taking the patches back writes to the chunks where they lie.
+    let mut target = open(after.clone());
+    target.start_patching(COMPACT).unwrap();
+    for chunk in 0..3 {
+        let offset = chunk * 0x1000 + 0x10;
+        let old = &content[offset..offset + NEW.len()];
+        target.write_at(COMPACT, offset as u64, old).unwrap();
+    }
+    target.finish_patching(COMPACT).unwrap();
+    assert_eq!(target.read(COMPACT).unwrap(), content);
+    let restored = image_of(target);
+    assert_eq!(differences(&after, &restored).len(), 3 * NEW.len());
+    assert_eq!(used_clusters(&restored), used_clusters(&after));
+
+    // When a write fails, the ones before it are not done.
+    let mut target = open(image.clone());
+    target.start_patching(COMPACT).unwrap();
+    target.write_at(COMPACT, 0x10, &NEW).unwrap();
+    target
+        .write_at(COMPACT, content.len() as u64, &NEW)
+        .unwrap_err();
+    target.finish_patching(COMPACT).unwrap();
+    assert_eq!(image_of(target), image);
 }
 
 #[test]
@@ -1104,4 +1175,16 @@ fn a_compressed_file_that_cannot_be_patched_is_refused() {
     let error = target.write_at(COMPACT, 0x10, &NEW).unwrap_err();
     assert!(matches!(storage_error(&error), Error::NtfsCorrupt { .. }));
     assert_eq!(image_of(target), damaged);
+
+    // On a volume that Windows wants to check, the packed content does not
+    // move, also when the caller takes the risk. A chunk that is stored as
+    // it is can be written then.
+    let (mut builder, _) = compact_builder();
+    builder.set_volume_flags(1);
+    let image = builder.build();
+    let mut target = open(image.clone()).allow_unclean_volume(true);
+    let error = target.write_at(COMPACT, 0x10, &NEW).unwrap_err();
+    assert!(matches!(storage_error(&error), Error::UncleanVolume(_)));
+    target.write_at(COMPACT, 0x2800, &NEW).unwrap();
+    assert_eq!(differences(&image, &image_of(target)).len(), NEW.len());
 }

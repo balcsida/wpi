@@ -121,7 +121,9 @@ impl FileLayout {
     }
 
     /// The byte ranges of the volume that a write to the file can change:
-    /// its record when it is resident, or else its clusters.
+    /// its record when it is resident, or else its clusters. There are none
+    /// for a file that Windows stores compressed: a write to it changes its
+    /// packed content, which is in a data stream of its own.
     pub fn volume_ranges(&self) -> Vec<Range<u64>> {
         match &self.storage {
             FileStorage::Resident {
@@ -159,7 +161,10 @@ impl FileLayout {
 /// ("CompactOS"). Such a file is unpacked when it is read. A write stores the
 /// chunks that it changes as they are, which makes the packed content
 /// longer, so it moves to free clusters: the map of the clusters and the
-/// record of the file change then, and nothing else. See `wof.rs`.
+/// record of the file change then, and nothing else. See `wof.rs`. The
+/// writes between [`start_patching`](PatchTarget::start_patching) and
+/// [`finish_patching`](PatchTarget::finish_patching) are done together at
+/// the end, so that the content moves once and gets all of them or none.
 ///
 /// `T` is the storage of the volume: a [`PartitionStream`](crate::PartitionStream),
 /// a file with the image of the partition, or a `Cursor` over its bytes. It
@@ -185,7 +190,9 @@ impl FileLayout {
 /// * A file that Windows stores compressed with LZX
 ///   ([`Error::ReparsePoint`]), and a write to a compressed file whose packed
 ///   content cannot move ([`Error::PackedWrite`]): the volume has no free
-///   clusters in one piece for it, or it is not told in one record.
+///   clusters in one piece for it, or it is not told in one record. It does
+///   not move on a volume that was not shut down cleanly either, whatever
+///   was allowed.
 /// * Any write to a volume that was not shut down cleanly
 ///   ([`Error::UncleanVolume`]), unless
 ///   [`allow_unclean_volume`](Self::allow_unclean_volume) was called. See
@@ -220,6 +227,16 @@ pub struct NtfsTarget<T> {
     volume: Volume,
     state: VolumeState,
     allow_unclean: bool,
+    /// The file whose patches are being written.
+    pending: Option<Pending>,
+}
+
+/// The writes to a file that Windows stores compressed, which are kept until
+/// the last one is known.
+struct Pending {
+    path: String,
+    /// The offset and the bytes of every write so far.
+    writes: Vec<(u64, Vec<u8>)>,
 }
 
 impl<T> std::fmt::Debug for NtfsTarget<T> {
@@ -247,6 +264,7 @@ impl<T: Read + Write + Seek> NtfsTarget<T> {
             volume,
             state,
             allow_unclean: false,
+            pending: None,
         })
     }
 
@@ -310,17 +328,12 @@ impl<T: Read + Write + Seek> NtfsTarget<T> {
         let layout = &located.layout;
         let end = offset + bytes.len() as u64;
 
-        if !self.allow_unclean
-            && let Some(problem) = self.state.problem()
-        {
-            return Err(Error::UncleanVolume(problem));
-        }
-        check_readable(layout, path)?;
+        self.check_writable(layout, path)?;
         if bytes.is_empty() {
             return Ok(());
         }
         if let Some(packed) = &located.packed {
-            return self.write_packed(layout.size, packed, path, offset, bytes);
+            return self.write_packed(layout.size, packed, path, &[(offset, bytes)]);
         }
         if end > layout.initialized_size {
             return Err(Error::BeyondInitializedSize {
@@ -366,6 +379,16 @@ impl<T: Read + Write + Seek> NtfsTarget<T> {
             .map_err(|source| Error::volume_io("flush", 0, source))
     }
 
+    /// What stands against any write to a file.
+    fn check_writable(&self, layout: &FileLayout, path: &str) -> Result<()> {
+        if !self.allow_unclean
+            && let Some(problem) = self.state.problem()
+        {
+            return Err(Error::UncleanVolume(problem));
+        }
+        check_readable(layout, path)
+    }
+
     /// Reads the packed form of a file that Windows stores compressed.
     fn packed_stream(&mut self, packed: &PackedStream, path: &str) -> Result<Vec<u8>> {
         let size = packed.stream.layout.size;
@@ -378,48 +401,104 @@ impl<T: Read + Write + Seek> NtfsTarget<T> {
         read_range(&mut self.fs, &packed.stream, path, 0, size as usize)
     }
 
-    /// Writes inside a file of `size` bytes that Windows stores compressed.
-    /// The chunks that the write changes are stored as they are from then
-    /// on, which makes the packed form longer.
+    /// Writes inside a file of `size` bytes that Windows stores compressed:
+    /// each of `writes` is an offset and the bytes for it. The chunks that
+    /// they change are stored as they are from then on, which makes the
+    /// packed form longer, so it moves to free clusters. That happens once
+    /// for all the writes, and before it nothing is written.
     fn write_packed(
         &mut self,
         size: u64,
         packed: &PackedStream,
         path: &str,
-        offset: u64,
-        bytes: &[u8],
+        writes: &[(u64, &[u8])],
     ) -> Result<()> {
         let stream = self.packed_stream(packed, path)?;
         let damaged = || damaged_packing(packed);
         let chunks = Packed::parse(&stream, size, packed.chunk_size).ok_or_else(damaged)?;
-        let (start, end) = (offset as usize, offset as usize + bytes.len());
+        let mut content = chunks.unpack().ok_or_else(damaged)?;
+        // Bytes that the file has already need no write.
+        let writes: Vec<(Range<usize>, &[u8])> = writes
+            .iter()
+            .map(|(offset, bytes)| (*offset as usize..*offset as usize + bytes.len(), *bytes))
+            .filter(|(place, bytes)| content[place.clone()] != **bytes)
+            .collect();
+        if writes.is_empty() {
+            return Ok(());
+        }
 
-        // Chunks that an earlier write has stored as they are take the bytes
-        // where they lie.
-        let in_place = match (
-            &packed.stream.layout.storage,
-            chunks.stored_plain(start, end),
-        ) {
-            (FileStorage::Clusters { extents }, Some(position)) => {
-                write_range(&mut self.fs, extents, position as u64, bytes)?.is_none()
+        // Chunks that are stored as they are take the bytes where they lie.
+        let layout = &packed.stream.layout;
+        let plain: Option<Vec<u64>> = writes
+            .iter()
+            .map(|(place, _)| chunks.stored_plain(place).map(|at| at as u64))
+            .collect();
+        let in_place = plain.filter(|plain| {
+            let written = |(at, (_, bytes)): (&u64, &(Range<usize>, &[u8]))| {
+                at + bytes.len() as u64 <= layout.initialized_size
+            };
+            !layout.sparse && plain.iter().zip(&writes).all(written)
+        });
+        match (&layout.storage, in_place) {
+            (FileStorage::Clusters { extents }, Some(plain)) => {
+                for (at, (_, bytes)) in plain.into_iter().zip(&writes) {
+                    if write_range(&mut self.fs, extents, at, bytes)?.is_some() {
+                        return Err(damaged());
+                    }
+                }
             }
-            _ => false,
-        };
-        if !in_place {
-            let mut content = chunks.unpack().ok_or_else(damaged)?;
-            content[start..end].copy_from_slice(bytes);
-            let repacked = chunks.repack(&content, start, end);
-            self.volume.replace_stream(
-                &mut self.fs,
-                &packed.stream,
-                wof::STREAM_NAME,
-                path,
-                &repacked,
-            )?;
+            _ => {
+                // New clusters come from the map of the volume, which may
+                // be behind its journal: that is not for the caller to allow.
+                if let Some(problem) = self.state.problem() {
+                    return Err(Error::UncleanVolume(problem));
+                }
+                let mut changed = Vec::new();
+                for (place, bytes) in writes {
+                    content[place.clone()].copy_from_slice(bytes);
+                    changed.push(place);
+                }
+                let repacked = chunks.repack(&content, &changed);
+                self.volume.replace_stream(
+                    &mut self.fs,
+                    &packed.stream,
+                    wof::STREAM_NAME,
+                    path,
+                    &repacked,
+                )?;
+            }
         }
         self.fs
             .flush()
             .map_err(|source| Error::volume_io("flush", 0, source))
+    }
+
+    /// Writes inside a file, or keeps the write for later when the patches
+    /// of this file are being written and Windows stores it compressed.
+    fn write_or_keep(&mut self, path: &str, offset: u64, bytes: &[u8]) -> wpi_patch::Result<()> {
+        let located = self.locate(path)?;
+        let size = located.layout.size;
+        let fits = u64::try_from(bytes.len())
+            .ok()
+            .and_then(|len| offset.checked_add(len))
+            .is_some_and(|end| end <= size);
+        if !fits {
+            return Err(wpi_patch::Error::OutOfBounds {
+                path: path.to_owned(),
+                offset,
+                len: bytes.len(),
+                size,
+            });
+        }
+        if located.packed.is_some()
+            && let Some(pending) = &mut self.pending
+            && pending.path == path
+        {
+            pending.writes.push((offset, bytes.to_vec()));
+            return Ok(());
+        }
+        self.write_located(&located, path, offset, bytes)
+            .map_err(|error| patch_error(path, error))
     }
 }
 
@@ -462,22 +541,44 @@ impl<T: Read + Write + Seek> PatchTarget for NtfsTarget<T> {
             .map_err(|error| patch_error(path, error))
     }
 
+    fn start_patching(&mut self, path: &str) -> wpi_patch::Result<()> {
+        self.pending = Some(Pending {
+            path: path.to_owned(),
+            writes: Vec::new(),
+        });
+        Ok(())
+    }
+
     fn write_at(&mut self, path: &str, offset: u64, bytes: &[u8]) -> wpi_patch::Result<()> {
-        let located = self.locate(path)?;
-        let size = located.layout.size;
-        let fits = u64::try_from(bytes.len())
-            .ok()
-            .and_then(|len| offset.checked_add(len))
-            .is_some_and(|end| end <= size);
-        if !fits {
-            return Err(wpi_patch::Error::OutOfBounds {
-                path: path.to_owned(),
-                offset,
-                len: bytes.len(),
-                size,
-            });
+        let written = self.write_or_keep(path, offset, bytes);
+        // After a write that failed, the ones that were kept are not done.
+        if written.is_err() {
+            self.pending = None;
         }
-        self.write_located(&located, path, offset, bytes)
+        written
+    }
+
+    fn finish_patching(&mut self, path: &str) -> wpi_patch::Result<()> {
+        let Some(Pending {
+            path: pending,
+            writes,
+        }) = self.pending.take()
+        else {
+            return Ok(());
+        };
+        if writes.is_empty() || pending != path {
+            return Ok(());
+        }
+        let located = self.locate(path)?;
+        let Some(packed) = &located.packed else {
+            return Ok(());
+        };
+        let writes: Vec<(u64, &[u8])> = writes
+            .iter()
+            .map(|(offset, bytes)| (*offset, bytes.as_slice()))
+            .collect();
+        self.check_writable(&located.layout, path)
+            .and_then(|()| self.write_packed(located.layout.size, packed, path, &writes))
             .map_err(|error| patch_error(path, error))
     }
 }
