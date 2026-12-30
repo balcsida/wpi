@@ -278,7 +278,7 @@ pub fn take_the_phones(tool: &Tool) {
     }
 }
 
-mod tests {
+pub mod tests {
     use wpi_app::demo::firmware::{FfuSpec, ffu_image};
     use wpi_phone_report::PluggedIn;
 
@@ -340,9 +340,18 @@ mod tests {
         assert_eq!(added(&[], &lines("a b")), lines("a b"));
     }
 
+    fn on_the_demo(folder: &Path, demo: &str, tasks: &[Task<'_>]) -> Result<String, String> {
+        told_on_the_demo(folder, demo, tasks, |text| println!("{text}"))
+    }
+
     /// Does the tasks in one run of the app on the simulated phone, and gives
     /// what the last one said.
-    fn on_the_demo(folder: &Path, demo: &str, tasks: &[Task<'_>]) -> Result<String, String> {
+    pub fn told_on_the_demo(
+        folder: &Path,
+        demo: &str,
+        tasks: &[Task<'_>],
+        print: fn(&str),
+    ) -> Result<String, String> {
         let tool = tool();
         let log = folder.join("log");
         std::fs::write(&log, "").unwrap();
@@ -355,7 +364,7 @@ mod tests {
             phone,
             all: &[],
             report: None,
-            print: |text| println!("{text}"),
+            print,
         };
         drive(&runner, &[demo], tasks, false)
     }
