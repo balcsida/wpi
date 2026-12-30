@@ -260,7 +260,7 @@ cargo phone-write-tests
 
 With `wpi-tui` the test opens the app in a terminal of its own, presses the buttons and answers the questions as you would. It ends the app after each step, and `wpi` then reads the phone to check it. All that changes the phone is done in the app. With `wpi-win32` it does the same in a window outside the screen, so you don't see it. The apps send nothing to the service that shares flashing profiles during the test.
 
-Expect four hours or more for each phone, and many more when there is no flashing profile for it. **Stay with the phone.** At least once you have to hold its power button for about 10 seconds. A large block of `#` signs tells you when, and which phone it is.
+On a Lumia 640 each life cycle took 35 to 40 minutes, so less than two hours for all three on Windows. Expect many hours more when there is no flashing profile for the phone. **Stay with the phone.** The Lumia 640 went through without a hand on it, but a phone that can't be restarted from mass storage mode (see "Leaving mass storage mode") needs you: hold its power button for about 10 seconds. A large block of `#` signs tells you when, and which phone it is.
 
 Several phones can be plugged in. They are handled one after the other, and one that fails does not stop the next. But only one phone at a time may be in mass storage mode, because nobody can tell which disk belongs to which phone. So before each command the test looks at all of them. If another phone is in that mode, it stops the life cycle of this one and tells you which phone to restart. If a phone is still in that mode when its life cycle ends, the whole test stops and the next phone is not touched.
 
