@@ -224,8 +224,11 @@ fn an_ffu_image_over_simple_io() {
 }
 
 /// Flashes an image of two packets over Simple IO and calls `trouble` with
-/// the bus after the first one.
-fn flash_with_trouble(trouble: impl Fn(&SimBus)) -> (Result<FlashReport, Error>, Vec<u64>) {
+/// the bus after the first one. Returns how much was written after each
+/// packet, and what the user was told.
+fn flash_with_trouble(
+    trouble: impl Fn(&SimBus),
+) -> (Result<FlashReport, Error>, Vec<u64>, Vec<String>) {
     let (mut lumia, bus, _) = lumia(LumiaProfile::default(), Mode::SimpleIo);
     let ffu = Ffu::new(Cursor::new(synthetic_ffu(20))).unwrap();
     let mut counted = Vec::new();
@@ -235,14 +238,23 @@ fn flash_with_trouble(trouble: impl Fn(&SimBus)) -> (Result<FlashReport, Error>,
         }
         counted.push(done);
     };
-    let result = lumia.flash_ffu(ffu, Some(&mut count), &mut SwitchOptions::default());
+    let mut said = Vec::new();
+    let mut say = |message: &str| said.push(message.to_owned());
+    let mut options = SwitchOptions {
+        progress: Some(&mut say),
+        ..SwitchOptions::default()
+    };
+    let result = lumia.flash_ffu(ffu, Some(&mut count), &mut options);
     assert_eq!(lumia.mode(), None);
-    (result, counted)
+    (result, counted, said)
 }
+
+const BROKE: &str =
+    "The connection to the phone broke. Waiting 30 seconds for the phone to come back...";
 
 #[test]
 fn a_flash_over_simple_io_goes_on_when_the_phone_is_back() {
-    let (result, counted) = flash_with_trouble(|bus| {
+    let (result, counted, said) = flash_with_trouble(|bus| {
         let phone = SimLumia::new(LumiaProfile::default(), Mode::SimpleIo);
         bus.plug("port-1", phone);
         // Another phone does not get in the way.
@@ -252,17 +264,19 @@ fn a_flash_over_simple_io_goes_on_when_the_phone_is_back() {
     result.unwrap();
     // It was restarted, so it wants everything again.
     assert_eq!(counted, [0x4_0000, 0x4_0000, 0x6_4000]);
+    assert_eq!(said, [BROKE, "The phone is back, the flash goes on..."]);
 }
 
 #[test]
 fn a_flash_over_simple_io_ends_when_the_phone_is_not_back() {
-    let (result, _) = flash_with_trouble(|bus| bus.unplug("port-1"));
+    let (result, _, said) = flash_with_trouble(|bus| bus.unplug("port-1"));
+    assert_eq!(said, [BROKE]);
     assert!(
         matches!(result, Err(Error::NoPhone { waited }) if waited == Duration::from_secs(30)),
         "{result:?}"
     );
 
-    let (result, _) = flash_with_trouble(|bus| {
+    let (result, ..) = flash_with_trouble(|bus| {
         let phone = SimLumia::new(LumiaProfile::default(), Mode::Normal);
         bus.plug("port-1", phone);
     });

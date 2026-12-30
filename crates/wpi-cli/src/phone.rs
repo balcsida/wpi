@@ -366,7 +366,8 @@ pub(crate) fn flash_ffu(args: &PhoneArgs, path: &Path) -> CliResult {
         let percentage = (done * 100).checked_div(total).unwrap_or(100);
         if last != Some(percentage) {
             last = Some(percentage);
-            print!("\rFlashing FFU... {percentage}%");
+            // The space is for a message that comes in the middle.
+            print!("\rFlashing FFU... {percentage}% ");
             // Nothing can be done about a console that does not take output.
             let _ = std::io::stdout().flush();
         }

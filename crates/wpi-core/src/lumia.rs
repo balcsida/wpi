@@ -11,8 +11,12 @@ use wpi_transport::TransportError;
 use crate::bus::Bus;
 use crate::error::Error;
 use crate::phone::{Mode, Phone};
-use crate::session::{LEAVE_TIMEOUT, Session};
+use crate::session::Session;
 use crate::switch::{SwitchOptions, switch_to};
+
+/// How long a phone gets to come back when its connection broke in the
+/// middle of a flash over Simple IO.
+const FLASH_RETURN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What flashing an FFU image left behind.
 #[derive(Debug, Clone)]
@@ -208,7 +212,7 @@ impl<B: Bus> Lumia<B> {
         options: &mut SwitchOptions<'_>,
     ) -> Result<FlashReport, Error> {
         if self.connect()? == Mode::SimpleIo {
-            return self.flash_over_simple_io(ffu, progress);
+            return self.flash_over_simple_io(ffu, progress, options);
         }
         let Phone::Flash(app) = self.switch_to(Mode::Flash, options)? else {
             unreachable!("switch_to gives the mode that was asked for");
@@ -237,21 +241,37 @@ impl<B: Bus> Lumia<B> {
         &mut self,
         ffu: Ffu<S>,
         progress: Option<&mut dyn FnMut(u64, u64)>,
+        options: &mut SwitchOptions<'_>,
     ) -> Result<FlashReport, Error> {
         let Some(Phone::SimpleIo(phone)) = self.phone.take() else {
             unreachable!("the caller looked at the mode");
         };
         let session = &mut self.session;
+        let mut say = |message: &str| {
+            if let Some(progress) = options.progress.as_deref_mut() {
+                progress(message);
+            }
+        };
         let mut lost = None;
         // Not the fast transfer: with that one a flash cannot go on after the
         // connection broke.
         let result = phone.flash_ffu(ffu, false, progress, |link| {
             // The phone cannot be opened again before this.
             drop(link);
-            back_in_simple_io(session).map_err(|error| {
-                lost = Some(error);
-                TransportError::Disconnected
-            })
+            say(&format!(
+                "The connection to the phone broke. Waiting {} seconds for the phone to come back...",
+                FLASH_RETURN_TIMEOUT.as_secs()
+            ));
+            match back_in_simple_io(session) {
+                Ok(link) => {
+                    say("The phone is back, the flash goes on...");
+                    Ok(link)
+                }
+                Err(error) => {
+                    lost = Some(error);
+                    Err(TransportError::Disconnected)
+                }
+            }
         });
         if let Some(error) = lost {
             return Err(error);
@@ -300,7 +320,7 @@ fn back_in_simple_io<B: Bus>(session: &mut Session<B>) -> Result<B::Link, Error>
     // A phone that was unplugged may stay in the list for a moment. When it
     // does not leave, only the connection broke.
     let _ = session.wait_until_gone(Duration::from_secs(1));
-    match session.connect(LEAVE_TIMEOUT)?.phone {
+    match session.connect(FLASH_RETURN_TIMEOUT)?.phone {
         Phone::SimpleIo(phone) => Ok(phone.into_inner()),
         other => Err(Error::WrongMode {
             wanted: Mode::SimpleIo,
