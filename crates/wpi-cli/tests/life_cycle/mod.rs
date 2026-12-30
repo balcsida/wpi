@@ -318,7 +318,6 @@ fn life_cycle(target: &Target<'_>) -> Vec<Step> {
         Step {
             name: ROOT_OFF,
             actions: vec![
-                // Says so too when a file could not be put back.
                 disk(
                     &["disable-root-access-on-phone", "--yes"],
                     vec![says("Root Access successfully disabled!")],
