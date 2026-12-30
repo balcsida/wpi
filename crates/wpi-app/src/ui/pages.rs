@@ -407,7 +407,7 @@ fn no_phone(state: &AppState) -> Vec<Card> {
             let ids = unique(state.devices.iter().map(|device| slug(&device.socket)));
             vec![card(
                 "choose-phone",
-                Some("Several phones are connected"),
+                Some(state.choice_reason()),
                 vec![
                     text(
                         "text",

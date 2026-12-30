@@ -367,6 +367,40 @@ fn of_two_phones_the_chosen_one_is_used() {
 }
 
 #[test]
+fn the_chosen_phone_is_waited_for_when_it_leaves() {
+    let bus = bus();
+    bus.plug("1", phone(DemoMode::Normal));
+    bus.plug("2", phone(DemoMode::Normal));
+    let (mut engine, events) = engine(&bus);
+    engine.handle(Request::Use("2".to_owned()));
+    assert_eq!(connected_mode(&take(&events)), Some(Mode::Normal));
+
+    bus.unplug("2");
+    engine.poll();
+    engine.poll();
+    let gone = take(&events);
+    assert!(gone.contains(&Event::Disconnected));
+    assert_eq!(connected_mode(&gone), None);
+
+    bus.plug("2", phone(DemoMode::Flash));
+    engine.poll();
+    assert_eq!(connected_mode(&take(&events)), Some(Mode::Flash));
+}
+
+#[test]
+fn an_operation_does_not_take_another_phone_than_the_chosen_one() {
+    let bus = bus();
+    bus.plug("1", phone(DemoMode::Normal));
+    let (mut engine, events) = engine(&bus);
+    engine.handle(Request::Use("2".to_owned()));
+    engine.handle(Request::Switch(Target::Mode(Mode::Flash)));
+    let events = take(&events);
+    assert!(!finished(&events).success);
+    assert_eq!(connected_mode(&events), None);
+    assert_eq!(bus.connections_opened(), 0);
+}
+
+#[test]
 fn the_partition_table_is_saved() {
     let folder = tempfile::tempdir().unwrap();
     let xml = folder.path().join("Partitions.xml");

@@ -243,4 +243,22 @@ final class LaunchTests: XCTestCase {
         XCTAssertEqual(AppArguments.parse(["--demo", "--demo-unlocked"]).problem, Texts.twoDemos)
         XCTAssertNotNil(AppArguments.parse(["--render"]).problem)
     }
+
+    func testTheArgumentsPassTheSocketOn() {
+        for given in [["--socket", "01:2.3"], ["--socket=01:2.3"]] {
+            let arguments = AppArguments.parse(given)
+            XCTAssertEqual(arguments, AppArguments(backendArguments: ["--socket", "01:2.3"], problem: nil))
+            XCTAssertEqual(arguments.launchArguments, ["--socket", "01:2.3", "--can-elevate"])
+            // A real phone, whose disk needs the permissions.
+            XCTAssertFalse(arguments.isDemo)
+        }
+        let both = AppArguments.parse(["--socket", "USB 1", "--demo"])
+        XCTAssertEqual(both.backendArguments, ["--demo", "--socket", "USB 1"])
+        XCTAssertTrue(both.isDemo)
+        XCTAssertTrue(AppArguments.parse(["--demo-unlocked"]).isDemo)
+        XCTAssertFalse(AppArguments.parse([]).isDemo)
+        for without in [["--socket"], ["--socket="], ["--socket", "--demo"]] {
+            XCTAssertEqual(AppArguments.parse(without).problem, Texts.noSocket)
+        }
+    }
 }

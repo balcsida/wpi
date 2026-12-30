@@ -49,14 +49,16 @@ where
     /// settings in memory. `notify` is called after every event, from the
     /// background thread, so that the interface can wake up and collect it.
     pub fn spawn(bus: B, notify: impl Fn() + Send + Sync + 'static) -> Self {
-        Self::spawn_with(bus, Environment::default(), notify)
+        Self::spawn_with(bus, Environment::default(), None, notify)
     }
 
     /// Starts the background thread on a bus, with the disks and the
-    /// settings of `environment`.
+    /// settings of `environment`. With a `socket` only the phone there is
+    /// used, from the first look at the bus on.
     pub fn spawn_with(
         bus: B,
         environment: Environment,
+        socket: Option<String>,
         notify: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (request_sender, request_receiver) = mpsc::channel::<Dispatch<B>>();
@@ -72,7 +74,10 @@ where
             .name("phone".to_owned())
             .spawn(move || {
                 let mut engine = Engine::with_environment(bus, sink, engine_environment);
-                engine.poll();
+                match socket {
+                    Some(socket) => engine.handle(Request::Use(socket)),
+                    None => engine.poll(),
+                }
                 loop {
                     match request_receiver.recv_timeout(POLL_EVERY) {
                         Ok(Dispatch::Request(request)) => engine.handle(request),

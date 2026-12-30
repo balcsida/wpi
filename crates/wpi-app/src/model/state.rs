@@ -114,7 +114,8 @@ impl Screen {
 pub enum Connection {
     /// No phone is plugged in, or none in a mode this tool knows.
     NoPhone,
-    /// Several phones are plugged in and the user has not chosen one.
+    /// Several phones are plugged in and the user has not chosen one, or
+    /// the chosen one is away and another one is there.
     Choose,
     /// A phone is connected and its mode is known.
     Connected {
@@ -357,6 +358,8 @@ pub struct AppState {
     pub devices: Vec<BusDevice>,
     /// The phone that is worked with.
     pub connection: Connection,
+    /// The socket of the phone the user chose; no other is used by itself.
+    pub chosen: Option<String>,
     /// What the Info screen shows, once it was read.
     pub info: Option<InfoPage>,
     /// What the program is doing.
@@ -406,6 +409,8 @@ pub struct AppState {
     /// a phone in a mode that does not tell its product type. Set by the
     /// caller from what was saved.
     pub known_phones: KnownPhones,
+    /// The socket of the phone that was connected last.
+    last_socket: Option<String>,
     /// The preferences changed and are not saved yet.
     preferences_changed: bool,
     /// The known phones changed and are not saved yet.
@@ -456,6 +461,7 @@ impl AppState {
             demo: false,
             devices: Vec::new(),
             connection: Connection::NoPhone,
+            chosen: None,
             info: None,
             activity: Activity::Idle,
             requests_to_user: 0,
@@ -478,6 +484,7 @@ impl AppState {
             raw_access: RawAccess::Unknown,
             can_elevate: false,
             known_phones: KnownPhones::default(),
+            last_socket: None,
             preferences_changed: false,
             known_phones_changed: false,
             pending: Vec::new(),
@@ -629,6 +636,28 @@ impl AppState {
         }
     }
 
+    /// The connection while no phone is used.
+    fn without_a_phone(&self) -> Connection {
+        let others_only = self
+            .chosen
+            .as_ref()
+            .is_some_and(|chosen| self.devices.iter().any(|device| device.socket != *chosen));
+        if self.devices.len() > 1 || others_only {
+            Connection::Choose
+        } else {
+            Connection::NoPhone
+        }
+    }
+
+    /// Why a phone has to be chosen, for [`Connection::Choose`].
+    pub(crate) fn choice_reason(&self) -> &'static str {
+        if self.devices.len() > 1 {
+            "Several phones are connected"
+        } else {
+            "The chosen phone is not connected, another one is"
+        }
+    }
+
     fn take_event(&mut self, event: Event) {
         match event {
             Event::Bus(devices) => {
@@ -645,13 +674,7 @@ impl AppState {
                             .devices
                             .iter()
                             .any(|other| other.is_same_connection(device)) => {}
-                    _ => {
-                        self.connection = if self.devices.len() > 1 {
-                            Connection::Choose
-                        } else {
-                            Connection::NoPhone
-                        };
-                    }
+                    _ => self.connection = self.without_a_phone(),
                 }
             }
             Event::BusFailed(error) => {
@@ -670,6 +693,11 @@ impl AppState {
                 {
                     self.lumiadb.fill_from_phone(Some(&product_type), None);
                 }
+                // What decides about an unlock was read from another phone.
+                let before = self.last_socket.replace(device.socket.clone());
+                if before.is_some_and(|before| before != device.socket) {
+                    self.unlock.facts = None;
+                }
                 self.connection = Connection::Connected { device, mode };
                 self.info = None;
             }
@@ -686,11 +714,7 @@ impl AppState {
             }
             Event::Disconnected => {
                 self.write_log(Severity::Info, "Phone disconnected");
-                self.connection = if self.devices.len() > 1 {
-                    Connection::Choose
-                } else {
-                    Connection::NoPhone
-                };
+                self.connection = self.without_a_phone();
                 self.info = None;
             }
             Event::Info(page) => {
@@ -879,7 +903,10 @@ impl AppState {
                 self.disclaimer_open = true;
                 None
             }
-            Command::UsePhone(socket) => Some(Request::Use(socket)),
+            Command::UsePhone(socket) => {
+                self.chosen = Some(socket.clone());
+                Some(Request::Use(socket))
+            }
             Command::Refresh => Some(Request::RefreshInfo),
             Command::Switch(target) => {
                 let offered = self.mode_screen().is_some_and(|screen| {
@@ -1101,6 +1128,7 @@ impl AppState {
     pub fn phone_summary(&self) -> String {
         match &self.connection {
             Connection::NoPhone => "No phone connected".to_owned(),
+            Connection::Choose if self.devices.len() == 1 => self.choice_reason().to_owned(),
             Connection::Choose => format!(
                 "{} phones connected: choose the one to work with",
                 self.devices.len()
@@ -1251,7 +1279,17 @@ mod tests {
             mode: Mode::Normal,
         });
         assert_eq!(state.mode(), Some(Mode::Normal));
+        // The other phone is not taken by itself, so it is offered.
         state.apply(Event::Bus(vec![device("1", 0x0661)]));
+        assert_eq!(state.connection, Connection::Choose);
+        assert_eq!(
+            state.phone_summary(),
+            "The chosen phone is not connected, another one is"
+        );
+        // The chosen one is back, or nothing is there.
+        state.apply(Event::Bus(vec![device("2", 0x0661)]));
+        assert_eq!(state.connection, Connection::NoPhone);
+        state.apply(Event::Bus(Vec::new()));
         assert_eq!(state.connection, Connection::NoPhone);
     }
 

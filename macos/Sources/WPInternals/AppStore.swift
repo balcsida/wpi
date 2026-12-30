@@ -112,8 +112,8 @@ final class AppStore {
     /// disk of a phone it asks for the permissions first, before a phone is
     /// switched to mass storage mode for nothing.
     func launch() {
-        // The demo has arguments, and its disk is in memory.
-        guard arguments.problem == nil, arguments.backendArguments.isEmpty, locateBackend().exists,
+        // The disk of the demo is in memory.
+        guard arguments.problem == nil, !arguments.isDemo, locateBackend().exists,
             !Platform.mayOpenDisks
         else {
             start()

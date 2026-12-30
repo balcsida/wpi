@@ -155,9 +155,12 @@ public enum Texts {
     /// Two demo arguments.
     public static let twoDemos = "Only one of --demo and --demo-unlocked can be given."
 
+    /// `--socket` without a socket.
+    public static let noSocket = "--socket needs a socket, as `wpi devices` shows it."
+
     /// An argument that is not known.
     public static func unknownArgument(_ argument: String) -> String {
-        "The argument \(argument) is not known. The app takes --demo or --demo-unlocked."
+        "The argument \(argument) is not known. The app takes --demo, --demo-unlocked and --socket."
     }
 
     // MARK: For a developer

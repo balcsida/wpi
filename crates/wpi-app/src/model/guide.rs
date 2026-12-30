@@ -314,10 +314,12 @@ impl AppState {
                 }
             }
             Connection::Choose => {
-                card.headline = format!(
-                    "{} phones are connected. This program works with one at a time.",
-                    self.devices.len()
-                );
+                card.headline = match self.devices.len() {
+                    1 => format!("{}.", self.choice_reason()),
+                    count => format!(
+                        "{count} phones are connected. This program works with one at a time."
+                    ),
+                };
                 card.lines.push("Choose the one to work with.".to_owned());
                 for device in &self.devices {
                     card.buttons.push(

@@ -15,9 +15,9 @@ use wpi_app::model::assistant::{DISK_NEEDS_FULL_ACCESS, POINT_OF_NO_EASY_RETURN,
 use wpi_app::model::guide::{FIND_ON_LUMIADB, nav_label, navigation};
 use wpi_app::model::unlock::READING_TITLE;
 use wpi_app::model::{
-    AppState, AssistantBody, AssistantCommand, Button, CheckItem, CheckLine, Command, Disks, Does,
-    DonorSearch, Downloads, Engine, Environment, Event, FfuCheck, FileChoice, LineState,
-    LumiadbCommand, LumiadbEvent, LumiadbRequest, Outcome, PageCommand, Preferences,
+    AppState, AssistantBody, AssistantCommand, Button, CheckItem, CheckLine, Command, Connection,
+    Disks, Does, DonorSearch, Downloads, Engine, Environment, Event, FfuCheck, FileChoice,
+    LineState, LumiadbCommand, LumiadbEvent, LumiadbRequest, Outcome, PageCommand, Preferences,
     PreferencesFile, Request, Screen, Settings, Sink, Stage, Task, UiMode, UnlockFacts, Worker,
 };
 use wpi_core::sim::{EndlessWait, SimBus};
@@ -113,6 +113,28 @@ fn click(state: &mut AppState, button: &Button) -> Option<Request> {
 
 fn assistant(state: &mut AppState, command: AssistantCommand) -> Option<Request> {
     state.command(Command::Assistant(command))
+}
+
+#[test]
+fn what_was_read_from_one_phone_is_not_used_for_another() {
+    let mut state = read(facts(true, true));
+    let Connection::Connected { device, mode } = state.connection.clone() else {
+        panic!("no phone: {:?}", state.connection);
+    };
+    let other = wpi_core::BusDevice {
+        socket: "USB 2".to_owned(),
+        ..device.clone()
+    };
+    // The phone restarts while the other one is there.
+    state.apply(Event::Bus(vec![other.clone()]));
+    state.apply(Event::Connected { device, mode });
+    assert!(state.unlock.facts.is_some());
+
+    state.apply(Event::Connected {
+        device: other,
+        mode,
+    });
+    assert_eq!(state.unlock.facts, None);
 }
 
 // ---------------------------------------------------------------------------
@@ -752,7 +774,7 @@ impl Rig {
                 .with_downloads(Downloads::with(client, hosts, folder.path()));
         Rig {
             state: AppState::new(true),
-            worker: Worker::spawn_with(bus, environment, || {}),
+            worker: Worker::spawn_with(bus, environment, None, || {}),
             _folder: folder,
         }
     }

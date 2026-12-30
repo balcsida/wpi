@@ -49,7 +49,7 @@ where
     O: DiskOpener,
 {
     lumia.switch_to(Mode::MassStorage, options)?;
-    let disk = wait_for_phone_disk(lumia.session_mut().bus_mut(), opener, disk_timeout)?;
+    let disk = wait_for_phone_disk(lumia.session_mut(), opener, disk_timeout)?;
     let mut storage = disk.open(opener, Access::Read)?;
     let report = run(&mut storage, job, events)?;
     Ok(PhoneReport {

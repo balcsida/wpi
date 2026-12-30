@@ -158,6 +158,13 @@ pub enum Error {
     #[error("the phone has no partition {0}")]
     MissingPartition(&'static str),
 
+    /// Another phone is in mass storage mode, so that its disk could be
+    /// taken for the disk of the phone that is meant.
+    #[error(
+        "another phone is in mass storage mode, and the disks of two phones cannot be told apart; unplug the other phone or restart it"
+    )]
+    OtherPhoneDisk,
+
     /// The disk of a phone in mass storage mode did not show up on this
     /// computer in time. The source says what the last look found.
     #[error("the disk of the phone did not show up within {} s: {source}", .waited.as_secs())]

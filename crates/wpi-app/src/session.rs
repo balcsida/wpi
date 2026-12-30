@@ -39,6 +39,8 @@ pub struct Options {
     /// The page to open on (`--screen`): the copy that the front end
     /// starts with administrator rights opens where the user was.
     pub screen: Option<Screen>,
+    /// The socket of the phone to use and no other (`--socket`).
+    pub socket: Option<String>,
 }
 
 /// The name of a page in `--screen`, such as `enable_root_access`.
@@ -89,6 +91,9 @@ pub enum ArgumentError {
     /// An argument that is not known.
     #[error("Unknown argument: {0}. Try --help.")]
     Unknown(String),
+    /// `--socket` was given without a socket.
+    #[error("--socket needs a socket, as `wpi devices` shows it.")]
+    NoSocket,
 }
 
 impl Options {
@@ -101,6 +106,7 @@ impl Options {
             disclaimer_accepted: false,
             can_elevate: false,
             screen: None,
+            socket: None,
         }
     }
 
@@ -113,16 +119,19 @@ impl Options {
             disclaimer_accepted: false,
             can_elevate: false,
             screen: None,
+            socket: None,
         }
     }
 
     /// The options that the arguments of a program ask for, without the
-    /// name of the program: `--demo`, `--demo-unlocked` and `--screen`.
+    /// name of the program: `--demo`, `--demo-unlocked`, `--socket` and
+    /// `--screen`.
     pub fn from_arguments(
         arguments: impl IntoIterator<Item = String>,
     ) -> Result<Self, ArgumentError> {
         let mut options = None;
         let mut screen = None;
+        let mut socket = None;
         let mut arguments = arguments.into_iter();
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
@@ -136,19 +145,31 @@ impl Options {
                             .ok_or_else(|| ArgumentError::Unknown(format!("--screen {name}")))?,
                     );
                 }
-                _ => match argument.strip_prefix("--screen=") {
-                    Some(name) => {
+                "--socket" => socket = Some(arguments.next().unwrap_or_default()),
+                _ => {
+                    if let Some(name) = argument.strip_prefix("--screen=") {
                         screen = Some(
                             screen_of(name)
                                 .ok_or_else(|| ArgumentError::Unknown(argument.clone()))?,
                         );
+                    } else if let Some(name) = argument.strip_prefix("--socket=") {
+                        socket = Some(name.to_owned());
+                    } else {
+                        return Err(ArgumentError::Unknown(argument));
                     }
-                    None => return Err(ArgumentError::Unknown(argument)),
-                },
+                }
             }
+        }
+        // `--socket --demo` forgot the socket; it must not open a real phone.
+        if socket
+            .as_ref()
+            .is_some_and(|socket| socket.is_empty() || socket.starts_with("--"))
+        {
+            return Err(ArgumentError::NoSocket);
         }
         let mut options = options.unwrap_or_else(Options::system);
         options.screen = screen;
+        options.socket = socket;
         Ok(options)
     }
 
@@ -157,6 +178,8 @@ impl Options {
         "  --demo           Work with a simulated Lumia instead of the USB bus.\n  \
          --demo-unlocked  The same, with a Lumia whose boot loader security is off, so that it \
          goes to Mass Storage mode.\n  \
+         --socket SOCKET  Use only the phone in this socket, when more than one is plugged in. \
+         `wpi devices` shows the sockets.\n  \
          --screen PAGE    Open on this page, such as enable_root_access. The copy that is \
          started with administrator rights uses it."
     }
@@ -215,7 +238,8 @@ impl Session {
     /// whenever there is something new; the front end then calls
     /// [`poll`](Self::poll) on its own thread.
     ///
-    /// Without [`Options::demo`] this opens the phone that is plugged in.
+    /// Without [`Options::demo`] this opens the phone that is plugged in,
+    /// or the one in [`Options::socket`].
     pub fn start(options: Options, wake: impl Fn() + Send + Sync + 'static) -> Self {
         match options.demo {
             Some(Demo { unlocked }) => {
@@ -251,7 +275,8 @@ impl Session {
         state.can_elevate = options.can_elevate;
         let phones = KnownPhonesFile::next_to(&options.preferences);
         state.known_phones = phones.load();
-        let worker = Worker::spawn_with(bus, environment, wake);
+        state.chosen = options.socket.clone();
+        let worker = Worker::spawn_with(bus, environment, options.socket, wake);
         if let Some(screen) = options.screen
             && let Some(request) = state.command(Command::Navigate(screen))
         {

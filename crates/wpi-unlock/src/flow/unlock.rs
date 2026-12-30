@@ -175,6 +175,7 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
     // What steps 3 and 4 need is checked before step 1 changes the boot
     // configuration: a failure there leaves the phone half unlocked.
     if spec_b || sbl3_engineering {
+        run.t.session_mut().refuse_other_phone_disk()?;
         problems.extend(super::preflight::raw_access_problem(opener));
     }
     // Only a Spec B phone with a secure boot loader goes to mass storage

@@ -498,8 +498,10 @@ impl AppState {
                 line.explanation = format!("{name}. It is {}.", mode_in_words(*mode));
             }
             Connection::Choose => {
-                line.explanation =
-                    "Several phones are connected. Choose the one to work with on Home.".to_owned();
+                line.explanation = format!(
+                    "{}. Choose the one to work with on Home.",
+                    self.choice_reason()
+                );
                 line.buttons.push(Button::go("Home", Screen::Home));
             }
             Connection::Failed { error, .. } => {
