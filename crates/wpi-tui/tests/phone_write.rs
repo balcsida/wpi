@@ -81,6 +81,8 @@ impl<'a> Driver<'a> {
         // Nothing of a test goes to the service for flashing profiles: the
         // app tells nothing, and what it asks for ends at a closed port.
         env.push(("ALL_PROXY".to_owned(), "http://127.0.0.1:9".to_owned()));
+        // One of the tester would lead around that port.
+        env.push(("NO_PROXY".to_owned(), String::new()));
         settle(&env)
             .map_err(|error| error.to_string())
             .and_then(|settings| {
