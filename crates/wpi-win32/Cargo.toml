@@ -57,6 +57,7 @@ path = "tests/windows.rs"
 harness = false
 
 [dev-dependencies]
+wpi-phone-report.workspace = true
 # The fixtures of wpi-app are JSON frames.
 serde_json.workspace = true
 # The pictures of the window tests.

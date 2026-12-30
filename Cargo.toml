@@ -18,6 +18,7 @@ wpi-uefi = { path = "crates/wpi-uefi" }
 wpi-qcom-image = { path = "crates/wpi-qcom-image" }
 wpi-patch = { path = "crates/wpi-patch" }
 wpi-test-oracle = { path = "crates/wpi-test-oracle" }
+wpi-phone-report = { path = "crates/wpi-phone-report" }
 wpi-transport = { path = "crates/wpi-transport" }
 wpi-usb = { path = "crates/wpi-usb" }
 wpi-core = { path = "crates/wpi-core" }

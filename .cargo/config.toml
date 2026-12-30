@@ -1,0 +1,9 @@
+# `cargo phone-tests` runs the tour of each interface on the real phones that are
+# plugged in, one test binary after the other. `cargo phone-report` makes a
+# table of their results. `cargo phone-write-tests` ERASES the listed phones; a
+# debug build would need an hour for the backup of one with 32 GB. See "Tests on
+# a real phone" in README.md.
+[alias]
+phone-tests = "test --locked --no-fail-fast -p wpi-cli -p wpi-tui -p wpi-gtk -p wpi-win32 -p wpi-app --test phone --test windows -- --ignored --nocapture --test-threads=1"
+phone-write-tests = "test --release --locked -p wpi-cli --test phone_write -- --ignored --nocapture --test-threads=1"
+phone-report = "run --locked --quiet -p wpi-phone-report --"
