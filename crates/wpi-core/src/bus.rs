@@ -264,10 +264,22 @@ impl Bus for UsbBus {
         // A phone in mass storage mode speaks no protocol of its own; what
         // there is to open is its diagnostic channel, which takes the
         // packets that make it restart (see `switch::MassStorageDiagnostic`).
-        let link = if device.mode == PhoneMode::MassStorage {
-            phone.open_diagnostic()?
+        let opened = if device.mode == PhoneMode::MassStorage {
+            phone.open_diagnostic()
         } else {
-            phone.open()?
+            phone.open()
+        };
+        let link = match opened {
+            Ok(link) => link,
+            // A phone that leaves while it is opened fails in a way of its
+            // own on each system. What counts is that it is not there any more.
+            Err(error) => {
+                self.scan()?;
+                if self.seen.iter().any(|(summary, _)| summary == device) {
+                    return Err(error.into());
+                }
+                return Err(BusError::Gone(device.describe()));
+            }
         };
         self.last_link = Some(link.description().to_owned());
         Ok(link)
