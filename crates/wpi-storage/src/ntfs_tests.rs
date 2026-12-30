@@ -870,6 +870,7 @@ const COMPACT: &str = r"Windows\System32\compact.dll";
 const TINY: &str = r"Windows\System32\tiny.dll";
 const LZX_FILE: &str = r"Windows\System32\lzx.dll";
 const BROKEN: &str = r"Windows\System32\broken.dll";
+const THIN: &str = r"Windows\thin.dll";
 
 /// The chunks of a file that Windows stores compressed, as they are stored
 /// and as they are read: two that are packed, one that did not get smaller,
@@ -908,6 +909,9 @@ fn compact_builder() -> (NtfsBuilder, u64) {
     builder.packed_file(system32, "lzx.dll", size, LZX, spec);
     let spec = FileSpec::contiguous(&[0u8; 0x900]);
     builder.packed_file(system32, "broken.dll", size, XPRESS4K, spec);
+    // One whose packed content is marked as sparse.
+    let spec = FileSpec::contiguous(&packed).flags(SPARSE);
+    builder.packed_file(windows, "thin.dll", size, XPRESS4K, spec);
     (builder, compact)
 }
 
@@ -1081,4 +1085,23 @@ fn a_compressed_file_that_cannot_be_patched_is_refused() {
     assert!(matches!(storage_error(&error), Error::NtfsCorrupt { .. }));
 
     assert_eq!(image_of(target), image);
+
+    // Packed content that is marked as sparse is read, but does not move.
+    let (builder, record) = compact_builder();
+    let image = builder.build();
+    let mut target = open(image.clone());
+    assert_eq!(target.read(THIN).unwrap(), compact_chunks().1.concat());
+    let error = target.write_at(THIN, 0x10, &NEW).unwrap_err();
+    assert_eq!(reason(error), "its packed content is stored sparse");
+    assert_eq!(image_of(target), image);
+
+    // A map that does not show the clusters of the file as in use is not
+    // trusted with new ones.
+    let (_, clusters) = packed_stream_of(&image, record);
+    let mut damaged = image.clone();
+    damaged[MAP_CLUSTER as usize * CLUSTER + clusters[1] as usize / 8] &= !(1 << (clusters[1] % 8));
+    let mut target = open(damaged.clone());
+    let error = target.write_at(COMPACT, 0x10, &NEW).unwrap_err();
+    assert!(matches!(storage_error(&error), Error::NtfsCorrupt { .. }));
+    assert_eq!(image_of(target), damaged);
 }

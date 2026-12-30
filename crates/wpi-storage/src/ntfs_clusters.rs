@@ -23,7 +23,11 @@ impl Volume {
     /// content. The new clusters are taken and filled first, then the record
     /// of the file names them, and only then the old ones are given back.
     /// When the writing stops half way, clusters stay taken that no file
-    /// uses. Windows finds those when it checks the volume.
+    /// uses. They are lost until the volume is checked, with `chkdsk /f`.
+    ///
+    /// Nothing is written when the stream cannot move: [`Error::PackedWrite`]
+    /// tells why. A map that does not show the clusters of the stream as in
+    /// use is not trusted with new ones.
     pub(crate) fn replace_stream<T: Read + Write + Seek>(
         &self,
         fs: &mut T,
@@ -42,6 +46,10 @@ impl Volume {
         let [record_position] = stream.records[..] else {
             return Err(refuse("its packed content is spread over several records"));
         };
+        // A sparse stream counts its clusters in a way of its own.
+        if stream.layout.sparse {
+            return Err(refuse("its packed content is stored sparse"));
+        }
         let cluster_size = u64::from(self.ntfs.cluster_size());
         let flush = |fs: &mut T| {
             fs.flush()
@@ -59,9 +67,33 @@ impl Volume {
         let FileStorage::Clusters { extents: map_runs } = &map.layout.storage else {
             return Err(no_map());
         };
+        let damaged_map = || Error::corrupt(0, "the map of the clusters of the volume is damaged");
+        if map.layout.sparse || map.layout.initialized_size != map.layout.size {
+            return Err(damaged_map());
+        }
         let mut bits = read_range(fs, &map, "$Bitmap", 0, map.layout.size as usize)?;
         let clusters = (self.ntfs.size() / cluster_size).min(bits.len() as u64 * 8);
         let needed = (content.len() as u64).div_ceil(cluster_size);
+
+        // The map has to show the boot sector and the clusters that the
+        // stream has now as in use.
+        let old: Vec<(u64, u64)> = extents
+            .iter()
+            .filter_map(|extent| {
+                Some((
+                    extent.volume_offset? / cluster_size,
+                    extent.len / cluster_size,
+                ))
+            })
+            .collect();
+        let in_use = |cluster: u64| {
+            let byte = bits.get((cluster / 8) as usize);
+            cluster < clusters && byte.is_some_and(|byte| byte & 1 << (cluster % 8) != 0)
+        };
+        let mut known = old.iter().flat_map(|(first, count)| *first..first + count);
+        if !in_use(0) || !known.all(in_use) {
+            return Err(damaged_map());
+        }
         // shortcut: the new content goes to one run of clusters, so a volume
         // whose free room is in small pieces is refused. Use several runs
         // when a real phone runs into that.
@@ -88,7 +120,10 @@ impl Volume {
                 *byte = if used { *byte | bit } else { *byte & !bit };
             }
             let changed = (first / 8) as usize..(first + count).div_ceil(8) as usize;
-            write_range(fs, map_runs, changed.start as u64, &bits[changed]).map(|_| ())
+            match write_range(fs, map_runs, changed.start as u64, &bits[changed])? {
+                None => Ok(()),
+                Some(_) => Err(damaged_map()),
+            }
         };
         mark(fs, first, needed, true)?;
 
@@ -103,10 +138,8 @@ impl Volume {
         record.write(fs)?;
         flush(fs)?;
 
-        for extent in extents {
-            if let Some(offset) = extent.volume_offset {
-                mark(fs, offset / cluster_size, extent.len / cluster_size, false)?;
-            }
+        for (first, count) in old {
+            mark(fs, first, count, false)?;
         }
         flush(fs)
     }
