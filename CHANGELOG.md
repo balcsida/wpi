@@ -10,7 +10,7 @@ What changed in each release, newest first. The notes of the releases before the
 - The macOS app asks for administrator rights when it starts and guides you to Full Disk Access.
 - Downloads use the proxy of the system settings, also with a PAC script, and trust the certificates of the system. On Linux a PAC script needs JavaScriptCoreGTK.
 - The apps share how a custom flash went and look up the profiles that others shared. Sharing can be turned off on the Download page.
-- `wpi` shares and looks up flashing profiles too. `wpi sharing off` turns the sharing off, also for the apps, and with `WPI_NO_SHARING=1` a run does neither.
+- `wpi` shares and looks up flashing profiles too. `wpi sharing off` turns the sharing off, also for the apps, and with `WPI_NO_SHARING=1` a run does neither. On Linux, `sudo wpi` has a setting of its own: turn it off with `sudo wpi sharing off`.
 - The shared profiles that were confirmed are in the built-in list.
 - `macos/run.sh` builds and starts the macOS app. `bundle.sh` signs it with the certificate in `CODESIGN_IDENTITY`.
 - `install.sh` in the Linux archive installs the programs and the udev rule.
