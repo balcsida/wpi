@@ -63,6 +63,7 @@ impl Settings {
             .env_remove("SUDO_USER")
             .env("ALLUSERSPROFILE", root)
             .env("APPDATA", root.join("AppData"))
+            .env("LOCALAPPDATA", root.join("LocalAppData"))
             .env("HOME", root)
             .env("XDG_CONFIG_HOME", root.join("config"))
             .env("XDG_DATA_HOME", root.join("data"));

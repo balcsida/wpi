@@ -77,6 +77,7 @@ impl Tour {
         let env = vec![
             ("ALLUSERSPROFILE".to_owned(), place("all")),
             ("APPDATA".to_owned(), place("AppData")),
+            ("LOCALAPPDATA".to_owned(), place("LocalAppData")),
             ("HOME".to_owned(), place("home")),
             ("XDG_CONFIG_HOME".to_owned(), place("config")),
             ("XDG_DATA_HOME".to_owned(), place("data")),
