@@ -14,9 +14,13 @@
 //! When the connection breaks, the phone keeps the packets that it has and
 //! drops the one that was coming in. Asked for its id it says how far it got,
 //! and it goes on when the command that started the transfer comes again.
+//!
+//! The newer boot loader also knows a fast transfer. Its packets are larger,
+//! are not checked and get no answer.
 
 use std::fmt;
 use std::io::{Read, Seek, SeekFrom};
+use std::mem;
 use std::thread;
 use std::time::Duration;
 
@@ -28,6 +32,9 @@ use crate::{DeviceId, Error, SimpleIo, SioOpcode, read_prefixed_string};
 
 /// Bytes of data in a packet.
 const PACKET_DATA_SIZE: usize = 0x4_0000;
+
+/// Most bytes of data in a packet of a fast transfer.
+const MAX_PACKET_DATA_SIZE: usize = 0x80_0000;
 
 /// What follows the data of a packet: its length, the number of the packet
 /// and a checksum over everything before it.
@@ -49,6 +56,9 @@ const ID_ATTEMPTS: u32 = 3;
 
 /// How long to wait for what the phone says when it gives up a transfer.
 const MESSAGE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long to look for such a message after each packet of a fast transfer.
+const POLL_TIMEOUT: Duration = Duration::from_millis(1);
 
 /// How long a transfer may take that only gets the phone out of a packet.
 const JUNK_TIMEOUT: Duration = Duration::from_millis(100);
@@ -162,14 +172,63 @@ fn logged_error(line: &[u8]) -> Option<FlashError> {
     (level <= ERROR_LEVEL).then_some(FlashError { code, text })
 }
 
+/// How a transfer goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Flow {
+    /// Bytes of data in a packet.
+    data_size: usize,
+    /// Size of the transfers that a packet is cut into.
+    transfer_size: usize,
+    /// Whether the phone takes the packets without a check and without an
+    /// answer. It only says something when it gives up.
+    fast: bool,
+}
+
+impl Flow {
+    const NORMAL: Self = Self {
+        data_size: PACKET_DATA_SIZE,
+        transfer_size: TRANSFER_SIZE,
+        fast: false,
+    };
+
+    /// What Microsoft's library takes for a phone that knows the compatible
+    /// fast transfer. Such a phone is not asked.
+    const COMPATIBLE: Self = Self {
+        data_size: MAX_PACKET_DATA_SIZE,
+        transfer_size: 8_388_600,
+        fast: true,
+    };
+
+    /// Reads what the phone answers to the start of a fast transfer: the
+    /// length of the answer and the two sizes.
+    fn parse(answer: &[u8]) -> Result<Self, Error> {
+        let number = |at| le::read_u32(answer, at).map_err(|_| Error::BadAnswer);
+        let flow = Self {
+            transfer_size: number(5)? as usize,
+            data_size: number(9)? as usize,
+            fast: true,
+        };
+        let makes_sense = answer.first() == Some(&u8::from(SioOpcode::DeviceParams))
+            && number(1)? == 13
+            && flow.transfer_size >= TRANSFER_SIZE
+            && (PACKET_DATA_SIZE..=MAX_PACKET_DATA_SIZE).contains(&flow.data_size)
+            && flow.data_size.is_multiple_of(PACKET_DATA_SIZE);
+        makes_sense.then_some(flow).ok_or(Error::BadAnswer)
+    }
+}
+
 /// Fills up a packet that has `length` bytes of data.
-fn seal(packet: &mut [u8], length: usize, number: u32) {
+fn seal(packet: &mut [u8], length: usize, number: u32, with_checksum: bool) {
     let checksum_at = packet.len() - 4;
     let (data, trailer) = packet.split_at_mut(packet.len() - PACKET_TRAILER_SIZE);
     data[length..].fill(0);
     trailer[..4].copy_from_slice(&(length as u32).to_le_bytes());
     trailer[4..8].copy_from_slice(&number.to_le_bytes());
-    let checksum = checksum::crc32(&packet[..checksum_at]);
+    let checksum = if with_checksum {
+        checksum::crc32(&packet[..checksum_at])
+    } else {
+        0
+    };
     packet[checksum_at..].copy_from_slice(&checksum.to_le_bytes());
 }
 
@@ -210,6 +269,11 @@ impl<T: Transport> SimpleIo<T> {
     /// Flashes an FFU image. This erases the phone, and the phone restarts
     /// afterwards.
     ///
+    /// With `fast` the packets go out without a checksum and nobody waits for
+    /// an answer to them, if the phone knows that. The phone still checks the
+    /// hashes of the image. A fast transfer cannot go on after the connection
+    /// broke, so a normal one starts again from the beginning.
+    ///
     /// `progress` is called after every packet with the number of bytes that
     /// the phone has and the size of the image.
     ///
@@ -224,6 +288,7 @@ impl<T: Transport> SimpleIo<T> {
     pub fn flash_ffu<S: ImageSource>(
         mut self,
         ffu: Ffu<S>,
+        mut fast: bool,
         mut progress: Option<&mut dyn FnMut(u64, u64)>,
         mut reconnect: impl FnMut(T) -> Result<T, TransportError>,
     ) -> Result<(), Error> {
@@ -244,10 +309,16 @@ impl<T: Transport> SimpleIo<T> {
             }
         };
 
-        let phone = self.get_ready()?;
+        let mut phone = self.get_ready()?;
+        if fast {
+            // It has to be asked many times before it says that it knows the
+            // fast transfer.
+            phone = self.id_v2()?;
+            fast = phone.supports_fast_flash || phone.supports_compat_fast_flash;
+        }
         let mut furthest = 0;
         let mut reconnects = 0;
-        let mut result = self.send(&mut image, &mut report);
+        let mut result = self.send(&phone, &mut image, fast, &mut report);
         while let Err(Error::BadConnection(error)) = result {
             if image.done > furthest {
                 furthest = image.done;
@@ -258,29 +329,63 @@ impl<T: Transport> SimpleIo<T> {
             }
             reconnects += 1;
             self.transport = reconnect(self.transport).map_err(Error::BadConnection)?;
-            result = self.go_on(&phone, &mut image, &mut report);
+            result = self.go_on(&phone, &mut image, mem::take(&mut fast), &mut report);
         }
-        result?;
-
         // The phone has everything, so there is nothing to go on with when
-        // the connection breaks here.
-        if self.wants_next()? {
-            Ok(())
-        } else {
-            Err(Error::BadAnswer)
-        }
+        // the connection breaks from here on.
+        self.finish(result?)
     }
 
     /// Starts the transfer of an image, or goes on with it, and sends what
     /// the phone does not have.
     fn send<S: Read + Seek>(
         &mut self,
+        phone: &DeviceId,
         image: &mut Outgoing<S>,
+        fast: bool,
         progress: &mut dyn FnMut(u64, u64),
-    ) -> Result<(), Error> {
+    ) -> Result<Flow, Error> {
         self.set_limit(FLASH_TIMEOUT)?;
-        self.command(SioOpcode::Flash)?;
-        self.send_packets(image, progress)
+        let flow = if fast {
+            self.start_fast(phone)?
+        } else {
+            self.command(SioOpcode::Flash)?;
+            Flow::NORMAL
+        };
+        self.send_packets(flow, image, progress)?;
+        Ok(flow)
+    }
+
+    fn start_fast(&mut self, phone: &DeviceId) -> Result<Flow, Error> {
+        self.command(SioOpcode::FastFlash)?;
+        if !phone.supports_fast_flash {
+            return Ok(Flow::COMPATIBLE);
+        }
+        let mut cause = None;
+        loop {
+            let answer = self.read(TRANSFER_SIZE)?;
+            match Message::parse(&answer) {
+                Message::Log(error) => cause = cause.or(error),
+                Message::Error => return Err(Error::Flash(cause.unwrap_or_default())),
+                _ => return Flow::parse(&answer),
+            }
+        }
+    }
+
+    /// Waits for the end of a transfer that went out completely.
+    fn finish(&mut self, flow: Flow) -> Result<(), Error> {
+        if !flow.fast {
+            return if self.wants_next()? {
+                Ok(())
+            } else {
+                Err(Error::BadAnswer)
+            };
+        }
+        // When all is well the phone says nothing and restarts.
+        match self.look_for_error(FLASH_TIMEOUT) {
+            Err(Error::BadConnection(_)) => Ok(()),
+            result => result,
+        }
     }
 
     /// Goes on with the transfer of an image over a new connection.
@@ -288,10 +393,15 @@ impl<T: Transport> SimpleIo<T> {
         &mut self,
         phone: &DeviceId,
         image: &mut Outgoing<S>,
+        was_fast: bool,
         progress: &mut dyn FnMut(u64, u64),
-    ) -> Result<(), Error> {
+    ) -> Result<Flow, Error> {
         self.say_hello()?;
         self.clear_junk();
+        if was_fast {
+            // It would take the start of a normal transfer for an error.
+            self.cancel_transfer()?;
+        }
         // The phone answers when it is done with the packet that it has.
         self.set_limit(FLASH_TIMEOUT)?;
         let id = self.id()?;
@@ -300,8 +410,11 @@ impl<T: Transport> SimpleIo<T> {
         {
             return Err(Error::OtherPhone);
         }
+        if was_fast && id.position != 0 {
+            return Err(Error::TransferGoesOn);
+        }
         image.go_on_at(id.position)?;
-        self.send(image, progress)
+        self.send(phone, image, false, progress)
     }
 
     fn set_limit(&mut self, limit: Duration) -> Result<(), Error> {
@@ -374,38 +487,44 @@ impl<T: Transport> SimpleIo<T> {
     /// Sends everything from where `data` is, and waits until the phone has it.
     fn send_packets<S: Read + Seek>(
         &mut self,
+        flow: Flow,
         data: &mut Outgoing<S>,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<(), Error> {
         data.source.seek(SeekFrom::Start(data.done))?;
-        let mut packet = vec![0u8; PACKET_DATA_SIZE + PACKET_TRAILER_SIZE];
+        let mut packet = vec![0u8; flow.data_size + PACKET_TRAILER_SIZE];
         loop {
             let length = usize::try_from(data.total - data.done)
-                .map_or(PACKET_DATA_SIZE, |left| left.min(PACKET_DATA_SIZE));
+                .map_or(flow.data_size, |left| left.min(flow.data_size));
             data.source.read_exact(&mut packet[..length])?;
-            seal(&mut packet, length, data.number);
-            self.send_packet(&packet, data.number)?;
+            // Microsoft's library makes a checksum for the packet without
+            // data in a fast transfer too.
+            seal(&mut packet, length, data.number, !flow.fast || length == 0);
+            self.send_packet(flow, &packet, data.number)?;
             data.done += length as u64;
             data.number += 1;
             if length > 0 {
                 progress(data.done, data.total);
             }
-            if length < PACKET_DATA_SIZE {
+            if length < flow.data_size {
                 return Ok(());
+            }
+            if flow.fast {
+                self.look_for_error(POLL_TIMEOUT)?;
             }
         }
     }
 
-    fn send_packet(&mut self, packet: &[u8], number: u32) -> Result<(), Error> {
+    fn send_packet(&mut self, flow: Flow, packet: &[u8], number: u32) -> Result<(), Error> {
         for _ in 0..PACKET_ATTEMPTS {
-            for part in packet.chunks(TRANSFER_SIZE) {
+            for part in packet.chunks(flow.transfer_size) {
                 if let Err(error) = self.write(part) {
                     // A phone that gave up takes nothing more, and has said why.
                     self.look_for_error(MESSAGE_TIMEOUT)?;
                     return Err(error);
                 }
             }
-            if self.wants_next()? {
+            if flow.fast || self.wants_next()? {
                 return Ok(());
             }
         }
@@ -430,10 +549,12 @@ impl<T: Transport> SimpleIo<T> {
     }
 
     /// Returns an error if the phone has said that it gave up.
-    fn look_for_error(&mut self, limit: Duration) -> Result<(), Error> {
-        self.set_limit(limit)?;
+    fn look_for_error(&mut self, mut limit: Duration) -> Result<(), Error> {
         let mut cause = None;
         loop {
+            self.transport
+                .set_timeouts(Some(limit), None)
+                .map_err(Error::BadConnection)?;
             let answer = match self.transport.read_vec(TRANSFER_SIZE) {
                 Ok(answer) => answer,
                 Err(error) => {
@@ -449,6 +570,8 @@ impl<T: Transport> SimpleIo<T> {
                 Message::Error => return Err(Error::Flash(cause.unwrap_or_default())),
                 Message::Ack | Message::Empty | Message::Other => {}
             }
+            // The rest of the message follows at once.
+            limit = MESSAGE_TIMEOUT;
         }
     }
 }

@@ -80,9 +80,31 @@ enum Fault {
     GivenUp,
 }
 
+/// Which boot loader a phone has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Version {
+    /// Only knows the normal transfer.
+    Old,
+    /// Knows the fast one, but says so only after it was asked who it is more
+    /// than a hundred times in a row.
+    New,
+    /// Knows the fast one and doesn't say which sizes it wants. I haven't
+    /// seen such a boot loader, only what Microsoft's library does for it.
+    Compatible,
+}
+
+/// The sizes that the new boot loader asks for. A real one takes the largest
+/// transfer that its USB controller can do, and half of that for the data of
+/// a packet.
+const FAST_TRANSFER_SIZE: usize = 0x10_0000;
+const FAST_DATA_SIZE: usize = 0x8_0000;
+
 /// A phone in its boot loader. It does with every transfer what the two boot
 /// loaders do that I took the protocol from.
 struct Loader {
+    version: Version,
+    /// How often it was asked who it is since the last other command.
+    asked: usize,
     state: State,
     plugged_in: bool,
     /// Whether the computer has said that it is there. The phone waits for
@@ -98,6 +120,8 @@ struct Loader {
     data: Vec<u8>,
     /// The number of the last one.
     last: Option<u32>,
+    /// The checksums of all packets.
+    checksums: Vec<u32>,
     answers: VecDeque<Vec<u8>>,
     /// Lengths of all transfers to the phone.
     writes: Vec<usize>,
@@ -114,6 +138,17 @@ struct Loader {
     wrong_position: Option<i64>,
     read_limit: Duration,
     write_limit: Duration,
+    /// The shortest time that a transfer of a packet was given.
+    least_write_limit: Duration,
+}
+
+/// The answer to the start of a fast transfer.
+fn sizes(length: u32, transfer_size: u32, data_size: u32) -> Vec<u8> {
+    let mut answer = vec![21];
+    for number in [length, transfer_size, data_size] {
+        answer.extend_from_slice(&number.to_le_bytes());
+    }
+    answer
 }
 
 /// A line of the log of the phone.
@@ -131,6 +166,8 @@ fn log(id: u16, level: u8, text: &str) -> Vec<u8> {
 impl Loader {
     fn new(expected: &[u8]) -> Self {
         Self {
+            version: Version::Old,
+            asked: 0,
             state: State::Commands,
             plugged_in: true,
             greeted: false,
@@ -139,6 +176,7 @@ impl Loader {
             half: Vec::new(),
             data: Vec::new(),
             last: None,
+            checksums: Vec::new(),
             answers: VecDeque::new(),
             writes: Vec::new(),
             reads: 0,
@@ -149,6 +187,7 @@ impl Loader {
             wrong_position: None,
             read_limit: Duration::ZERO,
             write_limit: Duration::ZERO,
+            least_write_limit: Duration::MAX,
         }
     }
 
@@ -181,10 +220,26 @@ impl Loader {
         self.last = None;
     }
 
+    /// Bytes of data in a packet, and the largest transfer.
+    fn sizes(&self) -> (usize, usize) {
+        match (self.state, self.version) {
+            (State::Packets(20), Version::Compatible) => (0x80_0000, 0x80_0000),
+            (State::Packets(20), _) => (FAST_DATA_SIZE, FAST_TRANSFER_SIZE),
+            _ => (PACKET_DATA_SIZE, 0x4000),
+        }
+    }
+
     fn say_id(&mut self) {
+        self.asked += 1;
         let position = self.wrong_position.unwrap_or(self.data.len() as i64);
         let mut answer = position.to_le_bytes().to_vec();
-        answer.extend_from_slice(&[0; 16]);
+        let mut id = [0; 16];
+        match self.version {
+            Version::New if self.asked > 100 => (id[0], id[14], id[15]) = (1, 1, 1),
+            Version::Compatible => id[15] = 1,
+            Version::Old | Version::New => {}
+        }
+        answer.extend_from_slice(&id);
         answer.extend_from_slice(&[self.unique_id; 16]);
         answer.push(5);
         answer.extend_from_slice(b"Phone");
@@ -198,10 +253,47 @@ impl Loader {
     }
 
     fn command(&mut self, command: u8) {
-        match command {
-            1 => self.say_id(),
-            2 => self.state = State::Packets(command),
+        if command != 1 {
+            self.asked = 0;
+        }
+        match (command, self.version) {
+            (1, _) => self.say_id(),
+            (2, _) | (20, Version::Compatible) => self.state = State::Packets(command),
+            (20, Version::New) => {
+                self.state = State::Packets(command);
+                self.answers
+                    .push_back(sizes(13, FAST_TRANSFER_SIZE as u32, FAST_DATA_SIZE as u32));
+            }
             _ => {}
+        }
+    }
+
+    /// In a fast transfer nothing is checked but the number, and there is no
+    /// answer unless something is wrong.
+    fn fast_packet(&mut self) {
+        let packet = std::mem::take(&mut self.half);
+        let (data_size, _) = self.sizes();
+        let trailer = |at| le::read_u32(&packet, data_size + at).unwrap();
+        let (length, number) = (trailer(0) as usize, trailer(4));
+        self.checksums.push(trailer(8));
+        if self.last == Some(number) {
+            return;
+        }
+        if number != self.last.map_or(0, |last| last + 1) {
+            self.give_up(vec![log(15, 2, "")]);
+            return;
+        }
+        if let Some((_, lines)) = self.refuses.take_if(|(refused, _)| *refused == number) {
+            self.give_up(lines);
+            return;
+        }
+        self.last = Some(number);
+        self.data.extend_from_slice(&packet[..length]);
+        if length == data_size {
+        } else if self.data == self.expected {
+            self.state = State::Restarted;
+        } else {
+            self.give_up(vec![log(23, 2, ""), log(12, 2, "")]);
         }
     }
 
@@ -213,6 +305,7 @@ impl Loader {
             packet[1000] ^= 1;
         }
         let checksum = le::read_u32(&packet, PACKET_DATA_SIZE + 8).unwrap();
+        self.checksums.push(checksum);
         if checksum::crc32(&packet[..PACKET_DATA_SIZE + 8]) != checksum {
             self.answers.extend([log(14, 2, ""), vec![4]]);
             return;
@@ -284,14 +377,20 @@ impl Transport for Loader {
                 [_] => self.give_up(vec![log(15, 2, "")]),
                 _ => {}
             },
-            State::Packets(_) => {
-                let missing = PACKET_DATA_SIZE + 12 - self.half.len();
-                if data.len() > missing.min(0x4000) {
+            State::Packets(command) => {
+                self.least_write_limit = self.least_write_limit.min(self.write_limit);
+                let (data_size, transfer_size) = self.sizes();
+                let missing = data_size + 12 - self.half.len();
+                if data.len() > missing.min(transfer_size) {
                     self.interrupt();
                 } else {
                     self.half.extend_from_slice(data);
                     if data.len() == missing {
-                        self.packet();
+                        if command == 20 {
+                            self.fast_packet();
+                        } else {
+                            self.packet();
+                        }
                     }
                 }
             }
@@ -369,7 +468,11 @@ fn open(file: &[u8]) -> Ffu<Cursor<&[u8]>> {
 }
 
 fn flash(phone: &mut Loader, file: &[u8]) -> Result<(), Error> {
-    connect(phone).flash_ffu(open(file), None, plug_in)
+    connect(phone).flash_ffu(open(file), false, None, plug_in)
+}
+
+fn flash_fast(phone: &mut Loader, file: &[u8]) -> Result<(), Error> {
+    connect(phone).flash_ffu(open(file), true, None, plug_in)
 }
 
 /// The number of transfers that a packet is cut into.
@@ -387,7 +490,7 @@ fn packets_are_those_of_microsofts_library() {
     let trailer = |data: &[u8], number| {
         let mut packet = vec![0xEE; PACKET_DATA_SIZE + PACKET_TRAILER_SIZE];
         packet[..data.len()].copy_from_slice(data);
-        seal(&mut packet, data.len(), number);
+        seal(&mut packet, data.len(), number, true);
         assert_eq!(&packet[..data.len()], data);
         assert!(packet[data.len()..PACKET_DATA_SIZE].iter().all(|b| *b == 0));
         packet.split_off(PACKET_DATA_SIZE)
@@ -414,7 +517,7 @@ fn an_image_goes_out_packet_by_packet() {
     let mut seen = Vec::new();
     let mut progress = |done: u64, total: u64| seen.push((done, total));
     connect(&mut phone)
-        .flash_ffu(open(&file), Some(&mut progress), plug_in)
+        .flash_ffu(open(&file), false, Some(&mut progress), plug_in)
         .unwrap();
 
     assert_eq!(phone.state, State::Restarted);
@@ -427,7 +530,7 @@ fn an_image_goes_out_packet_by_packet() {
     assert_eq!(phone.writes, [vec![1, 1], packet.repeat(3)].concat());
     // The phone may be busy writing for a while.
     assert_eq!(phone.read_limit, Duration::from_secs(60));
-    assert_eq!(phone.write_limit, Duration::from_secs(60));
+    assert_eq!(phone.least_write_limit, Duration::from_secs(60));
 }
 
 #[test]
@@ -437,7 +540,7 @@ fn an_image_of_full_packets_ends_with_an_empty_one() {
     let mut seen = Vec::new();
     let mut progress = |done: u64, _| seen.push(done);
     connect(&mut phone)
-        .flash_ffu(open(&file), Some(&mut progress), plug_in)
+        .flash_ffu(open(&file), false, Some(&mut progress), plug_in)
         .unwrap();
     assert_eq!(phone.data, file);
     assert_eq!(phone.last, Some(2));
@@ -502,7 +605,7 @@ fn a_phone_that_takes_nothing_more_is_asked_why() {
     let file = image(1);
     let mut phone = Loader::new(&file);
     phone.faults = vec![(2 + TRANSFERS + 5, Fault::GivenUp)];
-    let result = connect(&mut phone).flash_ffu(open(&file), None, |_: &mut Loader| {
+    let result = connect(&mut phone).flash_ffu(open(&file), false, None, |_: &mut Loader| {
         panic!("the connection is all right")
     });
     match result {
@@ -558,7 +661,7 @@ fn only_what_the_phone_does_not_have_is_sent_again() {
     let mut seen = Vec::new();
     let mut progress = |done: u64, _| seen.push(done);
     connect(&mut phone)
-        .flash_ffu(open(&file), Some(&mut progress), plug_in)
+        .flash_ffu(open(&file), false, Some(&mut progress), plug_in)
         .unwrap();
     assert_eq!(phone.data, file);
     assert_eq!(seen, [0x4_0000, 0x8_0000]);
@@ -590,7 +693,7 @@ fn a_phone_that_does_not_get_further_is_given_up() {
     phone.faults = (2 + TRANSFERS + 1..1000)
         .map(|at| (at, Fault::Unplugged))
         .collect();
-    let result = connect(&mut phone).flash_ffu(open(&file), None, |phone: &mut Loader| {
+    let result = connect(&mut phone).flash_ffu(open(&file), false, None, |phone: &mut Loader| {
         reconnects += 1;
         plug_in(phone)
     });
@@ -613,7 +716,7 @@ fn a_phone_that_gets_further_every_time_is_not_given_up() {
         .collect();
     let mut reconnects = 0;
     connect(&mut phone)
-        .flash_ffu(open(&file), None, |phone: &mut Loader| {
+        .flash_ffu(open(&file), false, None, |phone: &mut Loader| {
             reconnects += 1;
             plug_in(phone)
         })
@@ -627,7 +730,7 @@ fn a_phone_that_does_not_come_back_ends_the_flash() {
     let file = image(1);
     let mut phone = Loader::new(&file);
     phone.faults = vec![(10, Fault::Unplugged)];
-    let result = connect(&mut phone).flash_ffu(open(&file), None, |_: &mut Loader| {
+    let result = connect(&mut phone).flash_ffu(open(&file), false, None, |_: &mut Loader| {
         Err(TransportError::Timeout)
     });
     assert!(matches!(
@@ -641,7 +744,7 @@ fn another_phone_is_not_flashed() {
     let file = image(1);
     let mut phone = Loader::new(&file);
     phone.faults = vec![(10, Fault::Crash)];
-    let result = connect(&mut phone).flash_ffu(open(&file), None, |phone: &mut Loader| {
+    let result = connect(&mut phone).flash_ffu(open(&file), false, None, |phone: &mut Loader| {
         phone.unique_id = 0x23;
         plug_in(phone)
     });
@@ -656,10 +759,11 @@ fn a_place_that_makes_no_sense_ends_the_flash() {
     for position in [-1, 1, 0x4_0001, 0xC_0000, i64::MAX] {
         let mut phone = Loader::new(&file);
         phone.faults = vec![(2 + TRANSFERS + 5, Fault::Unplugged)];
-        let result = connect(&mut phone).flash_ffu(open(&file), None, |phone: &mut Loader| {
-            phone.wrong_position = Some(position);
-            plug_in(phone)
-        });
+        let result =
+            connect(&mut phone).flash_ffu(open(&file), false, None, |phone: &mut Loader| {
+                phone.wrong_position = Some(position);
+                plug_in(phone)
+            });
         match result {
             Err(Error::WrongPosition { sent, reported }) => {
                 assert_eq!((sent, reported), (0x4_0000, position));
@@ -736,7 +840,7 @@ fn an_image_that_is_not_all_there_is_refused() {
     let mut phone = Loader::new(&file);
     let ffu = Ffu::new(Partial(Cursor::new(file))).unwrap();
     assert!(matches!(
-        connect(&mut phone).flash_ffu(ffu, None, plug_in),
+        connect(&mut phone).flash_ffu(ffu, false, None, plug_in),
         Err(Error::Ffu(wpi_ffu::Error::PartialImage))
     ));
     assert!(phone.writes.is_empty());
@@ -766,10 +870,183 @@ fn an_image_that_cannot_be_read_is_not_sent_as_a_shorter_one() {
     let mut phone = Loader::new(&file);
     let ffu = Ffu::new(Shortened(Cursor::new(file))).unwrap();
     assert!(matches!(
-        connect(&mut phone).flash_ffu(ffu, None, plug_in),
+        connect(&mut phone).flash_ffu(ffu, false, None, plug_in),
         Err(Error::Io(_))
     ));
     // The last packet is not sent at all.
     assert_eq!(phone.last, Some(1));
     assert_eq!(phone.writes.len(), 2 + 2 * TRANSFERS);
+}
+
+#[test]
+fn a_fast_transfer_has_large_packets_and_no_answers() {
+    // Seven chunks: one full packet of four and three more.
+    let file = image(4);
+    let mut phone = Loader::new(&file);
+    phone.version = Version::New;
+    let mut seen = Vec::new();
+    let mut progress = |done: u64, total: u64| seen.push((done, total));
+    connect(&mut phone)
+        .flash_ffu(open(&file), true, Some(&mut progress), plug_in)
+        .unwrap();
+
+    assert_eq!(phone.state, State::Restarted);
+    assert_eq!(phone.data, file);
+    assert_eq!(phone.checksums, [0, 0]);
+    let total = file.len() as u64;
+    assert_eq!(seen, [(0x8_0000, total), (total, total)]);
+    // Once to see that it is ready, and until it says that it knows the fast
+    // transfer. Then the start and the packets.
+    let packet = FAST_DATA_SIZE + 12;
+    assert_eq!(phone.writes, [vec![1; 101 + 1], vec![packet; 2]].concat());
+    assert_eq!(phone.least_write_limit, Duration::from_secs(60));
+}
+
+#[test]
+fn the_packet_without_data_has_a_checksum_in_a_fast_transfer_too() {
+    let file = image(1);
+    let mut phone = Loader::new(&file);
+    phone.version = Version::New;
+    flash_fast(&mut phone, &file).unwrap();
+    assert_eq!(phone.data, file);
+    let mut empty = vec![0; FAST_DATA_SIZE + 8];
+    empty[FAST_DATA_SIZE + 4] = 1;
+    assert_eq!(phone.checksums, [0, checksum::crc32(&empty)]);
+}
+
+#[test]
+fn a_phone_without_the_fast_transfer_gets_a_normal_one() {
+    let file = image(1);
+    let mut phone = Loader::new(&file);
+    flash_fast(&mut phone, &file).unwrap();
+    assert_eq!(phone.data, file);
+    let start = 1 + 1000 + 1;
+    assert_eq!(phone.writes.len(), start + 3 * TRANSFERS);
+
+    // So that one can go on after the connection broke.
+    let mut phone = Loader::new(&file);
+    phone.faults = vec![(start + TRANSFERS + 5, Fault::Unplugged)];
+    let mut seen = Vec::new();
+    let mut progress = |done: u64, _| seen.push(done);
+    connect(&mut phone)
+        .flash_ffu(open(&file), true, Some(&mut progress), plug_in)
+        .unwrap();
+    assert_eq!(phone.data, file);
+    assert_eq!(seen, [0x4_0000, 0x8_0000]);
+}
+
+#[test]
+fn a_phone_with_the_compatible_fast_transfer_does_not_say_its_sizes() {
+    let file = image(1);
+    let mut phone = Loader::new(&file);
+    phone.version = Version::Compatible;
+    flash_fast(&mut phone, &file).unwrap();
+    assert_eq!(phone.state, State::Restarted);
+    assert_eq!(phone.data, file);
+    assert_eq!(phone.writes, [1, 1, 1, 8_388_600, 20]);
+}
+
+#[test]
+fn sizes_that_make_no_sense_are_refused() {
+    let good = Flow {
+        data_size: 0x40_0000,
+        transfer_size: 0x80_0000,
+        fast: true,
+    };
+    assert_eq!(Flow::parse(&sizes(13, 0x80_0000, 0x40_0000)).unwrap(), good);
+    assert!(Flow::parse(&sizes(13, 16376, 0x4_0000)).is_ok());
+    assert!(Flow::parse(&sizes(13, 16376, 0x80_0000)).is_ok());
+    for answer in [
+        sizes(12, 0x80_0000, 0x40_0000),
+        sizes(13, 16375, 0x40_0000),
+        sizes(13, 0x80_0000, 0),
+        sizes(13, 0x80_0000, 0x2_0000),
+        sizes(13, 0x80_0000, 0x40_0001),
+        sizes(13, 0x80_0000, 0x84_0000),
+        sizes(13, 0x80_0000, 0x40_0000)[..12].to_vec(),
+        [vec![3], sizes(13, 0x80_0000, 0x40_0000)[1..].to_vec()].concat(),
+        Vec::new(),
+    ] {
+        assert!(
+            matches!(Flow::parse(&answer), Err(Error::BadAnswer)),
+            "{answer:?}"
+        );
+    }
+}
+
+#[test]
+fn a_phone_that_gives_up_a_fast_transfer_is_heard() {
+    let file = image(9);
+    let error = |phone: &mut Loader| match flash_fast(phone, &file) {
+        Err(Error::Flash(error)) => error.to_string(),
+        other => panic!("{other:?}"),
+    };
+    let start = 101 + 1;
+
+    // It says so after the first packet of three.
+    let mut phone = Loader::new(&file);
+    phone.version = Version::New;
+    phone.refuses = Some((0, vec![log(24, 2, ""), log(2, 2, "")]));
+    assert_eq!(
+        error(&mut phone),
+        "error 24, the signature of the image is not accepted"
+    );
+    assert_eq!(phone.writes.len(), start + 1);
+
+    // It takes nothing more.
+    let mut phone = Loader::new(&file);
+    phone.version = Version::New;
+    phone.faults = vec![(start + 2, Fault::GivenUp)];
+    assert_eq!(
+        error(&mut phone),
+        "error 13, a block could not be written (Status: 0x80000007)"
+    );
+
+    // It says so after it has everything.
+    let mut phone = Loader::new(&file[1..]);
+    phone.version = Version::New;
+    assert_eq!(error(&mut phone), "error 23, the hash of the data is wrong");
+}
+
+#[test]
+fn a_fast_transfer_that_broke_starts_again_as_a_normal_one() {
+    let file = image(9);
+    let start = 101 + 1;
+    for at in start..=start + 3 {
+        for fault in [Fault::Unplugged, Fault::Crash] {
+            let mut phone = Loader::new(&file);
+            phone.version = Version::New;
+            phone.faults = vec![(at, fault)];
+            flash_fast(&mut phone, &file)
+                .unwrap_or_else(|error| panic!("{fault:?} at transfer {at}: {error}"));
+            assert_eq!(phone.data, file, "{fault:?} at transfer {at}");
+            assert_eq!(phone.writes.last(), Some(&140));
+        }
+    }
+
+    // The normal transfer breaks as well. That one can go on.
+    let mut phone = Loader::new(&file);
+    phone.version = Version::New;
+    let junk = 3 * 17;
+    // The end of the fast one, the id and the start come before it.
+    let first = start + 1 + junk + 3;
+    phone.faults = vec![
+        (start + 1, Fault::Unplugged),
+        (first + 2 * TRANSFERS + 3, Fault::Unplugged),
+    ];
+    let mut seen = Vec::new();
+    let mut progress = |done: u64, _| seen.push(done);
+    connect(&mut phone)
+        .flash_ffu(open(&file), true, Some(&mut progress), plug_in)
+        .unwrap();
+    assert_eq!(phone.data, file);
+    let packets = (1..=6).map(|packet| packet * PACKET_DATA_SIZE as u64);
+    assert_eq!(seen, packets.collect::<Vec<_>>());
+
+    // The sizes got lost.
+    let mut phone = Loader::new(&file);
+    phone.version = Version::New;
+    phone.unplugged_at_read = Some(start);
+    flash_fast(&mut phone, &file).unwrap();
+    assert_eq!(phone.data, file);
 }
