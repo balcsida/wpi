@@ -110,6 +110,9 @@ struct Loader {
     /// Whether the computer has said that it is there. The phone waits for
     /// that after it was plugged in.
     greeted: bool,
+    /// Whether it forgot how large a transfer may be. A real phone does that
+    /// after a failure and asks again when it connects.
+    forgetful: bool,
     unique_id: u8,
     /// The image that this phone takes. It stands for the hashes that a real
     /// phone checks.
@@ -173,6 +176,7 @@ impl Loader {
             state: State::Commands,
             plugged_in: true,
             greeted: false,
+            forgetful: false,
             unique_id: 0x22,
             expected: expected.to_vec(),
             half: Vec::new(),
@@ -205,6 +209,7 @@ impl Loader {
     fn plug_in(&mut self) {
         if !self.plugged_in {
             self.plugged_in = true;
+            self.forgetful = false;
             self.interrupt();
         }
     }
@@ -253,6 +258,17 @@ impl Loader {
         self.answers.extend(lines);
         self.answers.push_back(vec![6]);
         self.start_over();
+        self.forgetful = true;
+    }
+
+    /// Waits for the packets of a transfer. A phone that does not know how
+    /// large a transfer may be takes that for a broken connection.
+    fn start(&mut self, command: u8) {
+        self.state = if self.forgetful {
+            State::Interrupted(command)
+        } else {
+            State::Packets(command)
+        };
     }
 
     fn command(&mut self, command: u8) {
@@ -261,13 +277,13 @@ impl Loader {
         }
         match (command, self.version) {
             (1, _) => self.say_id(),
-            (2 | 9, _) | (20, Version::Compatible) => self.state = State::Packets(command),
+            (2 | 9, _) | (20, Version::Compatible) => self.start(command),
             (20, Version::New) => {
-                self.state = State::Packets(command);
+                self.start(command);
                 self.answers
                     .push_back(sizes(13, FAST_TRANSFER_SIZE as u32, FAST_DATA_SIZE as u32));
             }
-            _ => {}
+            _ => self.forgetful = true,
         }
     }
 
@@ -375,16 +391,17 @@ impl Transport for Loader {
         }
 
         match self.state {
-            State::Commands => {
-                if let [command] = *data {
-                    self.command(command);
-                }
-            }
+            State::Commands => match *data {
+                [command] => self.command(command),
+                _ => self.unplug(),
+            },
             State::Interrupted(running) => match *data {
                 [1] => self.say_id(),
-                [command] if command == running => self.state = State::Packets(running),
+                [command] if command == running => self.start(running),
                 [_] => self.give_up(vec![log(15, 2, "")]),
-                _ => {}
+                // A command has one byte. With anything else the phone
+                // connects again.
+                _ => self.unplug(),
             },
             State::Packets(command) => {
                 self.least_write_limit = self.least_write_limit.min(self.write_limit);
@@ -610,6 +627,28 @@ fn the_phone_says_why_it_gives_up() {
 }
 
 #[test]
+fn a_phone_that_refused_an_image_connects_again_for_the_next_one() {
+    let file = image(1);
+    let mut phone = Loader::new(&file);
+    phone.refuses = Some((1, vec![log(23, 2, "")]));
+    assert!(matches!(flash(&mut phone, &file), Err(Error::Flash(_))));
+
+    phone.writes.clear();
+    let mut reconnects = 0;
+    connect(&mut phone)
+        .flash_ffu(open(&file), false, None, |phone: &mut Loader| {
+            reconnects += 1;
+            plug_in(phone)
+        })
+        .unwrap();
+    assert_eq!(phone.data, file);
+    assert_eq!(reconnects, 1);
+    // The id, the start, and two transfers until it is gone. Then all of it
+    // again, without any junk.
+    assert_eq!(phone.writes.len(), 4 + 2 + 3 * TRANSFERS);
+}
+
+#[test]
 fn a_phone_that_takes_nothing_more_is_asked_why() {
     let file = image(1);
     let mut phone = Loader::new(&file);
@@ -674,11 +713,8 @@ fn only_what_the_phone_does_not_have_is_sent_again() {
         .unwrap();
     assert_eq!(phone.data, file);
     assert_eq!(seen, [0x4_0000, 0x8_0000]);
-    let junk = 3 * 17;
-    assert_eq!(
-        phone.writes.len(),
-        2 + TRANSFERS + 5 + junk + 2 + 2 * TRANSFERS
-    );
+    // It knows that the connection broke, so it gets no junk.
+    assert_eq!(phone.writes.len(), 2 + TRANSFERS + 5 + 2 + 2 * TRANSFERS);
 }
 
 #[test]
@@ -718,8 +754,8 @@ fn a_phone_that_gets_further_every_time_is_not_given_up() {
     let file = image(5);
     let mut phone = Loader::new(&file);
     // One failure in each of the four packets and in the empty one. After
-    // each the junk, the id and the start come first.
-    let again = 3 * 17 + 2;
+    // each the id and the start come first.
+    let again = 2;
     phone.faults = (0..5)
         .map(|packet| (3 + packet * (TRANSFERS + 1 + again), Fault::Unplugged))
         .collect();
@@ -1036,12 +1072,13 @@ fn a_fast_transfer_that_broke_starts_again_as_a_normal_one() {
     // The normal transfer breaks as well. That one can go on.
     let mut phone = Loader::new(&file);
     phone.version = Version::New;
-    let junk = 3 * 17;
-    // The end of the fast one, the id and the start come before it.
-    let first = start + 1 + junk + 3;
+    // The id, the end of the fast one, the id and the start come before it.
+    // That end is a failure, so the phone leaves once more: two transfers, the
+    // id and the start.
+    let before = start + 1 + 4 + 4;
     phone.faults = vec![
         (start + 1, Fault::Unplugged),
-        (first + 2 * TRANSFERS + 3, Fault::Unplugged),
+        (before + 2 * TRANSFERS + 3, Fault::Unplugged),
     ];
     let mut seen = Vec::new();
     let mut progress = |done: u64, _| seen.push(done);

@@ -15,12 +15,17 @@
 //! drops the one that was coming in. Asked for its id it says how far it got,
 //! and it goes on when the command that started the transfer comes again.
 //!
+//! A command has one byte. A phone that waits for one and gets more restarts
+//! its USB controller, so it is gone from the bus for a moment. The same
+//! happens to the first transfer after one that failed: the phone forgets how
+//! much it may ask for at a time until it is connected again, and takes that
+//! for a broken connection.
+//!
 //! The newer boot loader also knows a fast transfer. Its packets are larger,
 //! are not checked and get no answer.
 
 use std::fmt;
 use std::io::{Cursor, Read, Seek, SeekFrom};
-use std::mem;
 use std::thread;
 use std::time::Duration;
 
@@ -288,7 +293,8 @@ impl<T: Transport> SimpleIo<T> {
     /// restarted.
     ///
     /// After [`Error::Flash`] the phone is still in its boot loader and takes
-    /// another image.
+    /// another image. The connection breaks once when that one starts, so
+    /// `reconnect` has to work then.
     pub fn flash_ffu<S: ImageSource>(
         mut self,
         ffu: Ffu<S>,
@@ -313,7 +319,14 @@ impl<T: Transport> SimpleIo<T> {
             }
         };
 
-        let mut phone = self.get_ready()?;
+        let mut phone = self.get_ready();
+        if let Err(Error::BadConnection(TransportError::Disconnected)) = phone {
+            // It was in a packet, and what got it out of there made it leave.
+            self.transport = reconnect(self.transport).map_err(Error::BadConnection)?;
+            self.say_hello()?;
+            phone = self.get_ready();
+        }
+        let mut phone = phone?;
         if fast {
             // It has to be asked many times before it says that it knows the
             // fast transfer.
@@ -333,7 +346,7 @@ impl<T: Transport> SimpleIo<T> {
             }
             reconnects += 1;
             self.transport = reconnect(self.transport).map_err(Error::BadConnection)?;
-            result = self.go_on(&phone, &mut image, mem::take(&mut fast), &mut report);
+            result = self.go_on(&phone, &mut image, &mut fast, &mut report);
         }
         // The phone has everything, so there is nothing to go on with when
         // the connection breaks from here on.
@@ -397,25 +410,34 @@ impl<T: Transport> SimpleIo<T> {
         &mut self,
         phone: &DeviceId,
         image: &mut Outgoing<S>,
-        was_fast: bool,
+        fast: &mut bool,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Flow, Error> {
         self.say_hello()?;
-        self.clear_junk();
-        if was_fast {
-            // It would take the start of a normal transfer for an error.
-            self.cancel_transfer()?;
+        self.set_limit(ID_TIMEOUT)?;
+        let mut id = self.id();
+        if id.is_err() {
+            // It did not notice that the connection broke, and took the
+            // question for a part of the packet.
+            self.clear_junk();
+            // It answers when it is done with the packet that it has.
+            self.set_limit(FLASH_TIMEOUT)?;
+            id = self.id();
         }
-        // The phone answers when it is done with the packet that it has.
-        self.set_limit(FLASH_TIMEOUT)?;
-        let id = self.id()?;
+        let mut id = id?;
         if (id.device_unique_id, &id.friendly_name)
             != (phone.device_unique_id, &phone.friendly_name)
         {
             return Err(Error::OtherPhone);
         }
-        if was_fast && id.position != 0 {
-            return Err(Error::TransferGoesOn);
+        if *fast {
+            // It would take the start of a normal transfer for an error.
+            self.cancel_transfer()?;
+            id = self.id()?;
+            if id.position != 0 {
+                return Err(Error::TransferGoesOn);
+            }
+            *fast = false;
         }
         image.go_on_at(id.position)?;
         self.send(phone, image, false, progress)
@@ -507,8 +529,9 @@ impl<T: Transport> SimpleIo<T> {
     ///
     /// A transfer that is longer than what is missing makes the phone drop
     /// the packet. What is missing is not known, but these are more transfers
-    /// than a packet has, and what is not wanted is ignored. The numbers are
-    /// those of Microsoft's library.
+    /// than a packet has. The next one makes the phone leave the bus, and it
+    /// has to be connected again. The numbers are those of Microsoft's
+    /// library.
     ///
     /// Nothing in here has to work: the phone is asked where it is afterwards.
     fn clear_junk(&mut self) {
