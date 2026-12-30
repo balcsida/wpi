@@ -292,7 +292,9 @@ pub(crate) fn open_store() -> Result<ConfigStore, Box<dyn std::error::Error>> {
         Config::default()
     };
     let sharing = crate::sharing::open(&places.settings_file);
-    Ok(ConfigStore::new(config, Some(&path)).with_sharing(Arc::new(sharing)))
+    Ok(ConfigStore::new(config, Some(&path))
+        .with_sharing(Arc::new(sharing))
+        .with_wdrt_folder(places.wdrt_ffu_folder))
 }
 
 fn ffu_line(ffu: Option<&Path>) -> String {

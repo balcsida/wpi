@@ -262,6 +262,7 @@ mod tests {
             config_file: PathBuf::from("c"),
             settings_file: PathBuf::from("s"),
             default_download_folder: PathBuf::from("default"),
+            wdrt_ffu_folder: None,
         };
         let mut settings = wpi_repo::settings::MemorySettings::default();
         assert_eq!(

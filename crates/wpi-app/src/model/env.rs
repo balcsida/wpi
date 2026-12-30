@@ -302,6 +302,7 @@ impl DiskOpener for Disks {
 pub struct Settings {
     config: Mutex<Config>,
     file: Option<PathBuf>,
+    wdrt_folder: Option<PathBuf>,
 }
 
 impl Settings {
@@ -310,6 +311,7 @@ impl Settings {
         Settings {
             config: Mutex::new(config),
             file: None,
+            wdrt_folder: None,
         }
     }
 
@@ -319,7 +321,15 @@ impl Settings {
         Ok(Settings {
             config: Mutex::new(Config::load(path)?),
             file: Some(path.to_owned()),
+            wdrt_folder: None,
         })
+    }
+
+    /// The same settings, whose stores also find the FFU images in `folder`
+    /// (see [`ConfigStore::with_wdrt_folder`]).
+    pub fn with_wdrt_folder(mut self, folder: Option<PathBuf>) -> Self {
+        self.wdrt_folder = folder;
+        self
     }
 
     /// The file the settings are kept in, if any.
@@ -344,6 +354,7 @@ impl Settings {
     /// with [`Settings::keep`] afterwards.
     pub fn store(&self) -> ConfigStore {
         ConfigStore::new(self.config(), self.file.as_deref())
+            .with_wdrt_folder(self.wdrt_folder.clone())
     }
 
     /// Takes over what a flow changed in a store from [`Settings::store`],
@@ -714,5 +725,64 @@ mod tests {
                 Event::Detail("Wait".to_owned())
             ]
         );
+    }
+
+    #[test]
+    fn the_images_of_the_recovery_tool_are_found_after_those_of_the_repository() {
+        use crate::demo::firmware::{FfuSpec, ffu_image};
+        use wpi_unlock::ProfileStore;
+
+        const PHONE: &str = "Nokia.MSM8226.P6036.1.2";
+        let folder = tempfile::tempdir().unwrap();
+        let products = folder.path().join("Products");
+        let write = |place: &Path, name: &str, platform_id: &str, os_version: [u16; 4]| {
+            let image = ffu_image(&FfuSpec {
+                platform_id,
+                firmware: "3058.50000.1425.0005",
+                os_version,
+                seed: 1,
+            });
+            std::fs::create_dir_all(place).unwrap();
+            let path = place.join(name);
+            std::fs::write(&path, &image).unwrap();
+            (path, image)
+        };
+        let phone = "Nokia.MSM8226.P6036";
+        let old = [8, 10, 14234, 375];
+        let rm976 = products.join("RM-976");
+        write(&rm976, "RM976_1.ffu", phone, old);
+        let (newest, image) = write(&rm976, "RM976_2.FFU", phone, old);
+        let new = [10, 0, 10586, 107];
+        let (donor, _) = write(&products.join("RM-1085"), "a.ffu", "Nokia.MSM8992", new);
+        // A download that stopped half way, and a file of another kind.
+        std::fs::write(rm976.join("RM976_3.ffu"), &image[..image.len() / 2]).unwrap();
+        std::fs::write(rm976.join("RM976_4.xml"), &image).unwrap();
+
+        let settings =
+            Settings::in_memory(Config::default()).with_wdrt_folder(Some(products.clone()));
+        let mut store = settings.store();
+        assert_eq!(store.profile_ffu(PHONE), Some(newest.clone()));
+        assert_eq!(store.reference_ffu(PHONE, None), Some(newest.clone()));
+        let supports = |version: &str| version == "10.0.10586.107";
+        assert_eq!(store.donor_ffu(&supports), Some(donor));
+        assert_eq!(store.ffus_for(PHONE).len(), 2);
+        assert_eq!(store.profile_ffu("Nokia.MSM8974.P6180"), None);
+        // Finding them does not change the repository.
+        assert!(store.config.ffu_repository.is_empty());
+
+        // An image of the repository goes first.
+        let (own, _) = write(folder.path(), "own.ffu", phone, old);
+        settings
+            .change(|config| Ok(config.add_ffu(own.to_str().unwrap(), Some(phone), None, None)))
+            .unwrap();
+        let mut store = settings.store();
+        assert_eq!(store.profile_ffu(PHONE), Some(own.clone()));
+        assert_eq!(store.reference_ffu(PHONE, None), Some(own));
+        assert_eq!(store.ffus_for(PHONE).len(), 3);
+
+        // Without the tool there is nothing to find.
+        let settings = Settings::in_memory(Config::default())
+            .with_wdrt_folder(Some(folder.path().join("missing")));
+        assert_eq!(settings.store().profile_ffu(PHONE), None);
     }
 }

@@ -231,7 +231,7 @@
                 "state_label": "Done",
                 "required": true,
                 "label": "The stock firmware of the phone (FFU)",
-                "explanation": "C:\\Firmware\\RM976_3058.50000.ffu, from the repository.",
+                "explanation": "C:\\Firmware\\RM976_3058.50000.ffu, found on this computer.",
                 "help": {
                   "name": "FFU",
                   "explanation": "A Full Flash Update file: the complete stock firmware of a phone model, as the factory writes it. It is needed to unlock the boot loader and to bring a phone back to how it came from the factory. LumiaDB keeps the FFU files of most Lumia phones."

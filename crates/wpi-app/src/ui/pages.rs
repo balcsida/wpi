@@ -1257,7 +1257,7 @@ fn profile_row(state: &AppState, label: &str) -> Vec<Item> {
         None,
     )];
     if from_repository {
-        items.push(hint("profile-source", "Taken from the repository."));
+        items.push(hint("profile-source", "Found on this computer."));
     }
     items.extend(firmware_link("profile", &state.firmware_link(false)));
     items

@@ -467,7 +467,9 @@ fn system_settings() -> Settings {
     let found = wpi_repo::Locations::find()
         .map_err(|error| error.to_string())
         .and_then(|places| {
-            Settings::from_file(&places.config_file).map_err(|error| error.to_string())
+            Settings::from_file(&places.config_file)
+                .map(|settings| settings.with_wdrt_folder(places.wdrt_ffu_folder))
+                .map_err(|error| error.to_string())
         });
     found.unwrap_or_else(|error| {
         eprintln!("The settings file cannot be used, so the repository is empty: {error}");

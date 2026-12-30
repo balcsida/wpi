@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use wpi_ffu::Ffu;
 use wpi_qcom_image::QualcommPartition;
 
-use crate::config::{Change, Config};
+use crate::config::{Change, Config, FfuEntry};
 use crate::emergency::{self, EmergencyImport};
 use crate::profile::FlashSettings;
 use crate::profiles::{self, ImportResult};
@@ -39,6 +39,42 @@ pub fn identify_ffu(path: &str) -> Result<FfuIdentity> {
         firmware_version: ffu.firmware_version().map_err(failed)?,
         os_version: ffu.os_version().map_err(failed)?.to_string(),
     })
+}
+
+/// The FFU images in `folder`, where the Windows Device Recovery Tool keeps
+/// them in a folder per product type
+/// ([`Locations::wdrt_ffu_folder`](crate::Locations::wdrt_ffu_folder)). An
+/// image that cannot be read, such as an unfinished download, is left out.
+pub fn wdrt_ffus(folder: &Path) -> Vec<FfuEntry> {
+    let entries = |folder: &Path| {
+        std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+    };
+    let mut paths: Vec<PathBuf> = entries(folder)
+        .flat_map(|product| entries(&product))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("ffu"))
+        })
+        .collect();
+    // The names hold the firmware version: the newest of a product is first.
+    paths.sort_by(|a, b| b.cmp(a));
+    paths
+        .iter()
+        .filter_map(|path| {
+            let path = path.to_str()?;
+            let identity = identify_ffu(path).ok()?;
+            Some(FfuEntry {
+                platform_id: Some(identity.platform_id),
+                firmware_version: identity.firmware_version,
+                os_version: Some(identity.os_version),
+                path: Some(path.to_owned()),
+            })
+        })
+        .collect()
 }
 
 /// The root key hash of a programmer: SHA-256 of the root certificate it is

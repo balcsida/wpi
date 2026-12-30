@@ -26,4 +26,4 @@ pub use locations::{Locations, Os};
 pub use profile::{
     FlashProfile, FlashSettings, MAXIMUM_FILL_SIZE, MAXIMUM_HEADER_SURPLUS, ProfileSource,
 };
-pub use repository::{FfuIdentity, Repository, identify_ffu, programmer_root_key_hash};
+pub use repository::{FfuIdentity, Repository, identify_ffu, programmer_root_key_hash, wdrt_ffus};
