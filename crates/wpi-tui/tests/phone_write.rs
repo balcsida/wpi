@@ -340,10 +340,14 @@ impl<'a> Driver<'a> {
                 // Not the bell of this operation again.
                 self.app.bells.set(self.app.state()?.1);
                 self.app.key("escape")?;
-                self.app
-                    .wait("the page without the result", READ, |screen| {
-                        screen.dialog().is_none()
-                    })?;
+                // The result can still be there for a moment. `App::wait`
+                // would take it for one that came up by itself.
+                let start = Instant::now();
+                while self.app.still()?.dialog().as_ref() == Some(&result) {
+                    if start.elapsed() > self.app.limit(READ) {
+                        return Err(format!("the app does not close its result:\n{result}"));
+                    }
+                }
                 if result.lines().any(|row| row.trim() == done) {
                     return Ok(());
                 }
