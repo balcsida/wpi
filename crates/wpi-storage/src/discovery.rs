@@ -120,6 +120,17 @@ pub trait DiskOpener {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    /// Keeps the system away from the volumes of `disk`, which is open for
+    /// writing, until it is dropped. `ResourceBusy` says that another program
+    /// uses one of them.
+    ///
+    /// [`PhoneDisk::open`] calls it only for a disk that was checked to be
+    /// the phone. The default does nothing: only Windows mounts volumes at
+    /// any time and refuses writes below them.
+    fn lock_volumes(&self, _disk: &mut Self::Disk) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Checks whether this program may open raw disks at all, before
     /// anything is changed on a phone that would need it later.
     ///
@@ -201,7 +212,9 @@ impl PhoneDisk {
     /// unmounted first when the opener can do that (macOS mounts EFIESP and
     /// the other FAT volumes of the phone by itself), and the disk is
     /// refused while some stay mounted ([`Error::VolumesMounted`],
-    /// [`Error::UnmountFailed`]), as far as the opener can tell.
+    /// [`Error::UnmountFailed`]), as far as the opener can tell. On Windows
+    /// they are locked and dismounted after the comparison, until the disk
+    /// is dropped, and the disk is refused when that fails ([`Error::Busy`]).
     pub fn open<O: DiskOpener>(&self, opener: &O, access: Access) -> Result<MassStorage<O::Disk>> {
         let path = self.path();
         if access == Access::ReadWrite {
@@ -235,7 +248,13 @@ impl PhoneDisk {
                 }
             }
         }
-        self.open_checked(opener, access)
+        let mut storage = self.open_checked(opener, access)?;
+        if access == Access::ReadWrite {
+            opener
+                .lock_volumes(storage.disk_mut())
+                .map_err(|source| open_error(path, source))?;
+        }
+        Ok(storage)
     }
 
     fn open_checked<O: DiskOpener>(
@@ -429,7 +448,8 @@ fn busy_hint(platform: Platform, path: &Path) -> String {
             path.display()
         ),
         Platform::Windows | Platform::Other => {
-            "close the programs that use the disk of the phone and try again".to_owned()
+            "close the windows of Explorer and the programs that show files of the phone, and try again"
+                .to_owned()
         }
     }
 }
@@ -533,9 +553,8 @@ impl Platform {
 
 /// The disks of this machine.
 ///
-/// Nothing here uses a platform API: the disks are listed from names that
-/// are fixed (Windows), from sysfs (Linux) or from `/dev` (macOS), and opened
-/// as files.
+/// The disks are listed without a platform API, from names that are fixed
+/// (Windows), from sysfs (Linux) or from `/dev` (macOS), and opened as files.
 ///
 /// | System  | Candidates                  | Known without opening                 |
 /// |---------|-----------------------------|---------------------------------------|
@@ -545,6 +564,7 @@ impl Platform {
 ///
 /// On macOS the volumes are learnt from the output of `mount`, and
 /// unmounted with `diskutil unmountDisk`, both through a [`ProgramRunner`].
+/// On Windows they are locked and dismounted with the calls of `wpi-usb`.
 #[derive(Clone)]
 pub struct SystemDisks {
     platform: Platform,
@@ -758,7 +778,7 @@ impl DiskOpener for SystemDisks {
         match self.platform {
             Platform::Linux => {}
             Platform::MacOs => return self.macos_mounts(candidate),
-            // Windows refuses writes below a volume that it has mounted.
+            // On Windows `lock_volumes` dismounts them.
             Platform::Windows | Platform::Other => return Ok(Vec::new()),
         }
         let Some(disk) = candidate.path.to_str() else {
@@ -787,6 +807,14 @@ impl DiskOpener for SystemDisks {
         }
         let device = macos_block_device(&candidate.path);
         (self.runner)("diskutil", &["unmountDisk", &device]).map(|_| ())
+    }
+
+    #[cfg(windows)]
+    fn lock_volumes(&self, disk: &mut FileDisk) -> io::Result<()> {
+        if self.platform != Platform::Windows {
+            return Ok(());
+        }
+        disk.lock_volumes()
     }
 
     fn check_raw_access(&self) -> Result<()> {
@@ -927,7 +955,7 @@ mod tests {
 
     use super::*;
     use crate::disk::StreamDisk;
-    use crate::testing::{PC_PARTITIONS, PHONE_PARTITIONS, disk_image};
+    use crate::testing::{MemDisk, PC_PARTITIONS, PHONE_PARTITIONS, disk_image, mem_disk};
 
     /// What a fake disk does when it is opened.
     #[derive(Clone)]
@@ -1402,6 +1430,104 @@ mod tests {
         assert_eq!(opener.opened().len(), opened_before);
         // Reading is harmless.
         assert!(phone.open(&opener, Access::Read).is_ok());
+    }
+
+    /// What was done with the disk of a phone, in order.
+    type Steps = std::rc::Rc<RefCell<Vec<String>>>;
+
+    /// The disk of a [`Locking`] opener.
+    struct NotedDisk(MemDisk, Steps);
+
+    impl SectorDisk for NotedDisk {
+        fn read_sectors(&mut self, first_sector: u64, buffer: &mut [u8]) -> Result<()> {
+            self.1.borrow_mut().push(format!("read {first_sector}"));
+            self.0.read_sectors(first_sector, buffer)
+        }
+
+        fn write_sectors(&mut self, first_sector: u64, data: &[u8]) -> Result<()> {
+            self.1.borrow_mut().push(format!("write {first_sector}"));
+            self.0.write_sectors(first_sector, data)
+        }
+
+        fn flush(&mut self) -> Result<()> {
+            self.0.flush()
+        }
+
+        fn sector_count(&self) -> Option<u64> {
+            self.0.sector_count()
+        }
+    }
+
+    /// Has one disk, whose volumes it can lock as Windows does.
+    struct Locking {
+        image: Vec<u8>,
+        in_use: bool,
+        steps: Steps,
+    }
+
+    impl Locking {
+        fn steps(&self) -> Vec<String> {
+            self.steps.take()
+        }
+    }
+
+    impl DiskOpener for Locking {
+        type Disk = NotedDisk;
+
+        fn candidates(&self) -> io::Result<Vec<Candidate>> {
+            Ok(vec![named("disk1")])
+        }
+
+        fn open(&self, _candidate: &Candidate, access: Access) -> io::Result<NotedDisk> {
+            self.steps.borrow_mut().push(format!("open {access:?}"));
+            Ok(NotedDisk(mem_disk(self.image.clone()), self.steps.clone()))
+        }
+
+        fn lock_volumes(&self, disk: &mut NotedDisk) -> io::Result<()> {
+            disk.1.borrow_mut().push("lock".to_owned());
+            if self.in_use {
+                return Err(io::ErrorKind::ResourceBusy.into());
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn volumes_are_locked_after_the_check_and_before_a_write() {
+        let mut opener = Locking {
+            image: phone(),
+            in_use: false,
+            steps: Steps::default(),
+        };
+        let phone = find_phone_disks(&opener).unwrap().single().unwrap();
+        phone.open(&opener, Access::Read).unwrap();
+        // Reading locks nothing.
+        assert_eq!(
+            opener.steps(),
+            ["open Read", "read 0", "open Read", "read 0"]
+        );
+
+        let mut storage = phone.open(&opener, Access::ReadWrite).unwrap();
+        storage.write_sectors(0x100, &[0x77; SECTOR_SIZE]).unwrap();
+        assert_eq!(
+            opener.steps(),
+            ["open ReadWrite", "read 0", "lock", "write 256"]
+        );
+
+        opener.in_use = true;
+        assert!(matches!(
+            phone.open(&opener, Access::ReadWrite),
+            Err(Error::Busy { .. })
+        ));
+        assert_eq!(opener.steps(), ["open ReadWrite", "read 0", "lock"]);
+
+        // The volumes of another disk are not touched.
+        opener.image = pc();
+        assert!(matches!(
+            phone.open(&opener, Access::ReadWrite),
+            Err(Error::DiskChanged(_))
+        ));
+        assert_eq!(opener.steps(), ["open ReadWrite", "read 0"]);
     }
 
     #[test]

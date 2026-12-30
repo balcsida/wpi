@@ -296,34 +296,41 @@ impl<T: Read + Write + Seek> SectorDisk for StreamDisk<T> {
 /// A file or a device whose `flush` asks the operating system to write
 /// everything through to the storage, which the `flush` of a [`File`] does not do.
 #[derive(Debug)]
-pub struct DeviceFile(File);
+pub struct DeviceFile {
+    file: File,
+    /// Locked volumes of the disk, which are free again when this is dropped.
+    _volumes: Vec<File>,
+}
 
 impl DeviceFile {
     /// Wraps an open file or device.
     pub fn new(file: File) -> Self {
-        DeviceFile(file)
+        DeviceFile {
+            file,
+            _volumes: Vec::new(),
+        }
     }
 
-    /// Gives the file back.
+    /// Gives the file back, without the locks on its volumes.
     pub fn into_inner(self) -> File {
-        self.0
+        self.file
     }
 }
 
 impl Read for DeviceFile {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.0.read(buffer)
+        self.file.read(buffer)
     }
 }
 
 impl Write for DeviceFile {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.0.write(data)
+        self.file.write(data)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         const ENOTTY: i32 = 25;
-        match self.0.sync_data() {
+        match self.file.sync_data() {
             // A raw disk of macOS (`/dev/rdisk4`) has no F_FULLFSYNC, and
             // needs none: writes to it do not go through a cache of macOS.
             Err(error) if cfg!(target_os = "macos") && error.raw_os_error() == Some(ENOTTY) => {
@@ -336,7 +343,7 @@ impl Write for DeviceFile {
 
 impl Seek for DeviceFile {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        self.0.seek(position)
+        self.file.seek(position)
     }
 }
 
@@ -357,7 +364,7 @@ impl StreamDisk<DeviceFile> {
             .map_err(|source| Error::file(path, source))?
             .len();
         let mut disk = StreamDisk {
-            stream: DeviceFile(file),
+            stream: DeviceFile::new(file),
             sector_count: Some(len / SECTOR),
             writable: true,
             bounce: None,
@@ -394,11 +401,30 @@ impl StreamDisk<DeviceFile> {
         }
         let file = options.open(path.as_ref())?;
 
-        let mut disk = StreamDisk::new(DeviceFile(file)).with_aligned_transfers();
+        let mut disk = StreamDisk::new(DeviceFile::new(file)).with_aligned_transfers();
         if access == Access::Read {
             disk = disk.read_only();
         }
         Ok(disk)
+    }
+
+    /// Locks and dismounts the volumes of the disk until it is dropped.
+    #[cfg(windows)]
+    pub(crate) fn lock_volumes(&mut self) -> io::Result<()> {
+        let file_systems = crate::volumes::file_system_starts(self)?;
+        let disk = &self.stream.file;
+        self.stream._volumes = crate::volumes::lock_all(
+            &file_systems,
+            || {
+                wpi_usb::volumes::volumes_of(disk)?
+                    .into_iter()
+                    .map(|volume| Ok((volume.start()?, volume)))
+                    .collect()
+            },
+            |volume, force| volume.lock(force),
+            std::thread::sleep,
+        )?;
+        Ok(())
     }
 }
 
