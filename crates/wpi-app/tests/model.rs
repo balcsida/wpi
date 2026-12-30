@@ -12,6 +12,7 @@ use wpi_app::model::{
 };
 use wpi_core::Mode;
 use wpi_core::sim::{EndlessWait, SimBus};
+use wpi_core::sim_lumia::{LumiaJournal, LumiaProfile, SimLumia, commands};
 
 type Events = Arc<Mutex<Vec<Event>>>;
 
@@ -247,6 +248,108 @@ fn a_flash_of_an_unlocked_phone_ends_with_a_hint() {
         let detail = outcome.detail.as_deref().unwrap_or_default();
         assert_eq!(detail.contains("once more"), unlocked, "{detail}");
     }
+}
+
+#[test]
+fn a_phone_that_looks_unlocked_is_only_flashed_anyway() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = common::ffu_file(folder.path(), 4);
+    let bus = bus();
+    bus.plug(
+        "1",
+        DemoLumia::new(DemoConfig {
+            start: DemoMode::Flash,
+            unlocked: true,
+            ..DemoConfig::default()
+        }),
+    );
+    let (mut engine, events) = engine(&bus);
+    engine.poll();
+    take(&events);
+    let flash = |anyway| Request::FlashFfu {
+        path: path.clone(),
+        anyway,
+    };
+    engine.handle(flash(false));
+    let outcome = finished(&take(&events)).clone();
+    assert!(!outcome.success);
+    let detail = outcome.detail.unwrap_or_default();
+    assert!(detail.contains("looks unlocked"), "{detail}");
+
+    engine.handle(flash(true));
+    assert!(finished(&take(&events)).success);
+}
+
+/// A phone of this platform in Simple IO mode, and what it is sent.
+fn in_simple_io(bus: &SimBus, platform_id: &str) -> LumiaJournal {
+    let profile = LumiaProfile {
+        platform_id: platform_id.to_owned(),
+        ..LumiaProfile::default()
+    };
+    let phone = SimLumia::new(profile, Mode::SimpleIo);
+    let journal = phone.journal();
+    bus.plug("1", phone);
+    journal
+}
+
+#[test]
+fn an_ffu_image_is_flashed_in_simple_io_mode() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = common::ffu_file(folder.path(), 200);
+    let bus = bus();
+    let journal = in_simple_io(&bus, "Nokia.MSM8226.P6036.1.2");
+    let (mut engine, events) = engine(&bus);
+    engine.poll();
+    let found = take(&events);
+    let page = page(&found).unwrap();
+    assert_eq!(page.platform_id.as_deref(), Some("Nokia.MSM8226.P6036.1.2"));
+
+    engine.handle(Request::FlashFfu {
+        path,
+        anyway: false,
+    });
+    let events = take(&events);
+    let outcome = finished(&events);
+    assert!(outcome.success, "{outcome:?}\n{events:#?}");
+    let mut progress = events.iter().filter_map(|event| match event {
+        Event::Progress { done, total } => Some((*done, *total)),
+        _ => None,
+    });
+    let size = common::synthetic_ffu(200).len() as u64;
+    assert_eq!(progress.next_back(), Some((size, size)));
+    // It stayed where it was.
+    assert!(
+        commands(&journal)
+            .iter()
+            .all(|command| command.starts_with("SIO:"))
+    );
+}
+
+#[test]
+fn an_image_for_another_phone_is_not_flashed_in_simple_io_mode() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = common::ffu_file(folder.path(), 4);
+    let bus = bus();
+    let journal = in_simple_io(&bus, "Microsoft.MSM8994.P6211.1.1");
+    let (mut engine, events) = engine(&bus);
+    engine.poll();
+    take(&events);
+    let flash = |anyway| Request::FlashFfu {
+        path: path.clone(),
+        anyway,
+    };
+    engine.handle(flash(false));
+    let outcome = finished(&take(&events)).clone();
+    assert!(!outcome.success);
+    let detail = outcome.detail.unwrap_or_default();
+    assert!(detail.contains("Microsoft.MSM8994.P6211.1.1"), "{detail}");
+    let start = "SIO:02".to_owned();
+    assert!(!commands(&journal).contains(&start));
+
+    // The user may know better.
+    engine.handle(flash(true));
+    assert!(finished(&take(&events)).success);
+    assert!(commands(&journal).contains(&start));
 }
 
 #[test]

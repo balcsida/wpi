@@ -1087,9 +1087,9 @@ fn flashing_platform<L: Transport>(ufp: &mut Ufp<L>, probe: &mut Probe<'_>, page
 }
 
 fn simple_io<L: Transport>(io: &mut SimpleIo<L>, probe: &mut Probe<'_>, page: &mut InfoPage) {
-    let id = probe.ask(|| io.id_v2());
+    page.platform_id = probe.ask(|| io.id_v2()).map(|id| id.friendly_name);
     let mut section = Section::new("General info");
-    section.optional("Platform name", id.map(|id| id.friendly_name));
+    section.optional("Platform name", page.platform_id.clone());
     section.row("Operating mode", mode_title(Mode::SimpleIo));
     section.notes.push(BACK_TO_WINDOWS.to_owned());
     page.sections.push(section);
