@@ -255,9 +255,9 @@ WPI_TEST_BACKEND=$PWD/../target/debug/wpi-backend WPI_APP_TOUR=demo swift test -
 cargo phone-write-tests
 ```
 
-**This erases every plugged-in phone whose type you list, and it can break them.** It takes them through two life cycles, first with `wpi` and then with `wpi-tui`. Each flashes the stock image, unlocks the boot loader, makes backups in mass storage mode, turns root access on and off if it can, and relocks the boot loader. After each step the test checks on the phone or in the files that it really worked. At the end the phone is locked and has a fresh stock Windows. An unlocked phone may need the stock image twice: when it stays in flash mode after the first flash, the test flashes it once more. `cargo phone-tests` never starts this test. The life cycle with `wpi` has run on a real Lumia 640 on Linux, the one with `wpi-tui` on no real phone yet. The first run should not be on Windows, which may not let `wpi` write to a disk that it has mounted.
+**This erases every plugged-in phone whose type you list, and it can break them.** It takes them through two life cycles, first with `wpi` and then with `wpi-tui`, and on Windows through a third with `wpi-win32`. Each flashes the stock image, unlocks the boot loader, makes backups in mass storage mode, turns root access on and off if it can, and relocks the boot loader. After each step the test checks on the phone or in the files that it really worked. At the end the phone is locked and has a fresh stock Windows. An unlocked phone may need the stock image twice: when it stays in flash mode after the first flash, the test flashes it once more. `cargo phone-tests` never starts this test. On a real Lumia 640, the life cycle with `wpi` has run on Linux and Windows, and the ones with `wpi-tui` and `wpi-win32` on Windows.
 
-With `wpi-tui` the test opens the app in a terminal of its own, presses the buttons and answers the questions as you would. It ends the app after each step, and `wpi` then reads the phone to check it. All that changes the phone is done in the app. The app sends nothing to the service that shares flashing profiles during the test.
+With `wpi-tui` the test opens the app in a terminal of its own, presses the buttons and answers the questions as you would. It ends the app after each step, and `wpi` then reads the phone to check it. All that changes the phone is done in the app. With `wpi-win32` it does the same in a window outside the screen, so you don't see it. The apps send nothing to the service that shares flashing profiles during the test.
 
 Expect four hours or more for each phone, and many more when there is no flashing profile for it. **Stay with the phone.** At least once you have to hold its power button for about 10 seconds. A large block of `#` signs tells you when, and which phone it is.
 
@@ -295,18 +295,19 @@ WPI_WRITE_DRY_RUN=1 cargo phone-write-tests
 
 If you agree with all of it, run it without `WPI_WRITE_DRY_RUN`. `WPI_WRITE_PHONES` lists the types of phone that may be erased, separated by spaces or commas. Two plugged-in phones of a listed type are both erased. A phone that is not listed is not touched, and the test names it as skipped. An older phone (Bootloader Spec A) is only read.
 
-If the life cycle with `wpi` fails, the one with `wpi-tui` does not start. To run one alone, with the same variables:
+If one life cycle fails, the next one does not start. To run one alone, with the same variables:
 
 ```
 cargo test --release -p wpi-cli --test phone_write -- --ignored --nocapture
 cargo test --release -p wpi-cli -p wpi-tui --test phone_write -- --ignored --nocapture the_terminal_app
+cargo test --release -p wpi-cli -p wpi-win32 --test phone_write -- --ignored --nocapture the_windows_app  # Windows
 ```
 
 #### When it stops
 
-If a step fails after the unlock has started, the test goes on to the step that brings the phone back: it turns root access off, relocks, and flashes the stock image. Before the unlock it stops, or flashes once more if the phone is still in flash mode. It stops for good with this phone when it is gone for ten minutes or is in emergency download mode, when another phone is in its USB port, when another phone is in mass storage mode, or when the last flash fails too. The end of the output says what failed on which phone. The whole output is in `cli-life-cycle.log` and `tui-life-cycle.log`, in `target/tmp/phone-tests/` or in the folder of the phone there.
+If a step fails after the unlock has started, the test goes on to the step that brings the phone back: it turns root access off, relocks, and flashes the stock image. Before the unlock it stops, or flashes once more if the phone is still in flash mode. It stops for good with this phone when it is gone for ten minutes or is in emergency download mode, when another phone is in its USB port, when another phone is in mass storage mode, or when the last flash fails too. The end of the output says what failed on which phone. The whole output is in `cli-life-cycle.log`, `tui-life-cycle.log` and `win32-life-cycle.log`, in `target/tmp/phone-tests/` or in the folder of the phone there.
 
-Ctrl+C stops the test, but not the `wpi` that it started, because the phone could break if that ends in the middle. Leave the cable in until `wpi` has ended too. `wpi-tui` also finishes what it does on the phone, except on Windows, where it ends with the test. But you don't see it any more, and it does not end by itself. Wait until the phone has not restarted for 15 minutes, and then end it with `pkill wpi-tui`.
+Ctrl+C stops the test, but not the `wpi` that it started, because the phone could break if that ends in the middle. Leave the cable in until `wpi` has ended too. `wpi-tui` also finishes what it does on the phone, except on Windows, where it ends with the test, as `wpi-win32` does. But you don't see it any more, and it does not end by itself. Wait until the phone has not restarted for 15 minutes, and then end it with `pkill wpi-tui`.
 
 Then ask `wpi devices` for the mode of the phone. With several phones plugged in, add `--socket` with its socket to the commands below:
 

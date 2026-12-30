@@ -63,6 +63,19 @@ serde_json.workspace = true
 # The pictures of the window tests.
 png = "0.18"
 
+# For the life cycle of a phone, which the tests of wpi-cli have too. It runs
+# only on Windows.
+[target.'cfg(windows)'.dev-dependencies]
+lumia-flashapp.workspace = true
+tempfile.workspace = true
+wpi-backup.workspace = true
+wpi-core.workspace = true
+wpi-imagepatch.workspace = true
+wpi-lumiadb.workspace = true
+wpi-storage.workspace = true
+wpi-usb.workspace = true
+zip.workspace = true
+
 # The lints of the workspace, except that `unsafe` is denied instead of
 # forbidden: the module `sys` allows it, and only there.
 [lints.rust]

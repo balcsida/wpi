@@ -3713,11 +3713,20 @@ name = "wpi-win32"
 version = "0.1.0-alpha.4"
 dependencies = [
  "embed-manifest",
+ "lumia-flashapp",
  "png",
  "serde_json",
+ "tempfile",
  "windows 0.101.0",
  "wpi-app",
+ "wpi-backup",
+ "wpi-core",
+ "wpi-imagepatch",
+ "wpi-lumiadb",
  "wpi-phone-report",
+ "wpi-storage",
+ "wpi-usb",
+ "zip",
 ]
 
 [[package]]
