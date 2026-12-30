@@ -1,12 +1,12 @@
 //! Files of an NTFS volume, read and patched in place.
 
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, Write};
 use std::ops::Range;
 
 use wpi_patch::{PatchTarget, split_relative_path};
 
 use crate::journal::JournalState;
-use crate::ntfs_volume::{Located, Volume, check_readable, pieces_of, read_range};
+use crate::ntfs_volume::{Located, Volume, check_readable, read_range, write_range};
 use crate::record::FileRecord;
 use crate::{Error, Result};
 
@@ -339,23 +339,11 @@ impl<T: Read + Write + Seek> NtfsTarget<T> {
             }
             FileStorage::Clusters { extents } => {
                 // Everything is checked before the first byte is written.
-                let pieces = pieces_of(extents, offset, end);
-                if let Some(hole) = pieces.iter().find(|piece| piece.volume_offset.is_none()) {
+                if let Some(hole) = write_range(&mut self.fs, extents, offset, bytes)? {
                     return Err(Error::SparseRange {
                         path: path.to_owned(),
-                        offset: hole.file_offset,
+                        offset: hole,
                     });
-                }
-                for piece in pieces {
-                    let Some(position) = piece.volume_offset else {
-                        continue;
-                    };
-                    let start = (piece.file_offset - offset) as usize;
-                    let data = &bytes[start..start + piece.len as usize];
-                    self.fs
-                        .seek(SeekFrom::Start(position))
-                        .and_then(|_| self.fs.write_all(data))
-                        .map_err(|source| Error::volume_io("write", position, source))?;
                 }
             }
         }

@@ -13,7 +13,7 @@
 //! * The initialised size of an attribute, and the journal.
 
 use std::cmp::Ordering;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use ntfs::attribute_value::NtfsAttributeValue;
 use ntfs::structured_values::{NtfsAttributeList, NtfsFileAttributeFlags, NtfsVolumeFlags};
@@ -697,4 +697,30 @@ pub(crate) fn read_range<T: Read + Seek>(
         }
     }
     Ok(content)
+}
+
+/// Writes `bytes` at `offset` of an attribute with these runs. The range has
+/// to be inside its initialised size. Nothing is written when a part of it
+/// has no clusters: the offset of that part comes back then.
+pub(crate) fn write_range<T: Write + Seek>(
+    fs: &mut T,
+    extents: &[Extent],
+    offset: u64,
+    bytes: &[u8],
+) -> Result<Option<u64>> {
+    let pieces = pieces_of(extents, offset, offset + bytes.len() as u64);
+    if let Some(hole) = pieces.iter().find(|piece| piece.volume_offset.is_none()) {
+        return Ok(Some(hole.file_offset));
+    }
+    for piece in pieces {
+        let Some(position) = piece.volume_offset else {
+            continue;
+        };
+        let start = (piece.file_offset - offset) as usize;
+        let data = &bytes[start..start + piece.len as usize];
+        fs.seek(SeekFrom::Start(position))
+            .and_then(|_| fs.write_all(data))
+            .map_err(|source| Error::volume_io("write", position, source))?;
+    }
+    Ok(None)
 }
