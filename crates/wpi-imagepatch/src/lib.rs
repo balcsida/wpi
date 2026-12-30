@@ -14,7 +14,7 @@
 //! * the Mass Storage parts of the unlock, relock and root access flows, on
 //!   a [`wpi_storage::MassStorage`] that holds the disk of the phone or an
 //!   image of it (the functions of the module `phone`, re-exported here);
-//! * on Windows, [`OwnershipTarget`], which patches files that belong to
+//! * on Windows, `OwnershipTarget`, which patches files that belong to
 //!   TrustedInstaller on a mounted volume.
 //!
 //! Volumes are reached through [`FileVolume`] (EFIESP: a FAT image or

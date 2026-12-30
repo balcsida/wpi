@@ -160,7 +160,25 @@ pub fn disable_root_access<B: Bus, O: DiskOpener>(
         let mut storage = run.open_disk(opener, volumes)?;
         root_access_statuses(&mut run, &mut storage, "Disable")?;
         let engine = wpi_imagepatch::default_engine()?;
-        wpi_imagepatch::disable_root_access(&mut storage, volumes, &engine)?;
+        let steps = wpi_imagepatch::disable_root_access(&mut storage, volumes, &engine)?;
+        // The original shows success whatever its restores did. Here a
+        // restore that failed, or that knew no version of the files, is told.
+        let mut failed = false;
+        for step in &steps {
+            let problem = match &step.outcome {
+                Ok(Some(_)) => continue,
+                Ok(None) => "no known version of the files was found".to_owned(),
+                Err(error) => error.to_string(),
+            };
+            failed = true;
+            run.log(&format!("{} was not restored: {problem}", step.definition));
+        }
+        if failed {
+            return Err(Error::failed(
+                "Root Access could not be disabled.",
+                Some("Not every patched file was put back, see the log."),
+            ));
+        }
     }
     Ok(run.finish("Root Access successfully disabled!", None))
 }

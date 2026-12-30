@@ -44,7 +44,7 @@ pub enum VolumeAccess {
     /// Through the file system of the host, as the original does: the root
     /// folder of the mounted MainOS volume, like `E:\`, with EFIESP in its
     /// folder `EFIESP`. On Windows the files of MainOS are patched through
-    /// [`OwnershipTarget`](crate::OwnershipTarget), which needs an elevated
+    /// `OwnershipTarget`, which needs an elevated
     /// process; elsewhere through a plain folder.
     Mounted(PathBuf),
 }

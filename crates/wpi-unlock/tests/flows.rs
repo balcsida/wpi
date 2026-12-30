@@ -1074,6 +1074,16 @@ fn main_os_hashes(disk: &SharedDisk, files: &BTreeMap<String, String>) -> BTreeM
         .collect()
 }
 
+/// Inverts the first byte of a file of MainOS and returns what it was.
+fn flip_first_byte(disk: &SharedDisk, path: &str) -> u8 {
+    let mut bytes = disk.lock().unwrap();
+    let mut storage = MassStorage::new(StreamDisk::new(io::Cursor::new(&mut bytes[..])));
+    let mut target = NtfsTarget::new(storage.partition_stream("MainOS").unwrap()).unwrap();
+    let old = target.read(path).unwrap()[0];
+    target.write_at(path, 0, &[old ^ 0xFF]).unwrap();
+    old
+}
+
 /// Whether some write of the flash application carried these bytes.
 fn was_sent(phone: &FakeLumia, data: &[u8]) -> bool {
     phone
@@ -1348,6 +1358,44 @@ fn a_spec_b_phone_is_unlocked_and_relocked() {
         main_os_hashes(&disk, &recorded.main_os_original),
         recorded.main_os_patched
     );
+    // A file that Root Access patched and that is in no known state any
+    // more: the restore is not reported as a success.
+    let changed = recorded
+        .main_os_root_access_only
+        .iter()
+        .find(|(path, hash)| recorded.main_os_original.get(*path) != Some(*hash))
+        .map(|(path, _)| path.clone())
+        .unwrap();
+    let first_byte = flip_first_byte(&disk, &changed);
+    let found = session.connect(Duration::from_secs(1)).unwrap().phone;
+    let mut host = Recorder::default();
+    let error = {
+        let mut hooks = SwitchHooks::with_bus(&mut host, &mut store, bus.clone());
+        wpi_unlock::disable_root_access(
+            &mut hooks,
+            &mut session,
+            found,
+            &disks,
+            &VolumeAccess::Partitions,
+        )
+        .err()
+        .unwrap()
+    };
+    assert!(
+        error
+            .to_string()
+            .starts_with("Root Access could not be disabled."),
+        "{error}"
+    );
+    assert!(
+        compact(&host)
+            .iter()
+            .any(|line| line.starts_with("RootAccess-MainOS was not restored: ")),
+        "{:?}",
+        compact(&host)
+    );
+    assert_eq!(flip_first_byte(&disk, &changed), first_byte ^ 0xFF);
+
     let found = session.connect(Duration::from_secs(1)).unwrap().phone;
     assert_eq!(found.mode(), Mode::MassStorage);
     let mut host = Recorder::default();

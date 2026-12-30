@@ -17,8 +17,8 @@ env:
 
 jobs:
   # The checks of every push, and those on Windows and macOS, which only run
-  # here. The build below does not wait for them, so a release still gets its
-  # files when a test fails; look at this job before trusting them.
+  # here. The build below waits for them, so a release gets no files when one
+  # of them fails.
   checks:
     name: Checks
     # Started by hand this workflow only tries the build.
@@ -27,6 +27,9 @@ jobs:
 
   build:
     name: Build (${{ matrix.name }})
+    needs: checks
+    # Without this a build started by hand would be skipped with the checks.
+    if: ${{ !cancelled() && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
     runs-on: ${{ matrix.os }}
     permissions:
       # To attach the archives to the release.
@@ -35,8 +38,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Not ubuntu-latest: what is built on a newer Ubuntu does not start
+          # on 24.04, which the README names for wpi-gtk.
           - name: linux-x86_64
-            os: ubuntu-latest
+            os: ubuntu-24.04
             targets: x86_64-unknown-linux-gnu
           - name: windows-x86_64
             os: windows-latest
@@ -52,6 +57,18 @@ jobs:
       VERSION: ${{ github.event.release.tag_name || github.sha }}
     steps:
       - uses: actions/checkout@v7
+
+      # Otherwise the archives are named after one version while
+      # `wpi --version` says another.
+      - name: Check that the tag is the version of Cargo.toml
+        if: github.event_name == 'release'
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          if [ "$VERSION" != "v$version" ]; then
+            echo "::error::The tag is $VERSION, but Cargo.toml says $version"
+            exit 1
+          fi
 
       - name: Install Rust
         shell: bash
