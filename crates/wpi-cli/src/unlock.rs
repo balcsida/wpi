@@ -140,6 +140,7 @@ fn confirm(target: &PhoneTarget, what: &[String]) -> CliResult {
     for line in what {
         println!("  {line}");
     }
+    crate::sharing::announce();
     if target.yes {
         return Ok(());
     }

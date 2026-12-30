@@ -10,7 +10,7 @@
 //! and emergency files that some steps name are only read.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use wpi_repo::settings::{FileSettings, SettingsStore};
 use wpi_test_oracle::{Oracle, Value, list, text};
@@ -54,17 +54,22 @@ impl Settings {
         }
     }
 
-    fn wpi(&self, args: &[&str]) -> Output {
+    fn command(&self, args: &[&str]) -> Command {
         let root = self.folder.path();
-        Command::new(env!("CARGO_BIN_EXE_wpi"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_wpi"));
+        command
             .args(args)
+            .env("WPI_NO_SHARING", "1")
             .env("ALLUSERSPROFILE", root)
             .env("APPDATA", root.join("AppData"))
             .env("HOME", root)
             .env("XDG_CONFIG_HOME", root.join("config"))
-            .env("XDG_DATA_HOME", root.join("data"))
-            .output()
-            .expect("the wpi binary runs")
+            .env("XDG_DATA_HOME", root.join("data"));
+        command
+    }
+
+    fn wpi(&self, args: &[&str]) -> Output {
+        self.command(args).output().expect("the wpi binary runs")
     }
 }
 
@@ -107,6 +112,42 @@ fn sharing_is_one_setting_for_the_apps_and_the_command_line() {
     says(&["sharing", "off"], "Sharing is off:");
     says(&["sharing", "on"], "Sharing is on:");
     assert_eq!(stored.share_flash_results().unwrap(), Some(true));
+}
+
+/// The question before a flash gets no answer here, so `wpi` ends before it
+/// looks for a phone. The socket and the proxy lead nowhere, in case it ever
+/// goes on.
+#[test]
+fn sharing_is_announced_before_the_question() {
+    let settings = Settings::new();
+    let list = settings.folder.path().join("gpt.xml");
+    std::fs::write(&list, "<Partitions/>").unwrap();
+    let list = list.to_str().unwrap();
+    let announced = |off_for_this_run: bool| {
+        let mut command = settings.command(&["restore-gpt", list, "--socket", "none"]);
+        if !off_for_this_run {
+            command.env_remove("WPI_NO_SHARING");
+        }
+        let output = command
+            .env("ALL_PROXY", "http://127.0.0.1:9")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(stderr(&output).contains("nothing was written"));
+        let lines = stdout(&output);
+        assert!(lines.last().unwrap().starts_with("Continue?"), "{lines:?}");
+        lines
+            .iter()
+            .filter(|line| line.contains("`wpi sharing off`"))
+            .count()
+    };
+
+    assert_eq!(announced(false), 1);
+    assert_eq!(announced(true), 0);
+    settings.wpi(&["sharing", "off"]);
+    assert_eq!(announced(false), 0);
 }
 
 #[test]

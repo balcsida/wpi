@@ -8,6 +8,7 @@
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use wpi_core::{Mode, Session, UsbBus};
@@ -261,6 +262,7 @@ fn confirm(target: &Target, what: &[String]) -> CliResult {
     for line in what {
         println!("  {line}");
     }
+    crate::sharing::announce();
     if target.yes {
         return Ok(());
     }
@@ -279,15 +281,18 @@ fn file_size(path: &Path) -> Result<u64, std::io::Error> {
     Ok(std::fs::metadata(path)?.len())
 }
 
-/// The settings of the app, where the profiles and the repository are.
+/// The settings of the app, where the profiles and the repository are, with
+/// the shared profiles.
 pub(crate) fn open_store() -> Result<ConfigStore, Box<dyn std::error::Error>> {
-    let path = Locations::find()?.config_file;
+    let places = Locations::find()?;
+    let path = places.config_file;
     let config = if path.exists() {
         Config::load(&path)?
     } else {
         Config::default()
     };
-    Ok(ConfigStore::new(config, Some(&path)))
+    let sharing = crate::sharing::open(&places.settings_file);
+    Ok(ConfigStore::new(config, Some(&path)).with_sharing(Arc::new(sharing)))
 }
 
 fn ffu_line(ffu: Option<&Path>) -> String {
