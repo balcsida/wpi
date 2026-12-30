@@ -126,7 +126,7 @@ pub struct InfoPage {
     /// The groups of values.
     pub sections: Vec<Section>,
     /// The platform ID that an FFU image has to be made for, when the mode
-    /// tells it (flash mode and the flashing platform do).
+    /// tells it (flash mode, the flashing platform and SimpleIO do).
     pub platform_id: Option<String>,
     /// The firmware version on the phone, when the mode tells it.
     pub firmware: Option<String>,
@@ -1083,7 +1083,10 @@ fn flashing_platform<L: Transport>(ufp: &mut Ufp<L>, probe: &mut Probe<'_>, page
     section.row("Public Phone ID", spaced(&public_id));
     page.sections.push(section);
 
-    page.platform_id = info.and_then(|info| info.platform_id);
+    if let Some(info) = info {
+        page.platform_id = info.platform_id;
+        page.looks_unlocked = !info.uefi_secure_boot_enabled;
+    }
 }
 
 fn simple_io<L: Transport>(io: &mut SimpleIo<L>, probe: &mut Probe<'_>, page: &mut InfoPage) {

@@ -589,31 +589,39 @@ impl<B: Bus> Operation<B> for FlashFfu {
             ),
         );
 
-        let mode = match context.lumia().connect() {
-            Ok(mode) => mode,
-            Err(error) => return failure(error.to_string()),
-        };
+        if let Err(error) = context.lumia().connect() {
+            return failure(error.to_string());
+        }
         let phone_platform;
         let mut looks_unlocked = false;
-        if mode == Mode::SimpleIo {
+        match context.lumia().phone_mut() {
             // The phone takes the image in this mode, which tells nothing
             // about its boot loader. After a flash that was cut off it may
             // not answer until the next one starts.
-            phone_platform = match context.lumia().phone_mut() {
-                Some(Phone::SimpleIo(phone)) => phone.id().ok().map(|id| id.friendly_name),
-                _ => None,
-            };
-        } else {
-            let info = match context.with_switching(|lumia, options| lumia.phone_info(options)) {
-                Ok(info) => info,
-                Err(error) => return failure(error.to_string()),
-            };
-            for line in info.log_lines(LogAudience::File) {
-                context.log(Severity::Info, line);
+            Some(Phone::SimpleIo(phone)) => {
+                phone_platform = phone.id().ok().map(|id| id.friendly_name);
             }
-            looks_unlocked =
-                info.flash_app_protocol_version_major >= 2 && !info.uefi_secure_boot_enabled;
-            phone_platform = info.platform_id;
+            // Here it takes the image too.
+            Some(Phone::Ufp(phone)) => match phone.phone_info() {
+                Ok(info) => {
+                    looks_unlocked = !info.uefi_secure_boot_enabled;
+                    phone_platform = info.platform_id.clone();
+                }
+                Err(error) => return failure(error.to_string()),
+            },
+            _ => {
+                let info = match context.with_switching(|lumia, options| lumia.phone_info(options))
+                {
+                    Ok(info) => info,
+                    Err(error) => return failure(error.to_string()),
+                };
+                for line in info.log_lines(LogAudience::File) {
+                    context.log(Severity::Info, line);
+                }
+                looks_unlocked =
+                    info.flash_app_protocol_version_major >= 2 && !info.uefi_secure_boot_enabled;
+                phone_platform = info.platform_id;
+            }
         }
 
         match ffu::fit(&image_platform, phone_platform.as_deref()) {

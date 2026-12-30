@@ -1052,6 +1052,10 @@ impl AppState {
             Some(Mode::SimpleIo) => {
                 "The phone is in SimpleIO mode. You can continue to flash the FFU image."
             }
+            Some(Mode::Ufp) => {
+                "The phone is in Unified Flashing Platform mode. You can continue to flash the \
+                 FFU image."
+            }
             Some(_) => {
                 "When you continue, the phone will be switched to Flash mode and then the FFU image \
                  will be flashed."
@@ -1216,10 +1220,11 @@ mod tests {
             mode: Mode::Flash,
         });
         assert!(state.flash_check().can_start);
-        // Only a phone in one of these two modes is not switched first.
+        // Only a phone in one of these modes is not switched first.
         for (mode, stays) in [
             (Mode::Normal, false),
             (Mode::SimpleIo, true),
+            (Mode::Ufp, true),
             (Mode::Flash, true),
         ] {
             state.apply(Event::Connected {
