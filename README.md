@@ -12,7 +12,7 @@ Only four real phones were unlocked with it so far. Everything else was tested o
 
 | Phone | Bootloader | System | Interface | What ran |
 | --- | --- | --- | --- | --- |
-| Lumia 640 | Spec B | Windows | `wpi-win32` | Unlock |
+| Lumia 640 (RM-1077) | Spec B | Linux, Windows | `wpi`, on Windows also `wpi-tui` and `wpi-win32` | Unlock, relock, flash of a complete image, backup, mode switches |
 | Lumia 820 | Spec A | Windows | `wpi-win32` | Unlock |
 | Lumia 1520 (RM-937) | Spec B | macOS | `WPInternals.app` | Unlock, root access |
 | Lumia 550 (RM-1127) | Spec B | Linux | `wpi-gtk`, `wpi`, `wpi-tui` | Unlock, relock, flash of a complete image, backup, root access on and off, mode switches |
@@ -34,7 +34,7 @@ What I know is missing or untested:
 - The firmware download from LumiaDB is new. Emergency files, the parts of images that unlocking needs and complete images were downloaded from the real one.
 - In a virtual machine a phone that runs Windows may not answer. See "When it can't read your phone".
 - On macOS the unlock needs the disk of the phone in mass storage mode, and for that administrator rights and Full Disk Access. The tool checks both before it writes anything. The app asks for them; run `wpi` with `sudo`, in a terminal that has Full Disk Access.
-- On macOS the Lumia 1520 could not be switched out of mass storage mode by the app. Hold its power button for about 10 seconds instead, until it vibrates. Other phones with the same mass storage mode need that too. There is a new patch for it, which was never tried on a real phone. See "Leaving mass storage mode".
+- On macOS the Lumia 1520 could not be switched out of mass storage mode by the app. Hold its power button for about 10 seconds instead, until it vibrates. Other phones with the same mass storage mode need that too. There is a new patch for it. A Lumia 640 with that patch restarted by itself on Linux and Windows. On macOS and on the Lumia 1520 it was never tried. See "Leaving mass storage mode".
 - Flashing MMOS is not ported. The Patcher is not ported either.
 - When the unlock assistant reads a phone in emergency download mode, a boot ROM that speaks Sahara (a Lumia 550 has one) is asked in Sahara for the hash of its root key, the serial number of its chip and its hardware ID. The original asks every phone in the older protocol there; a Lumia 550 took no more packets after that until it was restarted. The Sahara questions never ran on a phone.
 - Sharing flashing profiles is on by default in the apps, in `wpi-tui` and in `wpi`. They send how a custom flash went (phone type, platform ID, firmware versions, flashing settings and where they came from, the result, the version of the program and a random number for your PC, but no serial number, IMEI or product code) to a service that I run. To turn it off, untick it on the Download page or run `wpi sharing off`. It is one setting for all of them, and `wpi sharing` shows it. Profiles that others shared are looked up also when it is off, which sends the platform ID and the firmware versions. With `WPI_NO_SHARING=1` a run of `wpi` does neither; with `sudo` write it as `sudo WPI_NO_SHARING=1 wpi ...`. Each user has a setting of their own, so on Linux `sudo wpi` uses the one of root. Both work with the real service in the apps: a Lumia 550 has sent reports. In `wpi` they were only tried with a simulated service.

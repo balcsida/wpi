@@ -399,7 +399,7 @@ fn run_with(command: UnlockCommand, printer: &mut Printer, store: &mut ConfigSto
     }
 }
 
-const SPEC_A_REFUSED: &str = "the command line cannot unlock or relock a phone with the older boot loader (Spec A); the apps can. Nothing was written to the phone";
+const SPEC_A_REFUSED: &str = "the command line cannot unlock or relock a phone with the older boot loader (Spec A); the apps can. Nothing was written to the phone. It is in flash mode now, `wpi switch-mode normal` starts Windows";
 
 /// A phone in flash mode and what it is.
 type Inspected<L> = (wpi_core::Phone<L>, PhoneFacts);
