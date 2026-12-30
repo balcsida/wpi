@@ -76,7 +76,7 @@ pub struct LumiaProfile {
     pub phone_type: String,
     /// The firmware version, as the flash application tells it.
     pub firmware: String,
-    /// The platform, as the boot loader tells it in Simple IO mode.
+    /// The platform, as the boot loader tells it in Simple IO and UFP mode.
     pub platform_id: String,
     /// The first sector of the partition `UEFI_BS_NV`.
     pub nv_first_sector: u64,
@@ -295,11 +295,18 @@ impl SimLumia {
     fn info(&self, app: Mode) -> Vec<u8> {
         let kind = match app {
             Mode::BootManager => 1,
-            Mode::Flash => 2,
+            Mode::Flash | Mode::Ufp => 2,
             _ => 3,
         };
         let mut answer = vec![b'N', b'O', b'K', b'V', 0, kind];
         answer.extend(self.versions());
+        // Security: platform secure boot, secure FFU, JTAG off, no RDC, not
+        // authenticated, UEFI secure boot, SHK.
+        let secure = u8::from(self.profile.secure_boot_loader);
+        let uefi = u8::from(!self.profile.unlocked);
+        let security = [
+            0x0F, 0x00, 0x08, 0x01, 0x01, secure, 0x01, 0x00, 0x00, uefi, 0x01,
+        ];
         match app {
             Mode::BootManager => {
                 answer.push(2);
@@ -313,16 +320,22 @@ impl SimLumia {
                 // The write buffer.
                 answer.extend([0x02, 0x00, 0x04]);
                 answer.extend(0x0002_0000u32.to_be_bytes());
-                // Security: platform secure boot, secure FFU, JTAG off, no
-                // RDC, not authenticated, UEFI secure boot, SHK.
-                let secure = u8::from(self.profile.secure_boot_loader);
-                let uefi = u8::from(!self.profile.unlocked);
-                answer.extend([
-                    0x0F, 0x00, 0x08, 0x01, 0x01, secure, 0x01, 0x00, 0x00, uefi, 0x01,
-                ]);
+                answer.extend(security);
                 // Synchronous flashing, versions 1 and 2.
                 answer.extend([0x10, 0x00, 0x03, 0x01, 0x00, 0x05]);
                 answer.extend([0x1F, 0x00, 0x01, u8::from(self.profile.mmos_over_usb)]);
+            }
+            Mode::Ufp => {
+                answer.push(4);
+                // The write buffer.
+                answer.extend([0x02, 0x00, 0x04]);
+                answer.extend(0x0024_0000u32.to_be_bytes());
+                let platform_id = self.profile.platform_id.as_bytes();
+                answer.extend([0x05, 0x00, platform_id.len() as u8]);
+                answer.extend(platform_id);
+                answer.extend(security);
+                // Every flash protocol.
+                answer.extend([0x10, 0x00, 0x03, 0x01, 0x00, 0x1F]);
             }
             _ => answer.push(0),
         }
@@ -390,6 +403,7 @@ impl SimLumia {
             Mode::BootManager | Mode::Flash | Mode::PhoneInfo => self.uefi(mode, data),
             Mode::Normal | Mode::Label => self.care_suite(data),
             Mode::Ufp => match data {
+                b"NOKV" => (vec![self.info(mode)], Effect::Stay),
                 b"NOKR" => (Vec::new(), self.restart_to(Mode::BootManager)),
                 b"NOKZ" => (
                     Vec::new(),
@@ -399,6 +413,7 @@ impl SimLumia {
                     }),
                 ),
                 b"NOKI" => (vec![b"NOKI".to_vec()], Effect::Stay),
+                _ if data.starts_with(b"NOKXFS") => (vec![accepted(b"NOKXFS")], Effect::Stay),
                 _ => (vec![b"NOKU".to_vec()], Effect::Stay),
             },
             Mode::SimpleIo => self.simple_io(data),
