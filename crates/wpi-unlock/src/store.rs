@@ -88,6 +88,15 @@ pub trait ProfileStore {
         ffu_firmware: Option<&str>,
     ) -> Option<FlashProfile>;
 
+    /// The same without the shared profiles, which nobody tried on this PC.
+    fn own_profile(
+        &mut self,
+        phone: &PhoneIdentity,
+        ffu_firmware: Option<&str>,
+    ) -> Option<FlashProfile> {
+        self.profile(phone, ffu_firmware)
+    }
+
     /// Remembers settings that worked (`App.Config.SetProfile`).
     fn save_profile(
         &mut self,
@@ -520,6 +529,15 @@ impl ProfileStore for ConfigStore {
         phone: &PhoneIdentity,
         ffu_firmware: Option<&str>,
     ) -> Option<FlashProfile> {
+        self.own_profile(phone, ffu_firmware)
+            .or_else(|| self.shared_profile(phone, ffu_firmware))
+    }
+
+    fn own_profile(
+        &mut self,
+        phone: &PhoneIdentity,
+        ffu_firmware: Option<&str>,
+    ) -> Option<FlashProfile> {
         self.origin = Origin::Scan;
         self.profile_note = None;
         let known = self
@@ -540,7 +558,7 @@ impl ProfileStore for ConfigStore {
             }
             return Some(profile_of(settings));
         }
-        self.shared_profile(phone, ffu_firmware)
+        None
     }
 
     fn report(&mut self, report: &AttemptReport<'_>) {

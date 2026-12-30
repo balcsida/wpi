@@ -5,6 +5,8 @@
 mod common;
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::{FakeLumia, PHONE_PARTITIONS, Restart, Settings};
@@ -12,8 +14,9 @@ use wpi_core::sim::SimBus;
 use wpi_core::{Mode, Phone, Session};
 use wpi_customflash::v2::FlashProfile;
 use wpi_unlock::{
-    Activity, CustomFlash, Error, Event, FindProfileOutcome, FlashPart, Flasher, Host, Limits,
-    ManualReset, MemoryStore, PhoneIdentity, ProfileStore, Wait,
+    Activity, ConfigStore, CustomFlash, Error, Event, FindProfileOutcome, FlashPart, Flasher, Host,
+    Limits, ManualReset, MemoryStore, PhoneIdentity, ProfileSharing, ProfileStore, SharedLookup,
+    Wait,
 };
 
 // ---------------------------------------------------------------------------
@@ -799,6 +802,56 @@ fn a_stored_profile_ends_the_search_at_once() {
         rig.phone.commands(),
         names(&["NOKD", "NOKV", "NOKXFR", "NOKXFR"])
     );
+}
+
+/// Shared profiles that have one for every phone, and count the lookups.
+#[derive(Debug, Default)]
+struct OneShared(AtomicUsize);
+
+impl ProfileSharing for OneShared {
+    fn find(&self, _: &PhoneIdentity, _: Option<&str>) -> Result<SharedLookup, String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(SharedLookup::Found(wpi_repo::FlashProfile {
+            phone_type: None,
+            platform_id: None,
+            product_code: None,
+            phone_firmware: None,
+            ffu_firmware: None,
+            settings: wpi_repo::FlashSettings {
+                fill_size: 0x800,
+                header_size: 0x21000,
+                assume_image_header_falls_in_gap: false,
+                allocate_async_buffers_on_phone: true,
+            },
+            source: wpi_repo::ProfileSource::Shared {
+                confirmed: false,
+                installs: 1,
+            },
+        }))
+    }
+
+    fn report(&self, _: &wpi_repo::shared::FlashReport<'_>) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
+#[test]
+fn the_search_for_a_profile_tries_a_shared_one_and_saves_it() {
+    let mut rig = Rig::new(Settings::default());
+    let ffu = rig.ffu();
+    let mut host = Recorder::default();
+    let sharing = Arc::new(OneShared::default());
+    let mut store =
+        ConfigStore::new(wpi_repo::Config::default(), None).with_sharing(sharing.clone());
+    let phone = rig.take();
+    let (outcome, _) = Flasher::new(&mut host, &mut store)
+        .find_flashing_profile(&mut rig.session, phone, Some(&ffu), true, false)
+        .unwrap();
+    assert_eq!(outcome, FindProfileOutcome::Found);
+    let saved = &store.config.flash_profiles;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].settings.header_size, 0x21000);
+    assert_eq!(sharing.0.load(Ordering::SeqCst), 1);
 }
 
 #[test]
