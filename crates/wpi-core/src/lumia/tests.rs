@@ -137,6 +137,24 @@ fn the_partition_table_from_flash_mode() {
 }
 
 #[test]
+fn a_flash_of_an_unlocked_phone_comes_with_a_hint() {
+    for unlocked in [true, false] {
+        let profile = LumiaProfile {
+            unlocked,
+            ..LumiaProfile::default()
+        };
+        let (mut lumia, _, _) = lumia(profile, Mode::Flash);
+        let ffu = Ffu::new(Cursor::new(synthetic_ffu(3))).unwrap();
+        let report = lumia
+            .flash_ffu(ffu, None, &mut SwitchOptions::default())
+            .unwrap();
+        // The signature is still checked, so that tells nothing.
+        assert!(!report.signature_check_skipped);
+        assert_eq!(report.hint().is_some(), unlocked);
+    }
+}
+
+#[test]
 fn an_ffu_image_from_the_operating_system() {
     let (mut lumia, bus, journal) = lumia(LumiaProfile::default(), Mode::Normal);
     let image = synthetic_ffu(3);

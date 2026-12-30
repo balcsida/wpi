@@ -221,6 +221,35 @@ fn an_ffu_image_is_flashed_with_progress() {
 }
 
 #[test]
+fn a_flash_of_an_unlocked_phone_ends_with_a_hint() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = common::ffu_file(folder.path(), 4);
+    for unlocked in [true, false] {
+        let bus = bus();
+        bus.plug(
+            "1",
+            DemoLumia::new(DemoConfig {
+                start: DemoMode::Flash,
+                unlocked,
+                ..DemoConfig::default()
+            }),
+        );
+        let (mut engine, events) = engine(&bus);
+        engine.poll();
+        take(&events);
+        engine.handle(Request::FlashFfu {
+            path: path.clone(),
+            anyway: unlocked,
+        });
+        let events = take(&events);
+        let outcome = finished(&events);
+        assert!(outcome.success, "{outcome:?}\n{events:#?}");
+        let detail = outcome.detail.as_deref().unwrap_or_default();
+        assert_eq!(detail.contains("once more"), unlocked, "{detail}");
+    }
+}
+
+#[test]
 fn a_flash_that_the_phone_refuses_is_reported() {
     let folder = tempfile::tempdir().unwrap();
     let path = common::ffu_file(folder.path(), 200);

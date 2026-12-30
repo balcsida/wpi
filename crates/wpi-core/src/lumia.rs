@@ -26,6 +26,20 @@ pub struct FlashReport {
     pub then: Option<ModeChange>,
 }
 
+impl FlashReport {
+    /// What to tell the user after the flash, when something is to be told.
+    pub fn hint(&self) -> Option<&'static str> {
+        // Seen on a Lumia 640: only a second flash of the image helped. Its
+        // flash application still checked the signature.
+        let info = &self.info;
+        let unlocked = info.flash_app_protocol_version_major >= 2 && !info.uefi_secure_boot_enabled;
+        unlocked.then_some(
+            "The phone had an unlocked boot loader. It may come back in flash mode instead of \
+             starting Windows. If it does, flash the same image once more.",
+        )
+    }
+}
+
 /// What the test of an emergency programmer showed.
 #[derive(Debug, Clone)]
 pub struct ProgrammerTest {
