@@ -376,8 +376,10 @@ pub(crate) fn flash_ffu(args: &PhoneArgs, path: &Path) -> CliResult {
     });
     println!();
     let report = report?;
-    for line in report.info.log_lines(LogAudience::Console) {
-        println!("{line}");
+    if let Some(info) = &report.info {
+        for line in info.log_lines(LogAudience::Console) {
+            println!("{line}");
+        }
     }
     if report.signature_check_skipped {
         println!("The boot loader is not secure: the signature of the image was not checked");

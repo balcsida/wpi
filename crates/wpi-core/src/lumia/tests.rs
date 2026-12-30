@@ -197,6 +197,88 @@ fn an_ffu_image_from_the_operating_system() {
 }
 
 #[test]
+fn an_ffu_image_over_simple_io() {
+    let (mut lumia, bus, journal) = lumia(LumiaProfile::default(), Mode::SimpleIo);
+    let image = synthetic_ffu(3);
+    let size = image.len() as u64;
+    let ffu = Ffu::new(Cursor::new(image)).unwrap();
+    let mut counted = Vec::new();
+    let mut count = |done: u64, of: u64| counted.push((done, of));
+    let report = lumia
+        .flash_ffu(ffu, Some(&mut count), &mut SwitchOptions::default())
+        .unwrap();
+    assert!(report.info.is_none());
+    assert!(!report.signature_check_skipped);
+    assert!(matches!(report.then, Some(ModeChange::Reconnect(_))));
+    let sent = commands(&journal);
+    assert_eq!(sent[..2], ["SIO:01", "SIO:02"]);
+    // One packet, in transfers.
+    assert_eq!(sent.len(), 2 + 17);
+    assert_eq!(counted, [(size, size)]);
+    assert_eq!(lumia.mode(), None);
+    // The phone starts Windows on its own.
+    assert_eq!(lumia.session_mut().bus_mut().devices().unwrap(), Vec::new());
+    let mut bus = bus;
+    bus.pause(Duration::from_secs(30));
+    assert_eq!(lumia.connect().unwrap(), Mode::Normal);
+}
+
+/// Flashes an image of two packets over Simple IO and calls `trouble` with
+/// the bus after the first one.
+fn flash_with_trouble(trouble: impl Fn(&SimBus)) -> (Result<FlashReport, Error>, Vec<u64>) {
+    let (mut lumia, bus, _) = lumia(LumiaProfile::default(), Mode::SimpleIo);
+    let ffu = Ffu::new(Cursor::new(synthetic_ffu(20))).unwrap();
+    let mut counted = Vec::new();
+    let mut count = |done: u64, _| {
+        if counted.is_empty() {
+            trouble(&bus);
+        }
+        counted.push(done);
+    };
+    let result = lumia.flash_ffu(ffu, Some(&mut count), &mut SwitchOptions::default());
+    assert_eq!(lumia.mode(), None);
+    (result, counted)
+}
+
+#[test]
+fn a_flash_over_simple_io_goes_on_when_the_phone_is_back() {
+    let (result, counted) = flash_with_trouble(|bus| {
+        let phone = SimLumia::new(LumiaProfile::default(), Mode::SimpleIo);
+        bus.plug("port-1", phone);
+        // Another phone does not get in the way.
+        let phone = SimLumia::new(LumiaProfile::default(), Mode::SimpleIo);
+        bus.plug("port-2", phone);
+    });
+    result.unwrap();
+    // It was restarted, so it wants everything again.
+    assert_eq!(counted, [0x4_0000, 0x4_0000, 0x6_4000]);
+}
+
+#[test]
+fn a_flash_over_simple_io_ends_when_the_phone_is_not_back() {
+    let (result, _) = flash_with_trouble(|bus| bus.unplug("port-1"));
+    assert!(
+        matches!(result, Err(Error::NoPhone { waited }) if waited == Duration::from_secs(30)),
+        "{result:?}"
+    );
+
+    let (result, _) = flash_with_trouble(|bus| {
+        let phone = SimLumia::new(LumiaProfile::default(), Mode::Normal);
+        bus.plug("port-1", phone);
+    });
+    assert!(
+        matches!(
+            result,
+            Err(Error::WrongMode {
+                wanted: Mode::SimpleIo,
+                found: Mode::Normal
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn a_programmer_from_the_boot_manager() {
     let (mut lumia, bus, journal) = lumia(LumiaProfile::default(), Mode::BootManager);
     let programmer = vec![0xC3; 0x50];
