@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 thiserror.workspace = true
 wpi-bytes.workspace = true
+wpi-ffu.workspace = true
 wpi-transport.workspace = true
 
 [dev-dependencies]

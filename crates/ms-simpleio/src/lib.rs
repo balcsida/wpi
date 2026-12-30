@@ -9,11 +9,20 @@
 //! Copyright (c) 2026 The DuoWOA authors, MIT licensed.
 //!
 //! The original sets no time limits and says itself that it is not finished.
-//! Where it goes on with half an answer, this crate returns an error.
+//! Where it goes on with half an answer, this crate returns an error. What it
+//! doesn't have was taken from the behaviour of Microsoft's own library for
+//! this protocol, `FFUComponents.dll`.
+
+use std::io;
+use std::time::Duration;
 
 use wpi_bytes::text::utf16le_bytes;
 use wpi_bytes::{Guid, le, slice};
 use wpi_transport::{Transport, TransportError};
+
+mod flash;
+
+pub use flash::FlashError;
 
 /// `bmRequestType` of the control transfer that opens the conversation: a
 /// class request to the interface.
@@ -201,6 +210,34 @@ pub enum Error {
     /// The caller asked for something that cannot be sent. Nothing was sent.
     #[error("{0}")]
     InvalidArgument(&'static str),
+    /// The phone gave up a flash.
+    #[error("the phone gave up the flash: {0}")]
+    Flash(FlashError),
+    /// The phone wants the packet with this number again and again.
+    #[error("the phone refuses packet {0} of the image")]
+    PacketRefused(u32),
+    /// The phone is in the middle of a transfer that somebody else started.
+    #[error("the phone is in the middle of a transfer and does not end it")]
+    TransferGoesOn,
+    /// The connection broke, and the one that took its place leads to another
+    /// phone.
+    #[error("the connection broke, and another phone took the place of this one")]
+    OtherPhone,
+    /// The connection broke, and the phone says that it has something else
+    /// than what it was sent.
+    #[error("the connection broke after {sent} bytes, but the phone says that it has {reported}")]
+    WrongPosition {
+        /// Number of bytes that the phone had taken before.
+        sent: u64,
+        /// Number of bytes that the phone says it has.
+        reported: i64,
+    },
+    /// The image to flash is damaged or cannot be read.
+    #[error(transparent)]
+    Ffu(#[from] wpi_ffu::Error),
+    /// The data to send could not be read.
+    #[error("cannot read the file to send: {0}")]
+    Io(#[from] io::Error),
 }
 
 /// The two endpoints of a device that the conversation runs over.
@@ -408,6 +445,8 @@ fn disk_range(disk_offset: u64, count: usize) -> [u8; 16] {
 pub struct SimpleIo<T> {
     transport: T,
     cached_id: Option<DeviceId>,
+    /// How long the phone is left alone after its pipes were cleared.
+    junk_pause: Duration,
 }
 
 impl<T: Transport> SimpleIo<T> {
@@ -419,14 +458,21 @@ impl<T: Transport> SimpleIo<T> {
     /// The original sets no time limits, and neither does this. The caller
     /// should set limits on the connection, or a phone that stays silent
     /// blocks a read forever.
-    pub fn new(mut transport: T) -> Result<Self, Error> {
-        transport
-            .control_out(LINE_STATE_REQUEST_TYPE, SET_CONTROL_LINE_STATE, 1, 0, &[])
-            .map_err(Error::BadConnection)?;
-        Ok(Self {
+    pub fn new(transport: T) -> Result<Self, Error> {
+        let mut phone = Self {
             transport,
             cached_id: None,
-        })
+            junk_pause: flash::JUNK_PAUSE,
+        };
+        phone.say_hello()?;
+        Ok(phone)
+    }
+
+    /// Makes the control transfer that opens the conversation.
+    fn say_hello(&mut self) -> Result<(), Error> {
+        self.transport
+            .control_out(LINE_STATE_REQUEST_TYPE, SET_CONTROL_LINE_STATE, 1, 0, &[])
+            .map_err(Error::BadConnection)
     }
 
     /// Gives the connection back.

@@ -1539,6 +1539,7 @@ version = "0.1.0-alpha.4"
 dependencies = [
  "thiserror 2.0.21",
  "wpi-bytes",
+ "wpi-ffu",
  "wpi-test-oracle",
  "wpi-transport",
 ]
