@@ -5,25 +5,29 @@ bypass) unlock a Bootloader Spec B Lumia, i.e. one whose UEFI Secure Boot the
 current tool cannot defeat by patching signed boot files?
 
 Status: static analysis is done, and I bench-tested it on a locked Lumia 930
-(RM-1045). Delivery (custom flash) and the keyless `bootsequence` trigger work,
-and `winload` now runs: the boot reaches OS driver loading. The earlier
-`0xc0000221` was not Secure Boot, it was my own trimmed `payload.vhd` being
-corrupt (see [On-device results](#on-device-results-lumia-930-rm-1045)); with
-that fixed, `winload` loads and executes. It now stops on a boot driver I
-trimmed out (`FsDepends.sys`), which I am adding back. Every claim is labelled
-`VERIFIED` (read in the bytes/disassembly), `TESTED` (seen on the 930),
-`INFERRED`, or `NOT CHECKED`.
+(RM-1045), end to end. Delivery (custom flash) and the keyless `bootsequence`
+trigger work, `winload` runs, and once I completed the boot-driver set the chain
+handed off to the PoC's unsigned EFI payload: the 930 printed `baton drop into
+efi payload` and halted. So Baton Drop does run unsigned EFI code past the 930's
+Secure Boot. The earlier `0xc0000221` was not Secure Boot, it was my own trimmed
+`payload.vhd` being corrupt (see
+[On-device results](#on-device-results-lumia-930-rm-1045)); with that fixed,
+`winload` loads and executes. Every claim is labelled `VERIFIED` (read in the
+bytes/disassembly), `TESTED` (seen on the 930), `INFERRED`, or `NOT CHECKED`.
 
 ## Verdict
 
-It builds, it triggers, and on the 930 it runs `winload`. My earlier reading
-that it does not land was wrong, and so was the FVE-validation theory I had: the
-block was a bug in my own VHD trimming, not anything on the phone.
+It builds, it triggers, and on the 930 it runs the whole chain: `winload`, the
+boot-start drivers, and then the PoC's unsigned EFI payload, which printed `baton
+drop into efi payload` and halted. My earlier reading that it does not land was
+wrong, and so was the FVE-validation theory I had: the block was a bug in my own
+VHD trimming, not anything on the phone.
 
 The flaw is present and unpatched in the phone's own signed boot manager, and
-the static chain below holds. On the bench, delivery and trigger work, the chain
-reaches `winload`, and with a correctly built `payload.vhd` `winload` loads and
-runs into OS driver loading. The old `0xc0000221` came from my trimmer writing
+the static chain below holds. On the bench, delivery and trigger work, and with a
+correctly built `payload.vhd` the chain runs `winload`, loads the boot-start
+driver set, and executes the PoC's unsigned EFI payload past Secure Boot. The old
+`0xc0000221` came from my trimmer writing
 zero-plaintext sectors as a literal zero ciphertext; the phone's bootmgr
 AES-decrypts every sector, so those sectors turned to garbage inside `winload`
 (and `hal`, `ntoskrnl`, the drivers) and the PE checksum failed at image load.
@@ -67,10 +71,12 @@ The chain, and where each link was confirmed:
    Microsoft Root 2010, which is `KnownRoot 6` in the phone's root table, and
    matches scenario-128 policy signer 0. It is not in `Boot.stl`. See
    `winload-rt/`, `bootmgr-accept/`.
-6. That loader runs the unsigned payload (`VERIFIED` on the PoC winload). Under
-   `testsigning` it accepts the PoC's self-signed `hal.dll` (which imports the
-   patched `mcupdate.dll`), which loads `\stage2.dll` and `\boot.efi` from the
-   ESP. All nine hard-coded payload offsets match the file.
+6. That loader runs the unsigned payload (`VERIFIED` on the PoC winload, `TESTED`
+   on the 930). Under `testsigning` it accepts the PoC's self-signed `hal.dll`
+   (which imports the patched `mcupdate.dll`), which loads `\stage2.dll` and
+   `\boot.efi` from the ESP. All nine hard-coded payload offsets match the file.
+   On the 930 the chain ran right through to this payload, which printed `baton
+   drop into efi payload` and halted.
 
 ## On-device results (Lumia 930, RM-1045)
 
@@ -88,12 +94,18 @@ Bench-tested on my own locked 930 (MSM8974, 2 GB; flash protocol 2.34; flash app
   reaches `winload`. The `54000002` key-action (Volume-Down at power-on) did not
   fire for me, the phone just booted WP8.1; the `bootsequence` entry is the
   working trigger.
-- `winload` runs. With a correctly built `payload.vhd`, `winload` loads and
-  executes and the boot reaches OS driver loading. It stops at `FsDepends.sys`
-  ("critical system driver is missing or contains errors"), which is a file I
-  trimmed out of the payload, not a Secure Boot error (that would be
-  `0xc0000428` naming a signature). I am completing the boot-start driver set so
-  it goes further.
+- The full chain runs. With a correctly built `payload.vhd`, `winload` loads and
+  executes, loads the boot-start drivers, and hands off to the PoC's unsigned EFI
+  payload, which printed `baton drop into efi payload` on the 930 and halted (its
+  `boot.efi` is a self-authored unsigned ARM EFI app that writes that one line and
+  `__wfi`-loops, `research/armv7/src/boot.c`). Getting there meant completing the
+  boot-driver set: `winload` stopped in turn on each critical driver I had trimmed
+  out, naming it with status `0xc000000f` ("critical system driver is missing or
+  contains errors"), never a Secure Boot signature error (that would be
+  `0xc0000428`). First `FsDepends.sys`, then the FAT and NTFS filesystem drivers
+  (`fastfat.sys`, `ntfs.sys`) plus the one remaining critical driver the `Start=0`
+  closure missed (`msgpioclx.sys`); with those in, the chain reached the payload.
+  The 56-file payload's 52 PE files all pass a strict always-AES checksum.
 - The old `0xc0000221` was my bug, not the phone's. My VHD trimmer (`vhd-small/`)
   wrote a literal all-zero ciphertext for every zero-plaintext sector. That is
   fine for free space, but for zero bytes inside live content (interior pages of
@@ -163,13 +175,16 @@ documenting even though the tool does not need it to unlock a 930.
 - The trimmed VHD: `RESOLVED`. The literal-zero-ciphertext bug (see On-device
   results) was the real blocker. The trimmer now encrypts the zero live sectors
   for real and every kept PE checksum passes a strict always-AES decrypt.
-- Boot-driver closure: open. The 37-file keep-set was too small: `winload` wants
-  boot-start drivers it does not have (`FsDepends.sys` first). Adding the
-  `Start=0` driver set from the payload's SYSTEM hive, within the ESP size
-  budget, and re-testing.
-- Full policy-drop confirmation: open. `winload` runs; proving it then accepts
-  the self-signed `hal.dll` / patched `mcupdate.dll` needs the boot to get past
-  the missing drivers.
+- Boot-driver closure: `RESOLVED`. The 37-file keep-set was too small; `winload`
+  wanted boot-start drivers it did not have. The `Start=0` set plus `FsDepends.sys`,
+  the FAT and NTFS filesystem drivers and `msgpioclx.sys` (the one critical driver
+  the `Start=0` closure missed) is complete and fits the ESP budget (56 files,
+  about 19.7 MiB).
+- Full policy-drop confirmation: `RESOLVED` (`TESTED`). The chain ran past
+  `winload` and the drivers to the PoC's unsigned EFI payload, which printed
+  `baton drop into efi payload` on the 930. Secure Boot is on and no boot ever
+  returned `0xc0000428`, so the self-signed `hal.dll` / patched `mcupdate.dll`
+  chain is accepted and unsigned EFI code runs past Secure Boot.
 - The phone's `RevocationList` UEFI variable: still not read. `GUFV` is refused
   by this firmware, so it can't be read over USB without unlocking.
 - Delivery and USB flash-mode recovery: `TESTED`, both work.
