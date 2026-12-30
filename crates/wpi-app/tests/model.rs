@@ -455,6 +455,33 @@ fn a_phone_in_ufp_mode_that_tells_nothing_about_itself_is_not_flashed() {
 }
 
 #[test]
+fn a_phone_in_ufp_mode_goes_to_mass_storage_mode_if_its_boot_loader_lets_it() {
+    for mass_storage_command in [true, false] {
+        let profile = LumiaProfile {
+            mass_storage_command,
+            ..LumiaProfile::default()
+        };
+        let bus = bus();
+        let journal = plug_lumia(&bus, profile, Mode::Ufp);
+        let (mut engine, events) = engine(&bus);
+        engine.poll();
+        take(&events);
+        engine.handle(Request::Switch(Target::Mode(Mode::MassStorage)));
+        let events = take(&events);
+        let outcome = finished(&events);
+        assert_eq!(outcome.success, mass_storage_command, "{outcome:?}");
+        assert!(commands(&journal).contains(&"UFP:NOKM".to_owned()));
+        if mass_storage_command {
+            assert_eq!(connected_mode(&events), Some(Mode::MassStorage));
+        } else {
+            let detail = outcome.detail.as_deref().unwrap_or_default();
+            assert!(detail.contains("in normal mode"), "{detail}");
+            assert_eq!(connected_mode(&events), Some(Mode::Normal));
+        }
+    }
+}
+
+#[test]
 fn a_flash_that_the_phone_refuses_is_reported() {
     let folder = tempfile::tempdir().unwrap();
     let path = common::ffu_file(folder.path(), 200);

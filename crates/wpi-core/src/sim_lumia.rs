@@ -64,6 +64,8 @@ pub struct LumiaProfile {
     pub engineering_sbl3: bool,
     /// The flash application knows the restart to mass storage mode
     /// (`NOKM`). Without it, it answers that it does not know the command.
+    /// The flashing platform (UFP) takes the command all the same, but then
+    /// the phone starts Windows.
     pub mass_storage_command: bool,
     /// Mass storage mode is that of the phone itself, which has only a disk
     /// (045E:9006), and this is what an eject does. `None`: it is that of
@@ -404,7 +406,10 @@ impl SimLumia {
             Mode::Normal | Mode::Label => self.care_suite(data),
             Mode::Ufp => match data {
                 b"NOKV" => (vec![self.info(mode)], Effect::Stay),
-                b"NOKR" => (Vec::new(), self.restart_to(Mode::BootManager)),
+                b"NOKM\0\0\0" if self.profile.mass_storage_command => {
+                    (Vec::new(), self.restart_to(Mode::MassStorage))
+                }
+                b"NOKR" | b"NOKM\0\0\0" => (Vec::new(), self.restart_to(Mode::BootManager)),
                 b"NOKZ" => (
                     Vec::new(),
                     Effect::Leave(Departure {
