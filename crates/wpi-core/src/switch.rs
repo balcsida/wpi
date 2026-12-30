@@ -28,15 +28,18 @@ use lumia_flashapp::{
     BootManager, FlashApp, FlashAppPhoneInfo, ModeChange, NokiaUefi, PhoneInfoApp,
     PhoneInfoAppPhoneInfo, Progress,
 };
-use lumia_ncsd::DeviceMode;
+use lumia_ncsd::{DeviceMode, NokiaCareSuite};
 use wpi_ffu::partition_image::PartitionImageReader;
 use wpi_gpt::Gpt;
+use wpi_transport::Transport;
 
 use crate::bus::{Bus, BusDevice};
 use crate::erased::{DynBus, DynLink};
 use crate::error::{Error, HookError};
 use crate::phone::{Mode, Phone, take_over};
-use crate::session::{BOOT_LOADER_TIMEOUT, LEAVE_TIMEOUT, OPERATING_SYSTEM_TIMEOUT, Session};
+use crate::session::{
+    BOOT_LOADER_TIMEOUT, LEAVE_NORMAL_TIMEOUT, LEAVE_TIMEOUT, OPERATING_SYSTEM_TIMEOUT, Session,
+};
 
 #[cfg(test)]
 mod tests;
@@ -76,6 +79,13 @@ const UNLOCKED_NEW_PARTITIONS: [&str; 3] = ["IS_UNLOCKED", "BACKUP_EFIESP", "BAC
 /// (the boot manager on its way to Windows) before a switch gives up. The
 /// original waits without end.
 const MAX_ARRIVALS: usize = 6;
+
+/// How long Windows on the phone gets to finish starting before it is used
+/// anyway, because some phones may have no product code.
+const WINDOWS_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// How often a phone whose Windows is starting is asked again.
+const WINDOWS_INTERVAL: Duration = Duration::from_secs(2);
 
 const WARNING_OLD: &str = "Switching to Mass Storage mode should take about 10 seconds. The phone should be unlocked using an Engineering SBL3 to enable Mass Storage mode. When you unlocked the bootloader, but you did not use an Engineering SBL3, an attempt to boot to Mass Storage mode may result in an unresponsive state. Installing drivers for this interface may also cause to hang the PC. So when this switch is taking too long, you should reboot both the PC and the phone. To reboot the phone, you have to perform a soft-reset. Press and hold the volume-down-button and the power-button at the same time for at least 10 seconds. This will trigger a power-cycle and the phone will reboot. Once fully booted, the phone may show strange behavior, like complaining about mail-accounts, showing old text-messages, inability to load https-websites, etc. This is expected behavior, because the time-settings of the phone are incorrect. Just wait a few seconds for the phone to get a data-connection and have the date/time synced. After that the strange behavior will stop automatically and normal operation is resumed.";
 
@@ -228,7 +238,8 @@ pub struct SwitchOptions<'a> {
     /// Called with a line for the user whenever a step begins, such as
     /// "Rebooting phone to Flash mode...".
     pub progress: Option<&'a mut dyn FnMut(&str)>,
-    /// How long the phone gets to leave the bus after it was told to.
+    /// How long the phone gets to leave the bus after it was told to. In
+    /// normal mode it gets at least [`LEAVE_NORMAL_TIMEOUT`].
     pub leave_within: Duration,
     /// How long the phone gets to come back in a boot loader mode.
     pub boot_loader_within: Duration,
@@ -340,6 +351,9 @@ pub fn mass_storage_nv_image() -> io::Result<Vec<u8>> {
 /// phone restarts on the way; after a change of the UEFI application on the
 /// open connection, the protocol of the new one is built on it (see
 /// [`take_over`]). The commands are those of the original, in its order.
+/// Unlike the original, this waits until Windows on a phone in normal mode
+/// has finished starting, before it tells the phone to restart and before it
+/// gives the phone back.
 ///
 /// Fails with [`Error::NoRoute`] before anything is sent when there is no
 /// way, with [`Error::WrongMode`] when the phone comes back in a mode that
@@ -390,6 +404,15 @@ pub fn switch_off<B: Bus>(
     Run::new(session, options).off(phone)
 }
 
+/// See [`Lumia::wait_for_windows`](crate::Lumia::wait_for_windows).
+pub(crate) fn wait_for_windows<B: Bus>(
+    session: &mut Session<B>,
+    care: &mut NokiaCareSuite<B::Link>,
+    options: &mut SwitchOptions<'_>,
+) -> Result<(), Error> {
+    Run::new(session, options).wait_for_windows(care)
+}
+
 /// What the original shows when it tells the phone to restart into a mode.
 fn rebooting_to(mode: Mode) -> &'static str {
     match mode {
@@ -418,6 +441,16 @@ fn refused(message: &'static str) -> impl FnOnce(lumia_flashapp::Error) -> Error
     }
 }
 
+/// Whether Windows on the phone has started far enough for a command. Other
+/// values are there at once; the product code comes about 2 seconds later.
+fn windows_started<L: Transport>(care: &mut NokiaCareSuite<L>) -> Result<bool, Error> {
+    match care.product_code() {
+        Ok(code) => Ok(!code.is_empty()),
+        Err(error) if error.is_not_reported() => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn wrong<L>(wanted: Mode, found: &Phone<L>) -> Error {
     Error::WrongMode {
         wanted,
@@ -425,20 +458,23 @@ fn wrong<L>(wanted: Mode, found: &Phone<L>) -> Error {
     }
 }
 
-/// One mode switch: the session, the options and how often the phone came
-/// back so far.
+/// One mode switch: the session, the options, how often the phone came back
+/// so far, and when it left last (at first: when the switch began).
 struct Run<'r, 'a, B: Bus> {
     session: &'r mut Session<B>,
     options: &'r mut SwitchOptions<'a>,
     arrivals: usize,
+    left: Duration,
 }
 
 impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
     fn new(session: &'r mut Session<B>, options: &'r mut SwitchOptions<'a>) -> Self {
+        let left = session.bus_mut().elapsed();
         Run {
             session,
             options,
             arrivals: 0,
+            left,
         }
     }
 
@@ -466,11 +502,19 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
     /// Waits until the phone has left and is back, expected in `mode`
     /// (`WaitForArrival`). The connection has to be closed before.
     fn wait_back(&mut self, mode: Mode) -> Result<Phone<B::Link>, Error> {
-        let back = self.limit(mode);
-        Ok(self
-            .session
-            .reconnect(self.options.leave_within, back)?
-            .phone)
+        let leave = match self.session.last_mode() {
+            Some(Mode::Normal) => self.options.leave_within.max(LEAVE_NORMAL_TIMEOUT),
+            _ => self.options.leave_within,
+        };
+        self.session.wait_until_gone(leave)?;
+        self.wait_arrival(mode)
+    }
+
+    /// Waits until the phone, which has just left, is back, expected in
+    /// `mode`.
+    fn wait_arrival(&mut self, mode: Mode) -> Result<Phone<B::Link>, Error> {
+        self.left = self.session.bus_mut().elapsed();
+        Ok(self.session.connect(self.limit(mode))?.phone)
     }
 
     /// Goes on after a command that changed the mode of a UEFI application:
@@ -496,6 +540,42 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
         }
     }
 
+    /// Waits until Windows on the phone has finished starting. A restart
+    /// command that comes earlier can make the phone deaf until it is
+    /// unplugged. Fails when the phone does not answer.
+    fn wait_for_windows(&mut self, care: &mut NokiaCareSuite<B::Link>) -> Result<(), Error> {
+        if windows_started(care)? {
+            return Ok(());
+        }
+        self.say("Waiting for Windows on the phone to finish starting...");
+        let back_by = self
+            .left
+            .saturating_add(self.options.operating_system_within);
+        let end = back_by.min(self.session.bus_mut().elapsed() + WINDOWS_TIMEOUT);
+        while self.session.bus_mut().elapsed() < end {
+            self.session.bus_mut().pause(WINDOWS_INTERVAL);
+            if windows_started(care)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives back a phone that is in the mode that was asked for, in normal
+    /// mode once Windows is ready. A phone that does not answer is in normal
+    /// mode all the same (one in a virtual machine may never answer), so
+    /// that is only a warning.
+    fn ready(&mut self, mut phone: Phone<B::Link>) -> Phone<B::Link> {
+        if let Phone::Normal(care) = &mut phone
+            && let Err(error) = self.wait_for_windows(care)
+        {
+            self.say(&format!(
+                "WARNING: Windows on the phone may not be ready: {error}"
+            ));
+        }
+        phone
+    }
+
     // ------------------------------------------------------------------
     // StartSwitch
     // ------------------------------------------------------------------
@@ -503,7 +583,7 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
     fn start(&mut self, phone: Phone<B::Link>, to: Mode) -> Result<Phone<B::Link>, Error> {
         let from = phone.mode();
         if from == to {
-            return Ok(phone);
+            return Ok(self.ready(phone));
         }
         if !route_exists(from, to) {
             // The original returns without a word and its caller waits
@@ -538,6 +618,9 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
                     Mode::Flash => (DeviceMode::Flash, rebooting_to(to)),
                     _ => (DeviceMode::Flash, "First rebooting phone to Flash mode..."),
                 };
+                if from == Mode::Normal {
+                    self.wait_for_windows(&mut care)?;
+                }
                 self.say(message);
                 // The original reports any failure here as "Failed to switch
                 // to Qualcomm Download mode", whatever the target.
@@ -678,7 +761,7 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
         if to == Mode::Normal {
             self.say(rebooting_to(to));
             self.leave_mass_storage(failure)?;
-            let phone = self.session.connect(self.limit(to))?.phone;
+            let phone = self.wait_arrival(to)?;
             return self.arrived(phone, to);
         }
         // The original has no message for the boot manager: it has no entry
@@ -748,7 +831,7 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
                     let _ = manager.disable_reboot_timeout();
                     return Ok(Phone::BootManager(manager));
                 }
-                (phone, to) if phone.mode() == to => return Ok(phone),
+                (phone, to) if phone.mode() == to => return Ok(self.ready(phone)),
                 (Phone::BootManager(manager), Mode::Normal) => {
                     // A phone on its way to Windows passes the boot manager.
                     drop(manager);

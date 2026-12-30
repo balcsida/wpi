@@ -27,7 +27,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lumia_flashapp::LogAudience;
-use wpi_core::{Bus, LEAVE_TIMEOUT, Lumia, Mode, Phone, Session, SwitchOptions};
+use wpi_core::{
+    Bus, LEAVE_NORMAL_TIMEOUT, LEAVE_TIMEOUT, Lumia, Mode, Phone, Session, SwitchOptions,
+};
 use wpi_ffu::partition_image::CompressedPartitionWriter;
 use wpi_ffu::{Ffu, FileSource, SECTOR_SIZE};
 use wpi_gpt::Gpt;
@@ -483,6 +485,10 @@ impl<B: Bus> Operation<B> for Power {
                 Err(error) => Outcome::failure(failed).with_detail(error.to_string()),
             };
         }
+        if let Err(error) = context.with_switching(|lumia, options| lumia.wait_for_windows(options))
+        {
+            return Outcome::failure(failed).with_detail(error.to_string());
+        }
         let sent: Result<(), String> = match (context.lumia().phone_mut(), self.0) {
             (Some(Phone::Normal(suite) | Phone::Label(suite)), PowerAction::Restart) => {
                 suite.reboot().map_err(|error| error.to_string())
@@ -504,7 +510,12 @@ impl<B: Bus> Operation<B> for Power {
         if self.0 == PowerAction::Off {
             context.step("Please disconnect your device. Waiting...");
         }
-        match context.lumia().session_mut().wait_until_gone(LEAVE_TIMEOUT) {
+        let leave_within = if mode == Mode::Normal {
+            LEAVE_NORMAL_TIMEOUT
+        } else {
+            LEAVE_TIMEOUT
+        };
+        match context.lumia().session_mut().wait_until_gone(leave_within) {
             Ok(()) => match self.0 {
                 PowerAction::Restart => Outcome::success("The phone is restarting.").quietly(),
                 PowerAction::Off => Outcome::success("The phone was switched off.").quietly(),
