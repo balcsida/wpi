@@ -37,6 +37,7 @@ What changed in each release, newest first. The notes of the releases before the
 - On Windows, a phone that restarts very fast is noticed. Before, the tool waited 30 seconds and said that the phone did not leave its mode.
 - `wpi-tui` takes the characters that need AltGr on Windows, such as `\` on a Hungarian keyboard.
 - On Windows, the unlock, the relock and root access no longer stop with "Access is denied" while they write the disk of the phone. The tool locks and dismounts the volumes of the phone meanwhile. A program that still has a file of the phone open after 5 seconds loses it.
+- After flashing a phone with an unlocked boot loader, `wpi` and the apps say to flash the same image once more if the phone comes back in flash mode.
 
 ### Removed
 
