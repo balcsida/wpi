@@ -16,9 +16,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The same checks as on every push. The build below does not wait for them,
-  # so a release still gets its files when a test fails; look at this job
-  # before trusting them.
+  # The checks of every push, and those on Windows and macOS, which only run
+  # here. The build below does not wait for them, so a release still gets its
+  # files when a test fails; look at this job before trusting them.
   checks:
     name: Checks
     # Started by hand this workflow only tries the build.

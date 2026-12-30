@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The release workflow runs the same checks.
+  # The release workflow runs these checks on Windows and macOS as well.
   workflow_call:
 
 permissions:
@@ -51,7 +51,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Windows and macOS only for a release. When the release workflow calls
+        # this one, the event is still its own.
+        os: ${{ fromJSON(github.event_name == 'release' && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v7
 
@@ -87,6 +89,7 @@ jobs:
 
   macos-app:
     name: macOS app
+    if: github.event_name == 'release'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
