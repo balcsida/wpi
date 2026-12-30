@@ -240,7 +240,7 @@ pub fn screen(mode: Mode, bootloader_security: Option<bool>) -> ModeScreen {
             label(),
             mass_storage(by_security(bootloader_security)),
         ]),
-        Mode::SimpleIo => with_warnings(vec![normal(), mass_storage(Some(VIA_FLASH))]),
+        Mode::SimpleIo => with_warnings(vec![normal(), mass_storage(None)]),
         Mode::Ufp => with_warnings(vec![normal(), shutdown(), mass_storage(Some(VIA_FLASH))]),
         // Out of mass storage mode through the diagnostic channel of the
         // phone, as the original does when the phone supports it, or with
@@ -381,5 +381,20 @@ mod tests {
         assert!(said(Some(true)).contains("prohibited"));
         assert!(said(Some(false)).contains("can be accessed"));
         assert_eq!(said(None), TO_MASS_STORAGE);
+    }
+
+    #[test]
+    fn only_a_phone_that_goes_through_flash_mode_is_said_to() {
+        let said = |mode| {
+            screen(mode, None)
+                .choices
+                .into_iter()
+                .find(|choice| choice.target == Target::Mode(Mode::MassStorage))
+                .unwrap()
+                .description
+        };
+        assert!(said(Mode::Normal).ends_with(VIA_FLASH));
+        assert!(said(Mode::Label).ends_with(VIA_FLASH));
+        assert_eq!(said(Mode::SimpleIo), TO_MASS_STORAGE);
     }
 }
