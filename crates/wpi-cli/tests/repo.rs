@@ -1,5 +1,6 @@
 //! The repository commands, run as the built `wpi` binary against a settings
-//! file in a temporary folder.
+//! file in a temporary folder. The command `sharing` is here too, with the
+//! other file of that folder.
 //!
 //! With `WPI_ORACLE_DIR`, the scenarios that the suite of `wpi-repo`
 //! recorded with the original are replayed through the commands: each step
@@ -11,6 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use wpi_repo::settings::{FileSettings, SettingsStore};
 use wpi_test_oracle::{Oracle, Value, list, text};
 
 /// A settings folder of its own, given to the binary through the variables
@@ -42,6 +44,16 @@ impl Settings {
         }
     }
 
+    /// The file with the choice about sharing, which the apps use too.
+    fn choice(&self) -> PathBuf {
+        if cfg!(windows) {
+            let data = self.folder.path().join("AppData");
+            data.join("WPInternals").join("settings.json")
+        } else {
+            self.config().with_file_name("settings.json")
+        }
+    }
+
     fn wpi(&self, args: &[&str]) -> Output {
         let root = self.folder.path();
         Command::new(env!("CARGO_BIN_EXE_wpi"))
@@ -65,6 +77,58 @@ fn stdout(output: &Output) -> Vec<String> {
 
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn sharing_is_one_setting_for_the_apps_and_the_command_line() {
+    let settings = Settings::new();
+    let says = |args: &[&str], what: &str| {
+        let output = settings.wpi(args);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let lines = stdout(&output);
+        assert!(lines[0].starts_with(what), "{args:?}: {lines:?}");
+    };
+
+    // On without an answer, and looking does not store one.
+    says(&["sharing"], "Sharing is on:");
+    assert!(!settings.choice().exists());
+
+    // The "no" of `wpi` is what the apps read.
+    says(&["sharing", "off"], "Sharing is off:");
+    let stored = FileSettings::new(settings.choice());
+    assert_eq!(stored.share_flash_results().unwrap(), Some(false));
+    says(&["sharing"], "Sharing is off:");
+
+    // And what an app stores is what `wpi` shows.
+    FileSettings::new(settings.choice())
+        .set_share_flash_results(Some(true))
+        .unwrap();
+    says(&["sharing"], "Sharing is on:");
+    says(&["sharing", "off"], "Sharing is off:");
+    says(&["sharing", "on"], "Sharing is on:");
+    assert_eq!(stored.share_flash_results().unwrap(), Some(true));
+}
+
+#[test]
+fn sharing_that_cannot_be_read_is_an_error() {
+    let settings = Settings::new();
+    std::fs::create_dir_all(settings.choice().parent().unwrap()).unwrap();
+    std::fs::write(settings.choice(), "{\"shareFlashResults\": false").unwrap();
+    for args in [&["sharing"][..], &["sharing", "on"]] {
+        let output = settings.wpi(args);
+        assert!(!output.status.success(), "{args:?}: {:?}", stdout(&output));
+    }
+    assert!(stderr(&settings.wpi(&["sharing"])).contains("no report is sent"));
+}
+
+#[test]
+fn the_help_of_sharing_says_what_is_sent() {
+    let output = Settings::new().wpi(&["sharing", "--help"]);
+    let help = stdout(&output).join(" ");
+    for part in wpi_unlock::REPORT_SENDS {
+        assert!(help.contains(part), "no {part}\n{help}");
+    }
+    assert!(help.contains("To look up a profile, also when sharing is off"));
 }
 
 #[test]

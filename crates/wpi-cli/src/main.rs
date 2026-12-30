@@ -12,6 +12,7 @@ mod imagepatch;
 mod lumiadb;
 mod phone;
 mod repo;
+mod sharing;
 mod uefi;
 mod unlock;
 
@@ -161,6 +162,13 @@ enum Command {
 
     #[command(flatten)]
     LumiaDb(lumiadb::LumiaDbCommand),
+
+    /// Show whether it is shared with other users how custom flashes go, or turn that on or off
+    #[command(after_help = sharing::help())]
+    Sharing {
+        /// The new setting, which the apps use too. Without it the setting is only shown
+        switch: Option<sharing::Switch>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -198,6 +206,7 @@ fn main() -> ExitCode {
         Command::Repo(command) => repo::run(command),
         Command::Unlock(command) => unlock::run(command),
         Command::LumiaDb(command) => lumiadb::run(command),
+        Command::Sharing { switch } => sharing::run(switch),
     };
 
     match result {
