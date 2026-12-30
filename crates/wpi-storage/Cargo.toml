@@ -14,6 +14,10 @@ wpi-gpt.workspace = true
 wpi-patch.workspace = true
 ntfs.workspace = true
 
+# Locks the volumes of the phone while its disk is written.
+[target.'cfg(windows)'.dependencies]
+wpi-usb.workspace = true
+
 [dev-dependencies]
 wpi-test-oracle.workspace = true
 wpi-ffu.workspace = true

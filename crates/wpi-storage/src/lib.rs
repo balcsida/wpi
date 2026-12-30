@@ -17,7 +17,8 @@
 //! * [`mounted_target`] patches a volume that the operating system has
 //!   mounted, as the C# does on Windows.
 //!
-//! Nothing here uses a platform API or `unsafe`. Disks are opened as files.
+//! Nothing here uses `unsafe`. Disks are opened as files, and the calls that
+//! lock their volumes on Windows are in `wpi-usb`.
 
 mod discovery;
 mod disk;
@@ -36,6 +37,8 @@ mod record;
 mod stream;
 #[cfg(test)]
 mod testing;
+#[cfg(any(windows, test))]
+mod volumes;
 
 pub use discovery::{
     Candidate, DiskOpener, HEAD_SECTORS, PhoneDisk, Platform, ProgramRunner, Rejection, Survey,

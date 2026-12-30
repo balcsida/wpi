@@ -34,7 +34,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 # The lints of the workspace, except that `unsafe` is denied instead of
-# forbidden: the modules `arrival` and `eject` allow it, and only they.
+# forbidden: the modules `arrival`, `eject` and `volumes` allow it, and only they.
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"

@@ -12,10 +12,9 @@
 //!   that has the driver of a disk. (macOS could not send it: its driver
 //!   ejects only disks that say they are removable, which this one does not.)
 //!
-//! This is the only module of the crate that may use `unsafe`: no safe
-//! interface sends a SCSI command or tells the disk of a USB device. A
-//! pointer that a call gets points into a local value that lives until the
-//! call returns, and its size is the size given.
+//! This module uses `unsafe`: no safe interface sends a SCSI command or tells
+//! the disk of a USB device. A pointer that a call gets points into a local
+//! value that lives until the call returns, and its size is the size given.
 
 #![allow(unsafe_code)]
 
@@ -147,8 +146,7 @@ mod system {
     use std::ffi::{OsStr, OsString};
     use std::fs::File;
     use std::io;
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
-    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::AsRawHandle;
     use std::ptr;
 
@@ -158,17 +156,13 @@ mod system {
         CM_Get_Device_Interface_List_SizeW, CM_Get_Device_Interface_ListW,
         CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CONFIGRET, CR_SUCCESS, MAX_DEVICE_ID_LEN,
     };
-    use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{
-        FindFirstVolumeW, FindNextVolumeW, FindVolumeClose,
-    };
     use windows_sys::Win32::Storage::IscsiDisc::{
         IOCTL_SCSI_PASS_THROUGH, SCSI_IOCTL_DATA_UNSPECIFIED, SCSI_PASS_THROUGH,
     };
     use windows_sys::Win32::System::IO::DeviceIoControl;
-    use windows_sys::Win32::System::Ioctl::{
-        GUID_DEVINTERFACE_DISK, IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER,
-    };
+    use windows_sys::Win32::System::Ioctl::GUID_DEVINTERFACE_DISK;
+
+    use crate::volumes::{until_zero, volumes_of};
 
     /// START STOP UNIT that ejects.
     const EJECT: [u8; 6] = [0x1B, 0, 0, 0, 0x02, 0];
@@ -180,7 +174,12 @@ mod system {
             .read(true)
             .write(true)
             .open(disk_path(phone.instance_id())?)?;
-        write_out_volumes(&disk)?;
+        // The patches go through the mounted volumes, and the restart does not
+        // wait for the cache of Windows. A phone whose volumes cannot be
+        // written out is not restarted.
+        for volume in volumes_of(&disk)? {
+            volume.write_out()?;
+        }
 
         #[repr(C)]
         struct WithSense {
@@ -279,83 +278,6 @@ mod system {
 
     fn no_disk() -> io::Error {
         io::Error::new(io::ErrorKind::NotFound, "Windows lists no disk for it")
-    }
-
-    fn until_zero(text: &[u16]) -> OsString {
-        OsString::from_wide(text.split(|unit| *unit == 0).next().unwrap_or_default())
-    }
-
-    /// Writes out the mounted volumes of `disk`: the patches go through them,
-    /// and the restart does not wait for the cache of Windows. Fails when
-    /// that cannot be done, so that the phone is not restarted. A volume that
-    /// does not tell its disk is not one of the phone: a drive without a
-    /// medium and a volume on several disks have no number.
-    fn write_out_volumes(disk: &File) -> io::Result<()> {
-        let number = device_number(disk)?;
-        let mut name = [0u16; 64];
-        // SAFETY: the size is that of the buffer.
-        let search = unsafe { FindFirstVolumeW(name.as_mut_ptr(), name.len() as u32) };
-        if search == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        let mut result = Ok(());
-        loop {
-            let name_text = until_zero(&name);
-            // With the backslash at the end it is the root folder.
-            let volume = name_text.to_string_lossy();
-            let volume = volume.trim_end_matches('\\');
-            // Without any access right a volume of another disk is only asked
-            // for its number.
-            let is_ours = File::options()
-                .access_mode(0)
-                .open(volume)
-                .and_then(|volume| device_number(&volume))
-                .is_ok_and(|other| other == number);
-            if is_ours {
-                result = File::options()
-                    .read(true)
-                    .write(true)
-                    .open(volume)
-                    .and_then(|volume| volume.sync_all());
-            }
-            if result.is_err() {
-                break;
-            }
-            // SAFETY: `search` is open, and the size is that of the buffer.
-            if unsafe { FindNextVolumeW(search, name.as_mut_ptr(), name.len() as u32) } == 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
-                    result = Err(error);
-                }
-                break;
-            }
-        }
-        // SAFETY: `search` is open and not used after this.
-        unsafe { FindVolumeClose(search) };
-        result
-    }
-
-    /// The type and the number that Windows gives the disk of `file`.
-    fn device_number(file: &File) -> io::Result<(u32, u32)> {
-        let mut number = STORAGE_DEVICE_NUMBER::default();
-        let mut returned = 0;
-        // SAFETY: the buffer is `number`, of the size given.
-        let done = unsafe {
-            DeviceIoControl(
-                file.as_raw_handle(),
-                IOCTL_STORAGE_GET_DEVICE_NUMBER,
-                ptr::null(),
-                0,
-                ptr::from_mut(&mut number).cast(),
-                size_of::<STORAGE_DEVICE_NUMBER>() as u32,
-                &mut returned,
-                ptr::null_mut(),
-            )
-        };
-        if done == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok((number.DeviceType, number.DeviceNumber))
     }
 }
 

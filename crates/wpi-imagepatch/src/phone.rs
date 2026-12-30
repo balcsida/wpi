@@ -37,9 +37,9 @@ const ROOT_ACCESS_FAILED: &str = "Failed to enable Root Access";
 pub enum VolumeAccess {
     /// Through the partitions of the disk: EFIESP with the FAT code of this
     /// crate and MainOS with the NTFS code of `wpi-storage`. This works on
-    /// every system and on disk images. Windows does not let anyone write
-    /// below a volume that it has mounted, so on Windows this is for images
-    /// and for a phone whose volumes are not mounted.
+    /// every system and on disk images. No volume of the phone may be mounted
+    /// meanwhile: `wpi_storage::PhoneDisk::open` takes care of that on
+    /// Windows and macOS, and refuses the disk on Linux.
     Partitions,
     /// Through the file system of the host, as the original does: the root
     /// folder of the mounted MainOS volume, like `E:\`, with EFIESP in its

@@ -3617,6 +3617,7 @@ dependencies = [
  "wpi-gpt",
  "wpi-patch",
  "wpi-test-oracle",
+ "wpi-usb",
 ]
 
 [[package]]

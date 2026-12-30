@@ -185,7 +185,7 @@ pub enum Error {
     },
 
     /// The operating system holds the disk (`EBUSY`): most often its volumes
-    /// are mounted.
+    /// are mounted. On Windows: another program uses a volume of the disk.
     #[error("\"{}\" is in use by the operating system; {hint}", path.display())]
     Busy {
         /// The device.
