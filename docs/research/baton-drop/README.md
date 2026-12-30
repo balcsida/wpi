@@ -6,30 +6,35 @@ current tool cannot defeat by patching signed boot files?
 
 Status: static analysis is done, and I bench-tested it on a locked Lumia 930
 (RM-1045). Delivery (custom flash) and the keyless `bootsequence` trigger work,
-the chain reaches `winload`, but the Secure Boot policy-drop does not fire and
-`winload` is rejected (`0xc0000221`) with Secure Boot still on. See
-[On-device results](#on-device-results-lumia-930-rm-1045). Every claim is
-labelled `VERIFIED` (read in the bytes/disassembly), `TESTED` (seen on the 930),
+and `winload` now runs: the boot reaches OS driver loading. The earlier
+`0xc0000221` was not Secure Boot, it was my own trimmed `payload.vhd` being
+corrupt (see [On-device results](#on-device-results-lumia-930-rm-1045)); with
+that fixed, `winload` loads and executes. It now stops on a boot driver I
+trimmed out (`FsDepends.sys`), which I am adding back. Every claim is labelled
+`VERIFIED` (read in the bytes/disassembly), `TESTED` (seen on the 930),
 `INFERRED`, or `NOT CHECKED`.
 
 ## Verdict
 
-It builds and it triggers, but it does not land on the 930, and it is not needed
-there.
+It builds, it triggers, and on the 930 it runs `winload`. My earlier reading
+that it does not land was wrong, and so was the FVE-validation theory I had: the
+block was a bug in my own VHD trimming, not anything on the phone.
 
 The flaw is present and unpatched in the phone's own signed boot manager, and
-the static chain below holds. On the bench, delivery and trigger work and the
-chain reaches `winload`, but the policy-drop does not fire: `winload` (a
-pristine, correctly checksummed, signed ARM PE) is rejected with `0xc0000221`
-while Secure Boot stays on. The block is downstream of the statically verified
-gates, in the FVE (BitLocker) Secure Boot validation of the booted volume
-(`BlFveSecureBootUnlockBootDevice`, `FvebpValidateCodeIdentityOnUnlock`), which
-is phone- and volume-specific.
+the static chain below holds. On the bench, delivery and trigger work, the chain
+reaches `winload`, and with a correctly built `payload.vhd` `winload` loads and
+runs into OS driver loading. The old `0xc0000221` came from my trimmer writing
+zero-plaintext sectors as a literal zero ciphertext; the phone's bootmgr
+AES-decrypts every sector, so those sectors turned to garbage inside `winload`
+(and `hal`, `ntoskrnl`, the drivers) and the PE checksum failed at image load.
+Fixing the trimmer (encrypt the zero live sectors for real) clears it. See
+[On-device results](#on-device-results-lumia-930-rm-1045).
 
 And it is moot in practice. The 930's flash app is open (RDC present, "Flash app
 security: Disabled"), so the shipped NV-variable unlock already unlocks it.
-Baton Drop stays a dead end as a practical unlock here. It would only matter on
-a phone whose flash app is closed and whose boot manager predates the 2022 fix.
+Baton Drop stays an alternative, not an improvement, here. It would only matter
+on a phone whose flash app is closed and whose boot manager predates the 2022
+fix.
 
 The chain, and where each link was confirmed:
 
@@ -55,9 +60,8 @@ The chain, and where each link was confirmed:
    entry (an empty 8-byte marker at dataset offset `0x194`, confirmed offline by
    parsing the FVE dataset). The stock `mobilestartup.efi` entry never triggers
    it, so the attack has to go through an OS-loader entry, like the public PoC
-   does. On the bench this gate is satisfied and the policy still does not drop
-   (see below), so the real blocker is step 6's FVE unlock validation, not this
-   condition.
+   does. On the bench this gate is satisfied and `winload` runs once the VHD is
+   built correctly (see below).
 5. The phone boot manager would accept the PoC's loader (`VERIFIED` for the
    1520). The PoC's Windows RT `winload.efi` (6.3.9600.16384) chains to
    Microsoft Root 2010, which is `KnownRoot 6` in the phone's root table, and
@@ -75,37 +79,47 @@ Bench-tested on my own locked 930 (MSM8974, 2 GB; flash protocol 2.34; flash app
 `02540.00019.14522.26000`). Its `bootarm.efi` is byte-identical to the analysed
 1520's. Everything here is `TESTED` unless noted.
 
-- Delivery works. The older-method custom flash writes a modified EFIESP and the
-  BCD + `payload.vhd` to the locked phone (Secure Boot on, so `choose_method`
+- Delivery works. The older-method custom flash writes a modified EFIESP (the
+  BCD + `payload.vhd`) to the locked phone (Secure Boot on, so `choose_method`
   picks custom flash). The write vector is reliable, and USB flash-mode recovery
   (reflash stock EFIESP, or a full FFU) is the safety net.
-- Trigger works. A keyless `{bootmgr} bootsequence` to a crafted OS-loader entry
-  fires without a key press, and the chain reaches `winload`.
-- But the policy-drop does not fire. `winload` is rejected with `0xc0000221`.
-  The `winload` in the trimmed VHD is a pristine, correctly checksummed,
-  Authenticode-signed ARM PE (`VERIFIED`), so this is boot-time Secure Boot
-  validation refusing a sound image: the policy was not dropped.
-- The memory cut-off is not the cause. On the 930 RAM starts at 0, OS RAM is
-  `0x0FF00000` to `0x80000000`, and a cut at `0x20000000` leaves about 257 MiB
-  below (winload) and about 1.5 GiB above (policy). The geometry is fine, and
-  `0x20000000` and `0x40000000` failed the same way (`VERIFIED` from the UEFI
-  memory map).
-- The real blocker is the FVE Secure Boot validation. Gate 4's `(4,7)` marker is
-  present in the PoC VHD, so the block is downstream, in
-  `BlFveSecureBootUnlockBootDevice`, `FvebpValidateCodeIdentityOnUnlock` /
-  `FvebpVerifyWimTrustForDevice`: the unlock of the booted BitLocker volume has
-  to validate against this phone before the dynamic OS-device flags that drive
-  the second (truncatable) policy serialisation are set. Satisfying it means
-  rebuilding the VHD's FVE/validation data for this phone, which is a large,
-  phone-specific effort.
-- I couldn't read the live policy over USB while locked. Mass storage never
-  settles: the phone briefly exposes the Qualcomm `QHSUSB__BULK` interface, then
-  reboots back to normal, because the unsigned mass-storage boot app is not
-  accepted on a locked phone. The flash app's UEFI-variable reads (`GUFV`/`GUVS`)
-  are refused by this firmware (status `0x000B`, `NOKU` in boot manager), and
-  `NOKT` only returns the GPT. So `UEFI_BS_NV` can't be dumped without unlocking
-  first (which rewrites it), and it wasn't needed: gate 4 lives in the VHD,
-  settled offline.
+- Trigger works, and it is the keyless one. A `{bootmgr} bootsequence` to a
+  crafted OS-loader entry fires on a plain power-on, no key press, and the chain
+  reaches `winload`. The `54000002` key-action (Volume-Down at power-on) did not
+  fire for me, the phone just booted WP8.1; the `bootsequence` entry is the
+  working trigger.
+- `winload` runs. With a correctly built `payload.vhd`, `winload` loads and
+  executes and the boot reaches OS driver loading. It stops at `FsDepends.sys`
+  ("critical system driver is missing or contains errors"), which is a file I
+  trimmed out of the payload, not a Secure Boot error (that would be
+  `0xc0000428` naming a signature). I am completing the boot-start driver set so
+  it goes further.
+- The old `0xc0000221` was my bug, not the phone's. My VHD trimmer (`vhd-small/`)
+  wrote a literal all-zero ciphertext for every zero-plaintext sector. That is
+  fine for free space, but for zero bytes inside live content (interior pages of
+  a PE, directory slack, used FAT entries) it is wrong: the phone's bootmgr
+  AES-decrypts every sector, and `AES-decrypt(0)` is not zero, so those sectors
+  decrypt to garbage inside `winload` and the kept drivers and the PE checksum
+  fails at image load. My own decryptor took the same zero shortcut, so my
+  checks passed and I misread the failure as Secure Boot. A strict always-AES
+  decrypt shows it: on the flashed VHD 24 of the 33 kept PE files fail their
+  checksum; on a correctly re-encrypted VHD all 33 pass. Fix: encrypt the
+  zero-plaintext live sectors for real and keep the shortcut only for free
+  space. `VERIFIED` offline and `TESTED` on the phone.
+- The memory cut-off was never the cause either. On the 930 RAM starts at 0, OS
+  RAM is `0x0FF00000` to `0x80000000`, and a cut at `0x20000000` leaves about
+  257 MiB below (winload) and about 1.5 GiB above (policy). `0x20000000` and
+  `0x40000000` both reach `winload`; they failed the same way only because both
+  carried the same corrupt VHD. `VERIFIED` from the UEFI memory map.
+- The FVE Secure Boot validation theory is withdrawn. Gate 4's `(4,7)` marker is
+  in the PoC VHD, the volume unlocks clear-key, and the header parses; nothing
+  there blocked the boot. The real and only block was the corrupt VHD above.
+- I couldn't read the live policy or `UEFI_BS_NV` over USB while locked, and did
+  not need to. Mass storage never settles: the phone briefly exposes the
+  Qualcomm `QHSUSB__BULK` interface, then reboots back to normal, because the
+  unsigned mass-storage boot app is not accepted on a locked phone. The flash
+  app's UEFI-variable reads (`GUFV`/`GUVS`) are refused by this firmware (status
+  `0x000B`, `NOKU` in boot manager), and `NOKT` only returns the GPT.
 - Baton Drop is unnecessary here. The phone reports an RDC
   (research-and-development certificate) present and "Flash app security:
   Disabled", so the flash app accepts unsigned writes. The shipped NV-variable
@@ -143,17 +157,22 @@ documenting even though the tool does not need it to unlock a 930.
 
 ## Open items (updated after the bench test)
 
-- Memory cut-off: `RESOLVED`. `0x20000000` is the correct geometry for the 930
-  (RAM from 0, OS RAM `0x0FF00000` to `0x80000000`), and it was never the lever:
-  `0x20000000` and `0x40000000` both reach `winload` and both fail the same way.
-- FVE Secure Boot validation: the live blocker (see On-device results). Open:
-  what exactly `FvebpValidateCodeIdentityOnUnlock` / `FvebpVerifyWimTrustForDevice`
-  require of the booted volume on this phone, and whether a per-phone VHD could
-  satisfy them.
+- Memory cut-off: `RESOLVED`, and it was never the lever. `0x20000000` is the
+  correct geometry for the 930; `0x20000000` and `0x40000000` both reach
+  `winload`.
+- The trimmed VHD: `RESOLVED`. The literal-zero-ciphertext bug (see On-device
+  results) was the real blocker. The trimmer now encrypts the zero live sectors
+  for real and every kept PE checksum passes a strict always-AES decrypt.
+- Boot-driver closure: open. The 37-file keep-set was too small: `winload` wants
+  boot-start drivers it does not have (`FsDepends.sys` first). Adding the
+  `Start=0` driver set from the payload's SYSTEM hive, within the ESP size
+  budget, and re-testing.
+- Full policy-drop confirmation: open. `winload` runs; proving it then accepts
+  the self-signed `hal.dll` / patched `mcupdate.dll` needs the boot to get past
+  the missing drivers.
 - The phone's `RevocationList` UEFI variable: still not read. `GUFV` is refused
   by this firmware, so it can't be read over USB without unlocking.
-- Delivery and USB flash-mode recovery: now `TESTED`, both work. The reduced
-  driver set and the dynamic VHD are still read-from-code only.
+- Delivery and USB flash-mode recovery: `TESTED`, both work.
 
 ## Prior art
 
@@ -200,6 +219,6 @@ use scratchpad-relative paths and expect those inputs beside them.
   reverse-engineering documentation of publicly disclosed, long-patched
   behaviour, for unlocking my own devices.
 - On-device results are from bench testing on my own locked Lumia 930 (RM-1045).
-  Nothing was written to the phone to produce them (reads, mode switches, and the
-  recoverable custom-flash exploit only), and I left it locked and in normal
-  mode.
+  The only writes are recoverable custom flashes of the exploit EFIESP; a stock
+  EFIESP reflash or a full FFU restores it, and the NV-variable unlock still
+  works the normal way.
