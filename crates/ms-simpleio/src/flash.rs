@@ -21,8 +21,9 @@
 //! much it may ask for at a time until it is connected again, and takes that
 //! for a broken connection.
 //!
-//! The newer boot loader also knows a fast transfer. Its packets are larger,
-//! are not checked and get no answer.
+//! The newer boot loader also knows a fast transfer. Its packets can be
+//! larger, are not checked and get no answer. A Lumia 640 asked for packets of
+//! the same size, and the fast transfer was not faster than the normal one.
 
 use std::fmt;
 use std::io::{Cursor, Read, Seek, SeekFrom};

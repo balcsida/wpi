@@ -702,7 +702,8 @@ impl<T: Transport> SimpleIo<T> {
     }
 
     /// Asks for the version of the phone and returns the answer as it is.
-    /// The original only prints it.
+    /// The original only prints it. The newer boot loader of a Lumia 640 did
+    /// not answer, and for it that is a command that failed.
     pub fn device_version(&mut self) -> Result<Vec<u8>, Error> {
         self.execute_raw(&[u8::from(SioOpcode::DeviceVersion)])
     }
