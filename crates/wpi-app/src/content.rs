@@ -935,19 +935,16 @@ pub const SHARE_FLASH_RESULTS_NOTICE: &str = "How the custom flash goes is share
     number or IMEI, to help others with the same phone. You can turn this off on the Download page.";
 
 /// What is sent when flashing results are shared.
-pub const SHARE_FLASH_RESULTS_SENT: [&str; 4] = [
-    "To look up a profile, also when the box is not ticked: the platform ID of the phone and the firmware versions of the phone \
-     and of the FFU-file.",
-    "After each custom flash: the phone type (like RM-1045), the platform ID, both firmware \
-     versions, the flashing settings that were used, whether the flash got through, how many \
-     chunks it wrote, the version of this program and a random number that tells the reports of \
-     this computer from those of others.",
-    "It goes to https://wpinternals-flash-profiles.balcsida.workers.dev. The service keeps a \
-     keyed hash of the network a report came from, to count from how many networks a profile \
-     was confirmed. It does not keep the address.",
-    "No serial number, IMEI, product code, file or anything from the storage of the phone is \
-     sent.",
-];
+pub const SHARE_FLASH_RESULTS_SENT: [&str; 4] = {
+    let [report, service, never] = wpi_unlock::REPORT_SENDS;
+    [
+        "To look up a profile, also when the box is not ticked: the platform ID of the phone and the \
+         firmware versions of the phone and of the FFU-file.",
+        report,
+        service,
+        never,
+    ]
+};
 
 /// What the Download page says about the repository.
 pub const REPOSITORY: &str = "The repository is the list of files that this program knows: FFU \
