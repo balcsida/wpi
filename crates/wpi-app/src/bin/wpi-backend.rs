@@ -73,7 +73,7 @@ fn options(arguments: impl IntoIterator<Item = String>) -> Result<Options, Argum
 /// The text of `--help`.
 fn help() -> String {
     format!(
-        "Usage: wpi-backend [--demo | --demo-unlocked] [{CAN_ELEVATE}]\n\nServes the interface \
+        "Usage: wpi-backend [--demo | --demo-unlocked] [--socket SOCKET] [{CAN_ELEVATE}]\n\nServes the interface \
          as JSON Lines on standard input and output.\n\n{}\n  {CAN_ELEVATE}    The front end \
          can start this program again with administrator rights.",
         Options::help()
@@ -317,7 +317,9 @@ mod tests {
                 .is_ok_and(|options| options.can_elevate && options.demo.is_none())
         );
         let help = help();
-        assert!(help.starts_with("Usage: wpi-backend [--demo | --demo-unlocked] [--can-elevate]"));
+        assert!(help.starts_with(
+            "Usage: wpi-backend [--demo | --demo-unlocked] [--socket SOCKET] [--can-elevate]"
+        ));
         assert!(help.contains("\n  --can-elevate    The front end can start"));
     }
 }

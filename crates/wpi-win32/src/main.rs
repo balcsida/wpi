@@ -18,7 +18,7 @@ fn main() -> ExitCode {
         Ok(options) => options,
         Err(ArgumentError::Help) => {
             let help = format!(
-                "Usage: wpi-win32 [--demo | --demo-unlocked]\n\n{}",
+                "Usage: wpi-win32 [--demo | --demo-unlocked] [--socket SOCKET]\n\n{}",
                 Options::help()
             );
             wpi_win32::sys::message_box_info("wpi-win32", &help);

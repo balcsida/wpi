@@ -14,7 +14,7 @@ fn main() -> ExitCode {
     let options = match Options::from_arguments(std::env::args().skip(1)) {
         Ok(options) => options,
         Err(ArgumentError::Help) => {
-            println!("Usage: wpi-gtk [--demo | --demo-unlocked]");
+            println!("Usage: wpi-gtk [--demo | --demo-unlocked] [--socket SOCKET]");
             println!();
             println!("{}", Options::help());
             return ExitCode::SUCCESS;

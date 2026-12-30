@@ -603,7 +603,9 @@ fn the_help_names_the_flag_of_a_front_end_that_can_get_administrator_rights() {
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).expect("the help is UTF-8");
     assert!(
-        text.starts_with("Usage: wpi-backend [--demo | --demo-unlocked] [--can-elevate]"),
+        text.starts_with(
+            "Usage: wpi-backend [--demo | --demo-unlocked] [--socket SOCKET] [--can-elevate]"
+        ),
         "{text}"
     );
     assert!(text.contains("  --can-elevate    "), "{text}");
