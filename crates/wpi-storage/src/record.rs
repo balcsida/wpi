@@ -219,6 +219,12 @@ impl FileRecord {
         set(offset + 0x28, &(clusters * cluster_size).to_le_bytes());
         set(offset + 0x30, &size.to_le_bytes());
         set(offset + 0x38, &size.to_le_bytes());
+        // A new update sequence number, as NTFS gives a record with every
+        // write: it tells a record of which only one sector got written.
+        let (sequence, _) = update_sequence(data, position)?;
+        let number = u16_at(data, sequence).ok_or_else(corrupt)?;
+        let number = number.checked_add(1).unwrap_or(1);
+        data[sequence..sequence + 2].copy_from_slice(&number.to_le_bytes());
         Ok(true)
     }
 

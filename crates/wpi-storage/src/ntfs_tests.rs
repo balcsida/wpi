@@ -993,9 +993,18 @@ fn a_patch_of_a_compressed_file_moves_its_packed_content() {
     expected.sort_unstable();
     assert_eq!(used_clusters(&after), expected);
 
+    // The record has a new update sequence number, as after a write by NTFS.
+    let record_at = NtfsBuilder::record_position(record);
+    let sequence = |image: &[u8]| {
+        let at =
+            record_at + u16::from_le_bytes([image[record_at + 4], image[record_at + 5]]) as usize;
+        u16::from_le_bytes([image[at], image[at + 1]])
+    };
+    assert_eq!(sequence(&after), sequence(&image) + 1);
+
     // Nothing else has changed on the volume: only the map, the record of
     // the file and the new clusters.
-    let record_at = NtfsBuilder::record_position(record) as u64;
+    let record_at = record_at as u64;
     let in_new_clusters = |position: &u64| new_clusters.contains(&(position / CLUSTER as u64));
     for position in differences(&image, &after) {
         assert!(
