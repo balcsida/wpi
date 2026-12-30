@@ -468,7 +468,7 @@ fn system_settings() -> Settings {
         .map_err(|error| error.to_string())
         .and_then(|places| {
             Settings::from_file(&places.config_file)
-                .map(|settings| settings.with_wdrt_folder(places.wdrt_ffu_folder))
+                .map(|settings| settings.with_wdrt(places))
                 .map_err(|error| error.to_string())
         });
     found.unwrap_or_else(|error| {

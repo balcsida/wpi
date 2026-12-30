@@ -18,6 +18,7 @@ mod repository;
 pub mod settings;
 pub mod shared;
 mod text;
+mod wdrt;
 mod xml;
 
 pub use config::{Change, Config, EmergencyFileEntry, FfuEntry, SecWimEntry, file_exists};
@@ -26,4 +27,5 @@ pub use locations::{Locations, Os};
 pub use profile::{
     FlashProfile, FlashSettings, MAXIMUM_FILL_SIZE, MAXIMUM_HEADER_SURPLUS, ProfileSource,
 };
-pub use repository::{FfuIdentity, Repository, identify_ffu, programmer_root_key_hash, wdrt_ffus};
+pub use repository::{FfuIdentity, Repository, identify_ffu, programmer_root_key_hash};
+pub use wdrt::wdrt_ffus;

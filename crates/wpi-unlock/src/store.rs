@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use wpi_customflash::v2::FlashProfile;
 use wpi_repo::shared::{FlashReport, Origin};
-use wpi_repo::{Config, FfuEntry, FlashSettings, ProfileSource};
+use wpi_repo::{Config, FfuEntry, FlashSettings, Locations, ProfileSource};
 
 /// What identifies the settings that work on a phone: its firmware, and its
 /// type and product code, which are only stored along.
@@ -424,7 +424,7 @@ impl ProfileStore for MemoryStore {
 /// service is asked for one, and how every custom flash went is sent to it.
 /// The user can turn the reports off, which the service given here knows.
 ///
-/// With [`ConfigStore::with_wdrt_folder`] it also finds the FFU images that
+/// With [`ConfigStore::with_wdrt`] it also finds the FFU images that
 /// the Windows Device Recovery Tool downloaded, which the original does not.
 #[derive(Debug)]
 pub struct ConfigStore {
@@ -433,8 +433,9 @@ pub struct ConfigStore {
     path: Option<PathBuf>,
     last_save_error: Option<String>,
     sharing: Option<Arc<dyn ProfileSharing + Send + Sync>>,
-    wdrt_folder: Option<PathBuf>,
-    /// The images in `wdrt_folder`, once they were looked for.
+    wdrt: Option<Locations>,
+    /// The images of the Windows Device Recovery Tool, once they were looked
+    /// for.
     wdrt_ffus: Option<Vec<FfuEntry>>,
     /// Where the profile came from that was handed out last.
     origin: Origin,
@@ -450,7 +451,7 @@ impl ConfigStore {
             path: path.map(Path::to_path_buf),
             last_save_error: None,
             sharing: None,
-            wdrt_folder: None,
+            wdrt: None,
             wdrt_ffus: None,
             origin: Origin::Scan,
             profile_note: None,
@@ -465,21 +466,21 @@ impl ConfigStore {
         self
     }
 
-    /// The same store, which also looks for FFU images in `folder`
-    /// ([`wpi_repo::Locations::wdrt_ffu_folder`]) when the repository has
-    /// none that fits. They are not added to the repository.
-    pub fn with_wdrt_folder(mut self, folder: Option<PathBuf>) -> Self {
-        self.wdrt_folder = folder;
+    /// The same store, which also looks for the FFU images that the Windows
+    /// Device Recovery Tool downloaded ([`wpi_repo::wdrt_ffus`]) when the
+    /// repository has none that fits. They are not added to the repository.
+    pub fn with_wdrt(mut self, places: Option<Locations>) -> Self {
+        self.wdrt = places;
         self
     }
 
     /// The settings, with the images of the Windows Device Recovery Tool in
     /// place of those of the repository.
     fn wdrt_config(&mut self) -> Config {
-        let folder = self.wdrt_folder.as_deref();
+        let places = self.wdrt.as_ref();
         let ffus = self
             .wdrt_ffus
-            .get_or_insert_with(|| folder.map(wpi_repo::wdrt_ffus).unwrap_or_default());
+            .get_or_insert_with(|| places.map(wpi_repo::wdrt_ffus).unwrap_or_default());
         Config {
             ffu_repository: ffus.clone(),
             ..self.config.clone()

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use wpi_core::switch::DiagnosticSend;
 use wpi_core::{Bus, MassStorageDiagnostic, UsbBus};
-use wpi_repo::{Change, Config};
+use wpi_repo::{Change, Config, Locations};
 use wpi_storage::{Access, Candidate, DiskOpener, SectorDisk, SystemDisks};
 use wpi_unlock::ConfigStore;
 
@@ -302,7 +302,7 @@ impl DiskOpener for Disks {
 pub struct Settings {
     config: Mutex<Config>,
     file: Option<PathBuf>,
-    wdrt_folder: Option<PathBuf>,
+    wdrt: Option<Locations>,
 }
 
 impl Settings {
@@ -311,7 +311,7 @@ impl Settings {
         Settings {
             config: Mutex::new(config),
             file: None,
-            wdrt_folder: None,
+            wdrt: None,
         }
     }
 
@@ -321,14 +321,14 @@ impl Settings {
         Ok(Settings {
             config: Mutex::new(Config::load(path)?),
             file: Some(path.to_owned()),
-            wdrt_folder: None,
+            wdrt: None,
         })
     }
 
-    /// The same settings, whose stores also find the FFU images in `folder`
-    /// (see [`ConfigStore::with_wdrt_folder`]).
-    pub fn with_wdrt_folder(mut self, folder: Option<PathBuf>) -> Self {
-        self.wdrt_folder = folder;
+    /// The same settings, whose stores also find the FFU images of the
+    /// Windows Device Recovery Tool (see [`ConfigStore::with_wdrt`]).
+    pub fn with_wdrt(mut self, places: Locations) -> Self {
+        self.wdrt = Some(places);
         self
     }
 
@@ -353,8 +353,7 @@ impl Settings {
     /// The settings as a store for the flows of `wpi-unlock`. Give it back
     /// with [`Settings::keep`] afterwards.
     pub fn store(&self) -> ConfigStore {
-        ConfigStore::new(self.config(), self.file.as_deref())
-            .with_wdrt_folder(self.wdrt_folder.clone())
+        ConfigStore::new(self.config(), self.file.as_deref()).with_wdrt(self.wdrt.clone())
     }
 
     /// Takes over what a flow changed in a store from [`Settings::store`],
@@ -734,7 +733,11 @@ mod tests {
 
         const PHONE: &str = "Nokia.MSM8226.P6036.1.2";
         let folder = tempfile::tempdir().unwrap();
-        let products = folder.path().join("Products");
+        let places = |all: &str| {
+            let all = folder.path().join(all).to_str().unwrap().to_owned();
+            Locations::find_for(wpi_repo::Os::Windows, |_| Some(all.clone())).unwrap()
+        };
+        let products = places("all").wdrt_ffu_folder.unwrap();
         let write = |place: &Path, name: &str, platform_id: &str, os_version: [u16; 4]| {
             let image = ffu_image(&FfuSpec {
                 platform_id,
@@ -758,8 +761,7 @@ mod tests {
         std::fs::write(rm976.join("RM976_3.ffu"), &image[..image.len() / 2]).unwrap();
         std::fs::write(rm976.join("RM976_4.xml"), &image).unwrap();
 
-        let settings =
-            Settings::in_memory(Config::default()).with_wdrt_folder(Some(products.clone()));
+        let settings = Settings::in_memory(Config::default()).with_wdrt(places("all"));
         let mut store = settings.store();
         assert_eq!(store.profile_ffu(PHONE), Some(newest.clone()));
         assert_eq!(store.reference_ffu(PHONE, None), Some(newest.clone()));
@@ -781,8 +783,7 @@ mod tests {
         assert_eq!(store.ffus_for(PHONE).len(), 3);
 
         // Without the tool there is nothing to find.
-        let settings = Settings::in_memory(Config::default())
-            .with_wdrt_folder(Some(folder.path().join("missing")));
+        let settings = Settings::in_memory(Config::default()).with_wdrt(places("missing"));
         assert_eq!(settings.store().profile_ffu(PHONE), None);
     }
 }

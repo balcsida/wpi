@@ -61,6 +61,9 @@ pub struct Locations {
     /// `%ALLUSERSPROFILE%\Microsoft\Packages\Products`. `None` where that
     /// tool does not run.
     pub wdrt_ffu_folder: Option<PathBuf>,
+    /// Where .NET keeps the settings of that tool, in a folder of its own:
+    /// `%LOCALAPPDATA%\Microsoft`. `None` where that tool does not run.
+    pub wdrt_settings_folder: Option<PathBuf>,
 }
 
 impl Locations {
@@ -95,6 +98,7 @@ impl Locations {
                         .join("Packages")
                         .join("Products"),
                 ),
+                wdrt_settings_folder: set("LOCALAPPDATA").map(|folder| folder.join("Microsoft")),
             }),
             Os::MacOs => {
                 let folder = required("HOME")?
@@ -106,6 +110,7 @@ impl Locations {
                     settings_file: folder.join("settings.json"),
                     default_download_folder: folder.join("Repository"),
                     wdrt_ffu_folder: None,
+                    wdrt_settings_folder: None,
                 })
             }
             Os::Unix => {
@@ -127,6 +132,7 @@ impl Locations {
                     settings_file: config.join("settings.json"),
                     default_download_folder: data.join("Repository"),
                     wdrt_ffu_folder: None,
+                    wdrt_settings_folder: None,
                 })
             }
         }
