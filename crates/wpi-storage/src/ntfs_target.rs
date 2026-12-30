@@ -187,7 +187,8 @@ impl FileLayout {
 /// # Windows
 ///
 /// Windows does not allow a write to the sectors of a volume that it has
-/// mounted. Use the drive letter of the volume there, with
+/// mounted. [`PhoneDisk::open`](crate::PhoneDisk::open) dismounts the volumes
+/// of the phone for that. To go through the drive letter of the volume, use
 /// [`mounted_target`](crate::mounted_target).
 ///
 /// ```

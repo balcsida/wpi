@@ -333,8 +333,9 @@ impl<D: SectorDisk> MassStorage<D> {
     /// leaves the rest of the partition as it is.
     ///
     /// Windows does not let anyone write below a file system that it has
-    /// mounted. The C# notes that partitions with a file system are better
-    /// restored in Flash mode.
+    /// mounted, so the C# notes that partitions with a file system are better
+    /// restored in Flash mode. [`PhoneDisk::open`](crate::PhoneDisk::open)
+    /// dismounts them.
     pub fn restore_partition(
         &mut self,
         name: &str,
