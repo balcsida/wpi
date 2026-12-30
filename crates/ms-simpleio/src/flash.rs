@@ -469,7 +469,7 @@ impl<T: Transport> SimpleIo<T> {
 
     /// Gets the phone to where a transfer can start, also when an earlier one
     /// was cut off.
-    fn get_ready(&mut self) -> Result<DeviceId, Error> {
+    pub(crate) fn get_ready(&mut self) -> Result<DeviceId, Error> {
         self.cached_id = None;
         let mut attempts = 1;
         loop {

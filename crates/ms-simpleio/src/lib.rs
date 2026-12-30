@@ -21,6 +21,7 @@ use wpi_bytes::{Guid, le, slice};
 use wpi_transport::{Transport, TransportError};
 
 mod flash;
+mod wim;
 
 pub use flash::FlashError;
 
@@ -192,7 +193,7 @@ pub enum Error {
     #[error("the phone does not know the command {0:?}")]
     CommandNotAvailable(SioOpcode),
     /// The phone did the command and reports that it failed.
-    #[error("the phone could not {operation}, its status is {status}")]
+    #[error("the phone could not {operation}, its status is {status:#010X}")]
     Status {
         /// What was asked of the phone.
         operation: &'static str,
