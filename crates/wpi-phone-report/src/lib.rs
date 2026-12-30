@@ -179,10 +179,10 @@ impl Report {
         }
     }
 
-    /// Says which of several phones this is about, so that also a tour that
-    /// fails at once has a file of its own.
+    /// Says which phone this is about, so that also a tour that fails at once
+    /// has the file of its phone. Else the table still shows an older result.
     pub fn on(self, phone: &PluggedIn) -> Self {
-        if !phone.alone {
+        {
             let known = &mut self.state.borrow_mut().record.phone;
             known.product_type = phone.product_type.clone();
             known.port = phone.port.clone();
@@ -571,7 +571,7 @@ mod tests {
             names
         };
         let file = |which: &str| format!("phone-test-{which}-{}-cli.json", consts::OS);
-        assert_eq!(names(&[("02:1", "RM-1040")]), [file("unknown")]);
+        assert_eq!(names(&[("02:1", "RM-1040")]), [file("RM-1040")]);
         assert_eq!(
             names(&[("02:1", "RM-1040"), ("02:2", "RM-1077")]),
             [file("RM-1040"), file("RM-1077")]
