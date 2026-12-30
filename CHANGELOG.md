@@ -19,7 +19,7 @@ What changed in each release, newest first. The notes of the releases before the
 - Tests on real phones: `cargo phone-tests` tours every phone that is plugged in with `wpi`, `wpi-tui` and the app of the system, `cargo phone-write-tests` takes a phone through flash, unlock, backups and relock, and `cargo phone-report` makes a table of the results.
 - `wpi flash-ffu` and the Flash page of the apps flash an FFU image to a phone in Simple IO or UFP (Unified Flashing Platform) mode too. The phone is not switched to another mode for that. Tested on one real phone, an unlocked Lumia 640.
 - A phone in UFP mode can be switched to mass storage mode, if its boot loader allows it.
-- On Windows, `wpi` and the apps find the FFU images that the Windows Device Recovery Tool downloaded, when the repository has none that fits the phone.
+- On Windows, `wpi` and the apps find the FFU images that the Windows Device Recovery Tool downloaded, also in a folder that was chosen in that tool, when the repository has none that fits the phone.
 
 ### Fixed
 
