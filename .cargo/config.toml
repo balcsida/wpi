@@ -5,5 +5,5 @@
 # a real phone" in README.md.
 [alias]
 phone-tests = "test --locked --no-fail-fast -p wpi-cli -p wpi-tui -p wpi-gtk -p wpi-win32 -p wpi-app --test phone --test windows -- --ignored --nocapture --test-threads=1"
-phone-write-tests = "test --release --locked -p wpi-cli --test phone_write -- --ignored --nocapture --test-threads=1"
+phone-write-tests = "test --release --locked -p wpi-cli -p wpi-tui --test phone_write -- --ignored --nocapture --test-threads=1"
 phone-report = "run --locked --quiet -p wpi-phone-report --"

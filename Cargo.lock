@@ -3641,13 +3641,21 @@ name = "wpi-tui"
 version = "0.1.0-alpha.4"
 dependencies = [
  "base64 0.23.1",
+ "lumia-flashapp",
  "ratatui",
  "tempfile",
  "tui-test-rs",
  "unicode-width",
  "wpi-app",
+ "wpi-backup",
+ "wpi-core",
+ "wpi-imagepatch",
+ "wpi-lumiadb",
  "wpi-phone-report",
  "wpi-repo",
+ "wpi-storage",
+ "wpi-usb",
+ "zip",
 ]
 
 [[package]]
