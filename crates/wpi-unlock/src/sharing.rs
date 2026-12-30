@@ -30,9 +30,9 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// about it.
 pub const REPORT_SENDS: [&str; 3] = [
     "After each custom flash: the phone type (like RM-1045), the platform ID, both firmware \
-     versions, the flashing settings that were used, whether the flash got through, how many \
-     chunks it wrote, the version of this program and a random number that tells the reports of \
-     this computer from those of others.",
+     versions, the flashing settings that were used and where they came from, whether the flash \
+     got through, how many chunks it wrote, the version of this program and a random number that \
+     tells the reports of this computer from those of others.",
     "It goes to https://wpinternals-flash-profiles.balcsida.workers.dev. The service keeps a \
      keyed hash of the network a report came from, to count from how many networks a profile \
      was confirmed. It does not keep the address.",

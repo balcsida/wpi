@@ -18,8 +18,8 @@ use crate::CliResult;
 const NO_SHARING: &str = "WPI_NO_SHARING";
 
 const NOTICE: &str = "How the custom flash goes is shared to help others with the same phone: \
-    phone type, platform ID, firmware versions, flashing settings, the result, the version of wpi \
-    and a random number for this computer, but no serial number or IMEI.";
+    phone type, platform ID, firmware versions, flashing settings and where they came from, the \
+    result, the version of wpi and a random number for this computer, but no serial number or IMEI.";
 
 /// How this run was called. With sudo the setting can be that of root, which
 /// `wpi` alone does not change.
