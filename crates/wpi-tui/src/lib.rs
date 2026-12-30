@@ -517,7 +517,10 @@ impl View {
     /// Takes a key. Gives what the session has to do for it.
     fn key(&mut self, key: KeyEvent) -> Option<Sent> {
         self.notice = None;
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        // Windows reports AltGr, which types characters such as \ and @ on
+        // many keyboards, as Ctrl and Alt together.
+        let control = key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT);
         if let Some(mut prompt) = self.prompt.take() {
             match key.code {
                 KeyCode::Esc => return None,
@@ -853,6 +856,11 @@ mod tests {
             shell.key(press(KeyCode::Char(character)));
         }
         assert!(screen(&mut shell.view, 80, 24).contains("> RM-976_"));
+        // On Windows AltGr comes as Ctrl and Alt. Many layouts need it for this.
+        let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        shell.key(KeyEvent::new(KeyCode::Char('\\'), alt_gr));
+        assert!(screen(&mut shell.view, 80, 24).contains("> RM-976\\_"));
+        shell.key(press(KeyCode::Backspace));
         shell.key(press(KeyCode::Enter));
         assert!(screen(&mut shell.view, 80, 24).contains("[RM-976"));
 
