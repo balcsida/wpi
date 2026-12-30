@@ -6,8 +6,9 @@ use std::ops::Range;
 use wpi_patch::{PatchTarget, split_relative_path};
 
 use crate::journal::JournalState;
-use crate::ntfs_volume::{Located, Volume, check_readable, read_range, write_range};
+use crate::ntfs_volume::{Located, PackedStream, Volume, check_readable, read_range, write_range};
 use crate::record::FileRecord;
+use crate::wof::Packed;
 use crate::{Error, Result};
 
 /// The largest file that is read into memory as a whole.
@@ -154,6 +155,10 @@ impl FileLayout {
 /// file. Nothing else on the volume changes: no time stamp, no journal entry,
 /// no change journal record. A file cannot grow or shrink.
 ///
+/// Windows 10 Mobile stores most of its system files compressed as a whole
+/// ("CompactOS"). Such a file is unpacked when it is read, and a write to it
+/// is refused. See `wof.rs`.
+///
 /// `T` is the storage of the volume: a [`PartitionStream`](crate::PartitionStream),
 /// a file with the image of the partition, or a `Cursor` over its bytes. It
 /// has to start at the boot sector of the volume.
@@ -175,6 +180,8 @@ impl FileLayout {
 /// * A path that leads through or to a reparse point, such as a junction or
 ///   a symbolic link ([`Error::ReparsePoint`]), a directory, and a file of
 ///   the file system itself like `$MFT` ([`Error::NotAFile`]).
+/// * A file that Windows stores compressed with LZX, and a write to any
+///   file that Windows stores compressed ([`Error::ReparsePoint`]).
 /// * Any write to a volume that was not shut down cleanly
 ///   ([`Error::UncleanVolume`]), unless
 ///   [`allow_unclean_volume`](Self::allow_unclean_volume) was called. See
@@ -308,6 +315,10 @@ impl<T: Read + Write + Seek> NtfsTarget<T> {
         if bytes.is_empty() {
             return Ok(());
         }
+        if located.packed.is_some() {
+            // Its packed form would have to change.
+            return Err(Error::ReparsePoint(path.to_owned()));
+        }
         if end > layout.initialized_size {
             return Err(Error::BeyondInitializedSize {
                 path: path.to_owned(),
@@ -351,6 +362,24 @@ impl<T: Read + Write + Seek> NtfsTarget<T> {
             .flush()
             .map_err(|source| Error::volume_io("flush", 0, source))
     }
+
+    /// Reads the packed form of a file that Windows stores compressed.
+    fn packed_stream(&mut self, packed: &PackedStream, path: &str) -> Result<Vec<u8>> {
+        let size = packed.stream.layout.size;
+        if size > MAX_FILE_SIZE {
+            return Err(Error::FileTooLarge {
+                path: path.to_owned(),
+                size,
+            });
+        }
+        read_range(&mut self.fs, &packed.stream, path, 0, size as usize)
+    }
+}
+
+/// The error for packed content that cannot be unpacked.
+fn damaged_packing(packed: &PackedStream) -> Error {
+    let position = packed.stream.records.first().copied().unwrap_or(0);
+    Error::corrupt(position, "the compressed content of a file is damaged")
 }
 
 impl<T: Read + Write + Seek> PatchTarget for NtfsTarget<T> {
@@ -373,7 +402,16 @@ impl<T: Read + Write + Seek> PatchTarget for NtfsTarget<T> {
             };
             return Err(patch_error(path, error));
         }
-        read_range(&mut self.fs, &located, path, 0, size as usize)
+        let Some(packed) = &located.packed else {
+            return read_range(&mut self.fs, &located, path, 0, size as usize)
+                .map_err(|error| patch_error(path, error));
+        };
+        self.packed_stream(packed, path)
+            .and_then(|stream| {
+                Packed::parse(&stream, size, packed.chunk_size)
+                    .and_then(|chunks| chunks.unpack())
+                    .ok_or_else(|| damaged_packing(packed))
+            })
             .map_err(|error| patch_error(path, error))
     }
 

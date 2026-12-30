@@ -6,10 +6,11 @@ use wpi_patch::PatchTarget;
 
 use crate::journal::tests::JournalSpec;
 use crate::ntfs_image::{
-    CLUSTER, COMPRESSED, ENCRYPTED, FILE_ATTRIBUTE_REPARSE_POINT, FileSpec, NtfsBuilder, RECORD,
-    ROOT, Run, SLACK, SPARSE,
+    CLUSTER, COMPRESSED, ENCRYPTED, FILE_ATTRIBUTE_REPARSE_POINT, FileSpec, LZX, NtfsBuilder,
+    RECORD, ROOT, Run, SLACK, SPARSE, XPRESS4K,
 };
 use crate::testing::{disk_image, mem_disk};
+use crate::wof::tests::{samples, stream};
 use crate::{
     Error, Extent, FileStorage, JournalState, MassStorage, NtfsTarget, PartitionStream, VolumeKind,
 };
@@ -863,4 +864,60 @@ fn the_target_works_on_a_partition_of_a_disk() {
     let disk = storage.into_inner();
     let stream = PartitionStream::new(disk, first as u64, 0x20).unwrap();
     assert!(NtfsTarget::new(stream).is_err());
+}
+
+const COMPACT: &str = r"Windows\System32\compact.dll";
+const TINY: &str = r"Windows\System32\tiny.dll";
+
+/// The chunks of a file that Windows stores compressed, as they are stored
+/// and as they are read: two that are packed, one that did not get smaller,
+/// and a short one at the end.
+fn compact_chunks() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let [(text, text_content), (runs, runs_content), _] = samples().try_into().unwrap();
+    let plain = content(11, 0x1000);
+    (
+        vec![runs.clone(), runs, plain.clone(), text],
+        vec![runs_content.clone(), runs_content, plain, text_content],
+    )
+}
+
+/// A volume with files that Windows stores compressed, and the record number
+/// of the one that the tests patch.
+fn compact_builder() -> (NtfsBuilder, u64) {
+    let (stored, chunks) = compact_chunks();
+    let size = chunks.concat().len();
+    let packed = stream(&stored);
+    let (short, short_content) = samples().swap_remove(2);
+
+    let mut builder = NtfsBuilder::new();
+    let windows = builder.dir(ROOT, "Windows");
+    let system32 = builder.dir(windows, "System32");
+    let spec = FileSpec::contiguous(&content(12, 0x2800));
+    builder.file(system32, "before.sys", spec);
+    let spec = FileSpec::contiguous(&packed);
+    let compact = builder.packed_file(system32, "compact.dll", size, XPRESS4K, spec);
+    let spec = FileSpec::contiguous(&content(13, 0x1800));
+    builder.file(system32, "after.sys", spec);
+    // One whose packed content is in its record, one that is packed in a way
+    // that is not read here, and one whose packed content is damaged.
+    let spec = FileSpec::resident(&short);
+    builder.packed_file(system32, "tiny.dll", short_content.len(), XPRESS4K, spec);
+    let spec = FileSpec::contiguous(&packed);
+    builder.packed_file(system32, "lzx.dll", size, LZX, spec);
+    let spec = FileSpec::contiguous(&[0u8; 0x900]);
+    builder.packed_file(system32, "broken.dll", size, XPRESS4K, spec);
+    (builder, compact)
+}
+
+#[test]
+fn a_file_that_windows_compressed_is_read() {
+    let (_, chunks) = compact_chunks();
+    let mut target = open(compact_builder().0.build());
+    assert!(target.exists(COMPACT).unwrap());
+    assert_eq!(target.read(COMPACT).unwrap(), chunks.concat());
+    assert_eq!(target.read(TINY).unwrap(), samples()[2].1);
+    assert_eq!(
+        target.layout(COMPACT).unwrap().size,
+        chunks.concat().len() as u64
+    );
 }

@@ -17,6 +17,8 @@ pub(crate) const ATTRIBUTE_DATA: u32 = 0x80;
 pub(crate) const ATTRIBUTE_INDEX_ROOT: u32 = 0x90;
 /// Type of the attribute that holds the other nodes of a directory index.
 pub(crate) const ATTRIBUTE_INDEX_ALLOCATION: u32 = 0xA0;
+/// Type of the attribute that makes a file a reparse point.
+pub(crate) const ATTRIBUTE_REPARSE_POINT: u32 = 0xC0;
 
 pub(crate) fn u16_at(data: &[u8], offset: usize) -> Option<u16> {
     let bytes = data.get(offset..offset.checked_add(2)?)?;

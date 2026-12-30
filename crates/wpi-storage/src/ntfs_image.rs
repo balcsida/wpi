@@ -34,6 +34,7 @@ const TYPE_VOLUME_INFORMATION: u32 = 0x70;
 const TYPE_DATA: u32 = 0x80;
 const TYPE_INDEX_ROOT: u32 = 0x90;
 const TYPE_INDEX_ALLOCATION: u32 = 0xA0;
+const TYPE_REPARSE_POINT: u32 = 0xC0;
 
 /// The flags of an attribute.
 pub(crate) const COMPRESSED: u16 = 0x0001;
@@ -42,6 +43,12 @@ pub(crate) const SPARSE: u16 = 0x8000;
 
 /// File attribute of a reparse point.
 pub(crate) const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+/// File attribute of a sparse file.
+const FILE_ATTRIBUTE_SPARSE: u32 = 0x0200;
+
+/// How the Windows Overlay Filter names the ways to pack a file.
+pub(crate) const XPRESS4K: u32 = 0;
+pub(crate) const LZX: u32 = 1;
 
 /// The byte that the builder puts where a file has clusters but no content.
 pub(crate) const SLACK: u8 = 0xEE;
@@ -530,6 +537,33 @@ impl NtfsBuilder {
     pub(crate) fn file(&mut self, parent: u64, name: &str, spec: FileSpec) -> u64 {
         let number = self.new_record(parent, name, false);
         self.add_data(number, "", spec);
+        number
+    }
+
+    /// Adds a file of `size` bytes that Windows stores compressed as a whole:
+    /// a reparse point of the Windows Overlay Filter, whose content has no
+    /// clusters, with its packed form in a data stream of its own.
+    pub(crate) fn packed_file(
+        &mut self,
+        parent: u64,
+        name: &str,
+        size: usize,
+        algorithm: u32,
+        packed: FileSpec,
+    ) -> u64 {
+        let hole = [Run::Hole(size.div_ceil(CLUSTER) as u64)];
+        let content = FileSpec::runs(&vec![0u8; size], &hole).flags(SPARSE);
+        let number = self.file(parent, name, content);
+        self.add_data(number, "WofCompressedData", packed);
+        // The tag and the length of what follows, then the version and the
+        // provider of the filter, then the version and the way of packing.
+        let mut point = Vec::new();
+        for field in [0x8000_0017, 16, 1, 2, 1, algorithm] {
+            point.extend_from_slice(&field.to_le_bytes());
+        }
+        let point = resident_attribute(TYPE_REPARSE_POINT, "", 0, &point);
+        self.push_attribute(number, TYPE_REPARSE_POINT, point);
+        self.set_file_attributes(number, FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_SPARSE);
         number
     }
 

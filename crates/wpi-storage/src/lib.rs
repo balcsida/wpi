@@ -39,6 +39,7 @@ mod stream;
 mod testing;
 #[cfg(any(windows, test))]
 mod volumes;
+mod wof;
 
 pub use discovery::{
     Candidate, DiskOpener, HEAD_SECTORS, PhoneDisk, Platform, ProgramRunner, Rejection, Survey,
