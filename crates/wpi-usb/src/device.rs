@@ -132,6 +132,9 @@ impl InterfaceSummary {
 pub struct PhoneDevice {
     info: DeviceInfo,
     profile: Option<ModeProfile>,
+    /// When it was plugged in or came back, as read when it was listed.
+    #[cfg(windows)]
+    arrival: Option<u64>,
 }
 
 /// Every USB device that is plugged in, phone or not.
@@ -141,6 +144,8 @@ pub fn list_devices() -> Result<Vec<PhoneDevice>, Error> {
         .map_err(Error::List)?
         .map(|info| PhoneDevice {
             profile: profile(info.vendor_id(), info.product_id()),
+            #[cfg(windows)]
+            arrival: crate::arrival::last_arrival(info.instance_id()),
             info,
         })
         .collect())
@@ -216,7 +221,12 @@ impl PhoneDevice {
     /// may get the same name again, so a caller that waits for a restart has
     /// to see the phone gone first.
     pub fn connection_id(&self) -> String {
-        format!("{:?}/{}", self.info.id(), self.info.device_address())
+        let id = format!("{:?}/{}", self.info.id(), self.info.device_address());
+        // Windows gives a phone that restarted in the same socket the same
+        // two again, and the gap can be shorter than the time between looks.
+        #[cfg(windows)]
+        let id = format!("{id}/{}", self.arrival.unwrap_or_default());
+        id
     }
 
     /// The interfaces of the device as far as the system lists them without
@@ -259,7 +269,7 @@ impl PhoneDevice {
     /// Whether `other` is the same connection of the same device. A phone
     /// that reconnects, in the same mode or another, is not the same.
     pub fn is_same(&self, other: &PhoneDevice) -> bool {
-        self.info.id() == other.info.id()
+        self.connection_id() == other.connection_id()
     }
 
     /// Whether the device looks like a Lumia although it is not in a mode

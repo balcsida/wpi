@@ -26,6 +26,8 @@
 //!   node; `packaging/linux/60-wpinternals.rules` grants it.
 //! * **macOS.** The device is used directly through IOKit.
 
+#[cfg(windows)]
+mod arrival;
 mod bulk;
 pub mod care;
 mod device;

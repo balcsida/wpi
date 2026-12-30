@@ -24,6 +24,7 @@ io-kit-sys = "0.5"
 serialport = { version = "4.10", default-features = false }
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
@@ -33,7 +34,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 # The lints of the workspace, except that `unsafe` is denied instead of
-# forbidden: the module `eject` allows it, and only there.
+# forbidden: the modules `arrival` and `eject` allow it, and only they.
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
