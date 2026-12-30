@@ -1,4 +1,4 @@
-//! Sending a whole image to the phone.
+//! Sending a whole image to the phone, and single files.
 //!
 //! The original never got to this. How it works was taken from what
 //! Microsoft's own flashing library sends, and from what two boot loaders, an
@@ -19,7 +19,7 @@
 //! are not checked and get no answer.
 
 use std::fmt;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::mem;
 use std::thread;
 use std::time::Duration;
@@ -73,7 +73,11 @@ const PACKET_ATTEMPTS: u32 = 10;
 /// How often the connection may break before the phone got any further.
 const RECONNECTS: u32 = 3;
 
-/// Why the phone gave up a flash.
+/// Most characters that the name of a file may have. Its length has to fit
+/// into seven bits, as a number of bytes.
+const MAX_FILE_NAME: usize = 63;
+
+/// Why the phone gave up a transfer.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FlashError {
     /// The number of the event that the phone logged before it gave up. Zero
@@ -415,6 +419,46 @@ impl<T: Transport> SimpleIo<T> {
         }
         image.go_on_at(id.position)?;
         self.send(phone, image, false, progress)
+    }
+
+    /// Sends a file. The phone writes it to the folder `\junk` of its first
+    /// file system and goes on waiting for commands.
+    ///
+    /// Be careful with the name `bcd`: the older boot loader puts a file with
+    /// this name in the place of its own boot configuration.
+    ///
+    /// `name` has at most 63 ASCII characters. The phone cannot read longer
+    /// ones, and it loses a part of each other character.
+    pub fn flash_data_file(&mut self, name: &str, data: &[u8]) -> Result<(), Error> {
+        let fits = (1..=MAX_FILE_NAME).contains(&name.len());
+        if !fits || !name.is_ascii() || name.contains(['\\', '/']) {
+            return Err(Error::InvalidArgument(
+                "the name of the file has to be 1 to 63 ASCII characters without a folder",
+            ));
+        }
+        // The number of bytes that follow, and UTF-16 with the high byte first.
+        let mut name_with_length = vec![(name.len() * 2) as u8];
+        name_with_length.extend(name.bytes().flat_map(|byte| [0, byte]));
+
+        self.get_ready()?;
+        self.set_limit(FLASH_TIMEOUT)?;
+        self.command(SioOpcode::File)?;
+        // The numbers of the packets run on.
+        self.send_part(&name_with_length, 0)?;
+        self.send_part(data, 1)
+    }
+
+    /// Sends one part of a file transfer, and waits until the phone is done
+    /// with it.
+    fn send_part(&mut self, data: &[u8], number: u32) -> Result<(), Error> {
+        let mut data = Outgoing {
+            total: data.len() as u64,
+            source: Cursor::new(data),
+            done: 0,
+            number,
+        };
+        self.send_packets(Flow::NORMAL, &mut data, &mut |_, _| {})?;
+        self.finish(Flow::NORMAL)
     }
 
     fn set_limit(&mut self, limit: Duration) -> Result<(), Error> {

@@ -122,6 +122,8 @@ struct Loader {
     last: Option<u32>,
     /// The checksums of all packets.
     checksums: Vec<u32>,
+    /// A file that it was sent, with its name before it.
+    files: Vec<Vec<u8>>,
     answers: VecDeque<Vec<u8>>,
     /// Lengths of all transfers to the phone.
     writes: Vec<usize>,
@@ -177,6 +179,7 @@ impl Loader {
             data: Vec::new(),
             last: None,
             checksums: Vec::new(),
+            files: Vec::new(),
             answers: VecDeque::new(),
             writes: Vec::new(),
             reads: 0,
@@ -258,7 +261,7 @@ impl Loader {
         }
         match (command, self.version) {
             (1, _) => self.say_id(),
-            (2, _) | (20, Version::Compatible) => self.state = State::Packets(command),
+            (2 | 9, _) | (20, Version::Compatible) => self.state = State::Packets(command),
             (20, Version::New) => {
                 self.state = State::Packets(command);
                 self.answers
@@ -331,6 +334,12 @@ impl Loader {
             // may have something to say before.
             self.answers
                 .extend([log(7, 5, ""), Vec::new(), log(25, 4, "fine"), vec![3]]);
+        } else if self.state == State::Packets(9) {
+            self.answers.extend([vec![3], vec![3]]);
+            self.files.push(std::mem::take(&mut self.data));
+            if self.files.len() == 2 {
+                self.start_over();
+            }
         } else if self.data == self.expected {
             self.answers.extend([vec![3], vec![3]]);
             self.state = State::Restarted;
@@ -1049,4 +1058,53 @@ fn a_fast_transfer_that_broke_starts_again_as_a_normal_one() {
     phone.unplugged_at_read = Some(start);
     flash_fast(&mut phone, &file).unwrap();
     assert_eq!(phone.data, file);
+}
+
+#[test]
+fn a_file_goes_out_after_its_name() {
+    // The name as .NET writes it, the way Microsoft's library does.
+    let name = b"\x10\0t\0e\0s\0t\0.\0b\0i\0n";
+    // A full packet and a part of one, a full packet, and nothing.
+    for (length, packets) in [(300_000, 2), (PACKET_DATA_SIZE, 2), (0, 1)] {
+        let file = pattern(length);
+        let mut phone = Loader::new(&[]);
+        connect(&mut phone)
+            .flash_data_file("test.bin", &file)
+            .unwrap();
+        assert_eq!(phone.files, [name.to_vec(), file]);
+        assert_eq!(phone.checksums.len(), 1 + packets);
+        // It waits for the next command.
+        assert_eq!(phone.state, State::Commands);
+        assert!(phone.answers.is_empty());
+    }
+}
+
+#[test]
+fn a_file_that_the_phone_cannot_write_is_an_error() {
+    let mut phone = Loader::new(&[]);
+    phone.refuses = Some((1, Vec::new()));
+    assert!(matches!(
+        connect(&mut phone).flash_data_file("test.bin", &[1, 2, 3]),
+        Err(Error::Flash(FlashError { code: 0, .. }))
+    ));
+}
+
+#[test]
+fn the_name_of_a_file_has_limits() {
+    let mut phone = Loader::new(&[]);
+    let long = "a".repeat(63);
+    connect(&mut phone).flash_data_file(&long, &[]).unwrap();
+    assert_eq!(phone.files[0][0], 126);
+
+    let mut phone = Loader::new(&[]);
+    for name in ["", &"a".repeat(64), "caf\u{E9}", "..\\a", "a/b"] {
+        assert!(
+            matches!(
+                connect(&mut phone).flash_data_file(name, &[]),
+                Err(Error::InvalidArgument(_))
+            ),
+            "{name}"
+        );
+    }
+    assert!(phone.writes.is_empty());
 }

@@ -210,8 +210,8 @@ pub enum Error {
     /// The caller asked for something that cannot be sent. Nothing was sent.
     #[error("{0}")]
     InvalidArgument(&'static str),
-    /// The phone gave up a flash.
-    #[error("the phone gave up the flash: {0}")]
+    /// The phone gave up a transfer.
+    #[error("the phone gave up: {0}")]
     Flash(FlashError),
     /// The phone wants the packet with this number again and again.
     #[error("the phone refuses packet {0} of the image")]
@@ -576,12 +576,6 @@ impl<T: Transport> SimpleIo<T> {
             }
         }
         Ok(false)
-    }
-
-    /// Announces the transfer of a file. The original is not finished: it
-    /// sends the command and nothing of the file.
-    pub fn flash_data_file(&mut self) -> Result<(), Error> {
-        self.command(SioOpcode::File)
     }
 
     /// Restarts the phone. It does not answer.

@@ -349,10 +349,9 @@ fn ending_a_transfer_can_fail() {
 #[test]
 fn commands_without_an_answer() {
     let mut phone = scripted([]);
-    phone.flash_data_file().unwrap();
     phone.reboot().unwrap();
     phone.send_raw(&[1, 2, 3]).unwrap();
-    assert_eq!(written(phone), [vec![9], vec![10], vec![1, 2, 3]]);
+    assert_eq!(written(phone), [vec![10], vec![1, 2, 3]]);
 }
 
 #[test]

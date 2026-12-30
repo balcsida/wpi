@@ -138,8 +138,10 @@ fn run(phone: &mut Phone, step: &Value) -> Result<Value, Error> {
             json!(true)
         }
         "end_transfer" => json!(phone.end_transfer()?),
+        // The original is not finished: it sends the command and nothing of
+        // the file.
         "flash_data_file" => {
-            phone.flash_data_file()?;
+            phone.send_raw(&[u8::from(SioOpcode::File)])?;
             Value::Null
         }
         "reboot" => {
