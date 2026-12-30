@@ -12,7 +12,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use wpi_core::{Mode, Session, UsbBus};
+use wpi_core::{Bus, Mode, Session, UsbBus};
 use wpi_imagepatch::VolumeAccess;
 use wpi_repo::{Locations, Repository};
 use wpi_storage::{DiskOpener, SystemDisks};
@@ -396,21 +396,32 @@ fn run_with(command: UnlockCommand, printer: &mut Printer, store: &mut ConfigSto
     }
 }
 
+const SPEC_A_REFUSED: &str = "the command line cannot unlock or relock a phone with the older boot loader (Spec A); the apps can. Nothing was written to the phone";
+
+/// A phone in flash mode and what it is.
+type Inspected<L> = (wpi_core::Phone<L>, PhoneFacts);
+
 /// Switches the phone to flash mode and finds out what it is, reading only.
-fn flash_mode_facts(
-    target: &PhoneTarget,
+/// A phone with the older boot loader is refused.
+fn flash_mode_facts<B: Bus>(
+    session: &mut Session<B>,
+    phone: wpi_core::Phone<B::Link>,
     printer: &mut Printer,
     store: &mut ConfigStore,
-) -> Result<(Session<UsbBus>, Phone, PhoneFacts), Box<dyn std::error::Error>> {
-    let (mut session, phone) = connect(target)?;
+) -> Result<Inspected<B::Link>, Box<dyn std::error::Error>> {
     let mut hooks = SwitchHooks::new(printer, store);
     let phone = {
         let mut options = hooks.options();
-        wpi_core::switch_to(&mut session, phone, Mode::Flash, &mut options)?
+        wpi_core::switch_to(session, phone, Mode::Flash, &mut options)?
     };
-    let (facts, kept) = wpi_unlock::inspect(&mut hooks, &mut session, phone)?;
+    let (facts, kept) = wpi_unlock::inspect(&mut hooks, session, phone)?;
     let phone = kept.ok_or("the phone left")?;
-    Ok((session, phone, facts))
+    // Only the flows of Spec B are wired up here; on a Spec A phone they
+    // write the wrong things to the boot loader.
+    if facts.generation == Generation::SpecA {
+        return Err(SPEC_A_REFUSED.into());
+    }
+    Ok((phone, facts))
 }
 
 /// Which of the given FFU images is for the phone (the first one), and which
@@ -453,7 +464,8 @@ fn unlock_bootloader(
     store: &mut ConfigStore,
 ) -> CliResult {
     println!("Command: Unlock Bootloader");
-    let (mut session, phone, facts) = flash_mode_facts(target, printer, store)?;
+    let (mut session, phone) = connect(target)?;
+    let (phone, facts) = flash_mode_facts(&mut session, phone, printer, store)?;
     let platform_id = facts.platform_id.clone().unwrap_or_default();
     let spec_b = facts.generation == Generation::SpecB;
     let (given_profile, given_donor) = sort_ffus(ffus, &platform_id, spec_b);
@@ -539,7 +551,8 @@ fn relock_phone(
     store: &mut ConfigStore,
 ) -> CliResult {
     println!("Command: Relock phone");
-    let (mut session, phone, facts) = flash_mode_facts(target, printer, store)?;
+    let (mut session, phone) = connect(target)?;
+    let (phone, facts) = flash_mode_facts(&mut session, phone, printer, store)?;
     let platform_id = facts.platform_id.clone().unwrap_or_default();
     let given = ffus
         .iter()
@@ -641,6 +654,24 @@ mod tests {
         assert_eq!(retry_answer("give up"), Some(false));
         assert_eq!(retry_answer(""), None);
         assert_eq!(retry_answer("maybe"), None);
+    }
+
+    #[test]
+    fn a_phone_of_spec_a_is_refused() {
+        use wpi_core::sim::SimBus;
+        use wpi_core::sim_lumia::{LumiaProfile, SimLumia};
+
+        let bus = SimBus::new();
+        bus.plug("1", SimLumia::new(LumiaProfile::legacy(), Mode::Flash));
+        let mut session = Session::new(bus);
+        let phone = session.connect(Duration::from_secs(1)).unwrap().phone;
+        let mut store = ConfigStore::new(wpi_repo::Config::default(), None);
+
+        let Err(error) = flash_mode_facts(&mut session, phone, &mut Printer::new(), &mut store)
+        else {
+            panic!("the command went on with a phone of Spec A");
+        };
+        assert!(error.to_string().contains("Spec A"), "{error}");
     }
 
     #[test]
