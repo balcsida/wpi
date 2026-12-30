@@ -18,9 +18,18 @@ use crate::CliResult;
 const NO_SHARING: &str = "WPI_NO_SHARING";
 
 const NOTICE: &str = "How the custom flash goes is shared to help others with the same phone: \
-    phone type, platform ID, firmware versions, flashing settings, the result, the version of wpi \
-    and a random number for this computer, but no serial number or IMEI. Turn this off with \
-    `wpi sharing off`.";
+    phone type, platform ID, firmware versions, flashing settings and where they came from, the \
+    result, the version of wpi and a random number for this computer, but no serial number or IMEI.";
+
+/// How this run was called. With sudo the setting can be that of root, which
+/// `wpi` alone does not change.
+fn wpi() -> &'static str {
+    if std::env::var_os("SUDO_USER").is_some() {
+        "sudo wpi"
+    } else {
+        "wpi"
+    }
+}
 
 /// What the command `sharing` can set.
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -55,14 +64,16 @@ pub(crate) fn run(switch: Option<Switch>) -> CliResult {
     }
     let shares = shares_flash_results(&settings)
         .map_err(|error| format!("the settings cannot be read, so no report is sent: {error}"))?;
-    println!(
-        "{}",
-        if shares {
-            "Sharing is on: after each custom flash, wpi and the apps send how it went. `wpi sharing off` turns this off, `wpi sharing --help` says what is sent."
-        } else {
-            "Sharing is off: no report is sent. Shared profiles are still looked up, by the platform ID and the firmware versions. `wpi sharing on` turns it on."
-        }
-    );
+    let wpi = wpi();
+    if shares {
+        println!(
+            "Sharing is on: after each custom flash, wpi and the apps send how it went. `{wpi} sharing off` turns this off, `wpi sharing --help` says what is sent."
+        );
+    } else {
+        println!(
+            "Sharing is off: no report is sent. Shared profiles are still looked up, by the platform ID and the firmware versions. `{wpi} sharing on` turns it on."
+        );
+    }
     if off_for_this_run() {
         println!("{NO_SHARING} is set: this run sends nothing, not even a lookup.");
     }
@@ -77,7 +88,7 @@ pub(crate) fn announce() {
             shares_flash_results(&FileSettings::new(places.settings_file)).unwrap_or(false)
         });
     if shares {
-        SAID.call_once(|| println!("{NOTICE}"));
+        SAID.call_once(|| println!("{NOTICE} Turn this off with `{} sharing off`.", wpi()));
     }
 }
 

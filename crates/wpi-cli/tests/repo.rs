@@ -60,6 +60,7 @@ impl Settings {
         command
             .args(args)
             .env("WPI_NO_SHARING", "1")
+            .env_remove("SUDO_USER")
             .env("ALLUSERSPROFILE", root)
             .env("APPDATA", root.join("AppData"))
             .env("HOME", root)
@@ -123,10 +124,16 @@ fn sharing_is_announced_before_the_question() {
     let list = settings.folder.path().join("gpt.xml");
     std::fs::write(&list, "<Partitions/>").unwrap();
     let list = list.to_str().unwrap();
-    let announced = |off_for_this_run: bool| {
+    let announced = |off_for_this_run: bool, sudo: bool| {
         let mut command = settings.command(&["restore-gpt", list, "--socket", "none"]);
         if !off_for_this_run {
             command.env_remove("WPI_NO_SHARING");
+        }
+        let mut turns_off = "`wpi sharing off`";
+        if sudo {
+            // On Linux it has the setting of root then.
+            command.env("SUDO_USER", "someone");
+            turns_off = "`sudo wpi sharing off`";
         }
         let output = command
             .env("ALL_PROXY", "http://127.0.0.1:9")
@@ -138,16 +145,14 @@ fn sharing_is_announced_before_the_question() {
         assert!(stderr(&output).contains("nothing was written"));
         let lines = stdout(&output);
         assert!(lines.last().unwrap().starts_with("Continue?"), "{lines:?}");
-        lines
-            .iter()
-            .filter(|line| line.contains("`wpi sharing off`"))
-            .count()
+        lines.iter().filter(|line| line.contains(turns_off)).count()
     };
 
-    assert_eq!(announced(false), 1);
-    assert_eq!(announced(true), 0);
+    assert_eq!(announced(false, false), 1);
+    assert_eq!(announced(false, true), 1);
+    assert_eq!(announced(true, false), 0);
     settings.wpi(&["sharing", "off"]);
-    assert_eq!(announced(false), 0);
+    assert_eq!(announced(false, false), 0);
 }
 
 #[test]
