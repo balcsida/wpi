@@ -387,7 +387,7 @@ impl Volume {
 
     /// Finds an attribute of a file by its type and name, with all its
     /// pieces. Returns `None` when the file has no such attribute.
-    fn stream<T: Read + Seek>(
+    pub(crate) fn stream<T: Read + Seek>(
         &self,
         fs: &mut T,
         file: &NtfsFile,

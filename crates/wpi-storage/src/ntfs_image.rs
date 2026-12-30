@@ -16,6 +16,8 @@ pub(crate) const ROOT: u64 = 5;
 /// Number of clusters of the volume.
 pub(crate) const VOLUME_CLUSTERS: usize = 0x200;
 
+/// The cluster with the map of the clusters that are in use.
+pub(crate) const MAP_CLUSTER: u64 = 1;
 // The journal is long enough for its restart pages and the copies of its
 // last page.
 const LOG_CLUSTER: u64 = 4;
@@ -296,6 +298,8 @@ pub(crate) struct NtfsBuilder {
     records: BTreeMap<u64, RecordSpec>,
     next_record: u64,
     next_cluster: u64,
+    /// One bit for every cluster: whether it is in use.
+    map: Vec<u8>,
     volume_flags: u16,
     oem_name: [u8; 8],
     index_block_size: usize,
@@ -309,6 +313,7 @@ impl NtfsBuilder {
             records: BTreeMap::new(),
             next_record: FIRST_FREE_RECORD,
             next_cluster: FIRST_FREE_CLUSTER,
+            map: vec![0u8; VOLUME_CLUSTERS / 8],
             volume_flags: 0,
             oem_name: *b"NTFS    ",
             index_block_size: CLUSTER,
@@ -396,6 +401,25 @@ impl NtfsBuilder {
             ),
         );
 
+        // The map of the clusters, with those of the system files taken.
+        builder.push_attribute(
+            6,
+            TYPE_DATA,
+            non_resident_attribute(
+                TYPE_DATA,
+                "",
+                0,
+                0,
+                &[(Some(MAP_CLUSTER), 1)],
+                Sizes {
+                    allocated: CLUSTER as u64,
+                    data: (VOLUME_CLUSTERS / 8) as u64,
+                    initialized: (VOLUME_CLUSTERS / 8) as u64,
+                },
+            ),
+        );
+        builder.take(0, FIRST_FREE_CLUSTER);
+
         // A journal that was never used.
         builder.set_journal(&vec![0xFF; LOG_CLUSTERS as usize * CLUSTER]);
 
@@ -480,9 +504,22 @@ impl NtfsBuilder {
         self.record_mut(record).in_use = false;
     }
 
+    /// Marks clusters as in use in the map.
+    fn take(&mut self, first: u64, clusters: u64) {
+        for cluster in first..first + clusters {
+            self.map[cluster as usize / 8] |= 1 << (cluster % 8);
+        }
+    }
+
+    /// Marks every cluster as in use, as on a volume that is full.
+    pub(crate) fn take_all_clusters(&mut self) {
+        self.map.fill(0xFF);
+    }
+
     /// Takes clusters that touch no other run, and returns the first.
     fn allocate(&mut self, clusters: u64) -> u64 {
         let first = self.next_cluster;
+        self.take(first, clusters);
         // One cluster stays free, so that two runs never follow each other.
         self.next_cluster += clusters + 1;
         assert!(
@@ -969,6 +1006,8 @@ impl NtfsBuilder {
     /// The volume.
     pub(crate) fn build(mut self) -> Vec<u8> {
         self.place_indexes();
+        let map = self.map.clone();
+        self.write_clusters(MAP_CLUSTER, &map);
         for number in self.records.keys().copied().collect::<Vec<u64>>() {
             let record = self.encode_record(number);
             let start = MFT_CLUSTER as usize * CLUSTER + number as usize * RECORD;

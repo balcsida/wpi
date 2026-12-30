@@ -27,6 +27,7 @@ mod journal;
 mod layout;
 mod mass_storage;
 mod mounted;
+mod ntfs_clusters;
 #[cfg(test)]
 mod ntfs_image;
 mod ntfs_target;

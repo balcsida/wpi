@@ -6,6 +6,10 @@
 //! [`STREAM_NAME`]: a table with the place of every chunk, and then the
 //! chunks, each packed by itself. A chunk that did not get smaller is stored
 //! as it is, which the size of its place tells.
+//!
+//! That is what a patch uses here: the chunks that it changes are stored as
+//! they are, and all others stay packed. So nothing has to be packed, and
+//! Windows and its boot loader read the file as before.
 
 /// The tag of a reparse point of the Windows Overlay Filter.
 const TAG_WOF: u32 = 0x8000_0017;
@@ -100,6 +104,47 @@ impl<'a> Packed<'a> {
             }
         }
         Some(content)
+    }
+
+    /// The stream for `content`, which differs from the content of this one
+    /// only in the bytes `start..end`: the chunks with those bytes are
+    /// stored as they are.
+    pub(crate) fn repack(&self, content: &[u8], start: usize, end: usize) -> Vec<u8> {
+        let chunks = self.bounds.len() - 1;
+        let changed = start / self.chunk_size..end.div_ceil(self.chunk_size);
+        let parts: Vec<&[u8]> = (0..chunks)
+            .map(|index| {
+                if changed.contains(&index) {
+                    let from = index * self.chunk_size;
+                    &content[from..from + self.unpacked_len(index)]
+                } else {
+                    self.chunk(index)
+                }
+            })
+            .collect();
+
+        let entry = self.bounds[0] / (chunks - 1).max(1);
+        let mut stream = Vec::new();
+        let mut offset = 0u64;
+        for part in &parts[..chunks - 1] {
+            offset += part.len() as u64;
+            stream.extend_from_slice(&offset.to_le_bytes()[..entry]);
+        }
+        for part in parts {
+            stream.extend_from_slice(part);
+        }
+        stream
+    }
+
+    /// Whether the chunks with the bytes `start..end` of the content are
+    /// stored as they are. Returns where `start` is in the stream then.
+    pub(crate) fn stored_plain(&self, start: usize, end: usize) -> Option<usize> {
+        let first = start / self.chunk_size;
+        let plain = (first..end.div_ceil(self.chunk_size))
+            .all(|index| self.chunk(index).len() == self.unpacked_len(index));
+        // Chunks that are stored as they are follow each other like the
+        // content does.
+        plain.then(|| self.bounds[first] + (start - first * self.chunk_size))
     }
 }
 

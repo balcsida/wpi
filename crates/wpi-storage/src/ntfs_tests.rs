@@ -6,8 +6,8 @@ use wpi_patch::PatchTarget;
 
 use crate::journal::tests::JournalSpec;
 use crate::ntfs_image::{
-    CLUSTER, COMPRESSED, ENCRYPTED, FILE_ATTRIBUTE_REPARSE_POINT, FileSpec, LZX, NtfsBuilder,
-    RECORD, ROOT, Run, SLACK, SPARSE, XPRESS4K,
+    CLUSTER, COMPRESSED, ENCRYPTED, FILE_ATTRIBUTE_REPARSE_POINT, FileSpec, LZX, MAP_CLUSTER,
+    NtfsBuilder, RECORD, ROOT, Run, SLACK, SPARSE, VOLUME_CLUSTERS, XPRESS4K,
 };
 use crate::testing::{disk_image, mem_disk};
 use crate::wof::tests::{samples, stream};
@@ -868,6 +868,8 @@ fn the_target_works_on_a_partition_of_a_disk() {
 
 const COMPACT: &str = r"Windows\System32\compact.dll";
 const TINY: &str = r"Windows\System32\tiny.dll";
+const LZX_FILE: &str = r"Windows\System32\lzx.dll";
+const BROKEN: &str = r"Windows\System32\broken.dll";
 
 /// The chunks of a file that Windows stores compressed, as they are stored
 /// and as they are read: two that are packed, one that did not get smaller,
@@ -909,6 +911,40 @@ fn compact_builder() -> (NtfsBuilder, u64) {
     (builder, compact)
 }
 
+/// What the `ntfs` crate reads of the packed content of a file: the bytes,
+/// and the clusters that hold them.
+fn packed_stream_of(image: &[u8], record: u64) -> (Vec<u8>, Vec<u64>) {
+    let mut fs = Cursor::new(image);
+    let ntfs = ntfs::Ntfs::new(&mut fs).unwrap();
+    let file = ntfs.file(&mut fs, record).unwrap();
+    let named = |attribute: &ntfs::NtfsAttribute| {
+        attribute.name().unwrap().to_string_lossy() == "WofCompressedData"
+    };
+    let attribute = file.attributes_raw().map(Result::unwrap).find(named);
+    let attribute = attribute.unwrap();
+    let mut value = attribute.value(&mut fs).unwrap();
+    let ntfs::attribute_value::NtfsAttributeValue::NonResident(runs) = value.clone() else {
+        panic!("the packed content is in the record");
+    };
+    let mut clusters = Vec::new();
+    for run in runs.data_runs() {
+        let run = run.unwrap();
+        let first = run.data_position().value().unwrap().get() / CLUSTER as u64;
+        clusters.extend(first..first + run.allocated_size() / CLUSTER as u64);
+    }
+    let mut bytes = vec![0u8; attribute.value_length() as usize];
+    ntfs::NtfsReadSeek::read_exact(&mut value, &mut fs, &mut bytes).unwrap();
+    (bytes, clusters)
+}
+
+/// The clusters that the map of the volume shows as in use.
+fn used_clusters(image: &[u8]) -> Vec<u64> {
+    let map = &image[MAP_CLUSTER as usize * CLUSTER..];
+    (0..VOLUME_CLUSTERS as u64)
+        .filter(|cluster| map[(cluster / 8) as usize] & 1 << (cluster % 8) != 0)
+        .collect()
+}
+
 #[test]
 fn a_file_that_windows_compressed_is_read() {
     let (_, chunks) = compact_chunks();
@@ -920,4 +956,120 @@ fn a_file_that_windows_compressed_is_read() {
         target.layout(COMPACT).unwrap().size,
         chunks.concat().len() as u64
     );
+}
+
+#[test]
+fn a_patch_of_a_compressed_file_moves_its_packed_content() {
+    let (builder, record) = compact_builder();
+    let image = builder.build();
+    let (stored, mut chunks) = compact_chunks();
+    let (old_stream, old_clusters) = packed_stream_of(&image, record);
+    assert_eq!(old_stream, stream(&stored));
+
+    // Over the end of a packed chunk and the start of the one that is stored
+    // as it is.
+    let mut target = open(image.clone());
+    target.write_at(COMPACT, 0x1FFE, &NEW).unwrap();
+    chunks[1][0xFFE..].copy_from_slice(&NEW[..2]);
+    chunks[2][..2].copy_from_slice(&NEW[2..]);
+    assert_eq!(target.read(COMPACT).unwrap(), chunks.concat());
+    let after = image_of(target);
+    assert_eq!(open(after.clone()).read(COMPACT).unwrap(), chunks.concat());
+
+    // The chunks with the new bytes are stored as they are now, and the
+    // others as before, in clusters that were free.
+    let (new_stream, new_clusters) = packed_stream_of(&after, record);
+    let expected = [&stored[0], &chunks[1], &chunks[2], &stored[3]].map(Vec::clone);
+    assert_eq!(new_stream, stream(&expected));
+    assert_eq!(new_clusters.len(), new_stream.len().div_ceil(CLUSTER));
+    let was_used = used_clusters(&image);
+    assert!(new_clusters.iter().all(|new| !was_used.contains(new)));
+    // The map of the volume has the new clusters, and no longer the old ones.
+    let mut expected: Vec<u64> = was_used
+        .into_iter()
+        .filter(|cluster| !old_clusters.contains(cluster))
+        .chain(new_clusters.iter().copied())
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(used_clusters(&after), expected);
+
+    // Nothing else has changed on the volume: only the map, the record of
+    // the file and the new clusters.
+    let record_at = NtfsBuilder::record_position(record) as u64;
+    let in_new_clusters = |position: &u64| new_clusters.contains(&(position / CLUSTER as u64));
+    for position in differences(&image, &after) {
+        assert!(
+            position / CLUSTER as u64 == MAP_CLUSTER
+                || (record_at..record_at + RECORD as u64).contains(&position)
+                || in_new_clusters(&position),
+            "byte {position:#x} has changed"
+        );
+    }
+
+    // A second patch of these chunks goes where they lie.
+    let mut target = open(after.clone());
+    target.write_at(COMPACT, 0x1800, &NEW).unwrap();
+    chunks[1][0x800..0x804].copy_from_slice(&NEW);
+    assert_eq!(target.read(COMPACT).unwrap(), chunks.concat());
+    let changed = differences(&after, &image_of(target));
+    assert_eq!(changed.len(), NEW.len());
+    assert!(changed.iter().all(in_new_clusters));
+}
+
+#[test]
+fn a_patch_reaches_every_chunk_of_a_compressed_file() {
+    let content = compact_chunks().1.concat();
+    let image = compact_builder().0.build();
+    // The last bytes of the file, which are in a chunk that is shorter than
+    // the others, its first byte, and all of it.
+    for (offset, len) in [(content.len() - 3, 3), (0, 1), (0, content.len())] {
+        let patch: Vec<u8> = content[offset..][..len].iter().map(|byte| !byte).collect();
+        let mut new = content.clone();
+        new[offset..][..len].copy_from_slice(&patch);
+        let mut target = open(image.clone());
+        target.write_at(COMPACT, offset as u64, &patch).unwrap();
+        assert_eq!(target.read(COMPACT).unwrap(), new);
+        assert_eq!(open(image_of(target)).read(COMPACT).unwrap(), new);
+    }
+
+    // A chunk that Windows has stored as it is takes a patch where it lies.
+    let mut target = open(image.clone());
+    target.write_at(COMPACT, 0x2800, &NEW).unwrap();
+    assert_eq!(target.read(COMPACT).unwrap()[0x2800..0x2804], NEW);
+    assert_eq!(differences(&image, &image_of(target)).len(), NEW.len());
+}
+
+#[test]
+fn a_compressed_file_that_cannot_be_patched_is_refused() {
+    // A volume without free clusters.
+    let (mut builder, _) = compact_builder();
+    builder.take_all_clusters();
+    let image = builder.build();
+    let mut target = open(image.clone());
+
+    let reason = |error: wpi_patch::Error| match storage_error(&error) {
+        Error::PackedWrite { reason, .. } => *reason,
+        other => panic!("{other}"),
+    };
+    let error = target.write_at(COMPACT, 0x10, &NEW).unwrap_err();
+    assert_eq!(
+        reason(error),
+        "the volume has no free room in one piece for it"
+    );
+    let error = target.write_at(TINY, 0, &NEW).unwrap_err();
+    assert_eq!(reason(error), "its packed content is inside its record");
+
+    // The file is told apart from the reparse points that lead elsewhere,
+    // but not when it is packed in a way that is not read here.
+    let error = target.read(LZX_FILE).unwrap_err();
+    assert!(matches!(storage_error(&error), Error::ReparsePoint(_)));
+    let error = target.write_at(LZX_FILE, 0, &NEW).unwrap_err();
+    assert!(matches!(storage_error(&error), Error::ReparsePoint(_)));
+
+    let error = target.read(BROKEN).unwrap_err();
+    assert!(matches!(storage_error(&error), Error::NtfsCorrupt { .. }));
+    let error = target.write_at(BROKEN, 0, &NEW).unwrap_err();
+    assert!(matches!(storage_error(&error), Error::NtfsCorrupt { .. }));
+
+    assert_eq!(image_of(target), image);
 }

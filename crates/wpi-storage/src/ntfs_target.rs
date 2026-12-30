@@ -8,7 +8,7 @@ use wpi_patch::{PatchTarget, split_relative_path};
 use crate::journal::JournalState;
 use crate::ntfs_volume::{Located, PackedStream, Volume, check_readable, read_range, write_range};
 use crate::record::FileRecord;
-use crate::wof::Packed;
+use crate::wof::{self, Packed};
 use crate::{Error, Result};
 
 /// The largest file that is read into memory as a whole.
@@ -156,8 +156,10 @@ impl FileLayout {
 /// no change journal record. A file cannot grow or shrink.
 ///
 /// Windows 10 Mobile stores most of its system files compressed as a whole
-/// ("CompactOS"). Such a file is unpacked when it is read, and a write to it
-/// is refused. See `wof.rs`.
+/// ("CompactOS"). Such a file is unpacked when it is read. A write stores the
+/// chunks that it changes as they are, which makes the packed content
+/// longer, so it moves to free clusters: the map of the clusters and the
+/// record of the file change then, and nothing else. See `wof.rs`.
 ///
 /// `T` is the storage of the volume: a [`PartitionStream`](crate::PartitionStream),
 /// a file with the image of the partition, or a `Cursor` over its bytes. It
@@ -180,8 +182,10 @@ impl FileLayout {
 /// * A path that leads through or to a reparse point, such as a junction or
 ///   a symbolic link ([`Error::ReparsePoint`]), a directory, and a file of
 ///   the file system itself like `$MFT` ([`Error::NotAFile`]).
-/// * A file that Windows stores compressed with LZX, and a write to any
-///   file that Windows stores compressed ([`Error::ReparsePoint`]).
+/// * A file that Windows stores compressed with LZX
+///   ([`Error::ReparsePoint`]), and a write to a compressed file whose packed
+///   content cannot move ([`Error::PackedWrite`]): the volume has no free
+///   clusters in one piece for it, or it is not told in one record.
 /// * Any write to a volume that was not shut down cleanly
 ///   ([`Error::UncleanVolume`]), unless
 ///   [`allow_unclean_volume`](Self::allow_unclean_volume) was called. See
@@ -315,9 +319,8 @@ impl<T: Read + Write + Seek> NtfsTarget<T> {
         if bytes.is_empty() {
             return Ok(());
         }
-        if located.packed.is_some() {
-            // Its packed form would have to change.
-            return Err(Error::ReparsePoint(path.to_owned()));
+        if let Some(packed) = &located.packed {
+            return self.write_packed(layout.size, packed, path, offset, bytes);
         }
         if end > layout.initialized_size {
             return Err(Error::BeyondInitializedSize {
@@ -373,6 +376,50 @@ impl<T: Read + Write + Seek> NtfsTarget<T> {
             });
         }
         read_range(&mut self.fs, &packed.stream, path, 0, size as usize)
+    }
+
+    /// Writes inside a file of `size` bytes that Windows stores compressed.
+    /// The chunks that the write changes are stored as they are from then
+    /// on, which makes the packed form longer.
+    fn write_packed(
+        &mut self,
+        size: u64,
+        packed: &PackedStream,
+        path: &str,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let stream = self.packed_stream(packed, path)?;
+        let damaged = || damaged_packing(packed);
+        let chunks = Packed::parse(&stream, size, packed.chunk_size).ok_or_else(damaged)?;
+        let (start, end) = (offset as usize, offset as usize + bytes.len());
+
+        // Chunks that an earlier write has stored as they are take the bytes
+        // where they lie.
+        let in_place = match (
+            &packed.stream.layout.storage,
+            chunks.stored_plain(start, end),
+        ) {
+            (FileStorage::Clusters { extents }, Some(position)) => {
+                write_range(&mut self.fs, extents, position as u64, bytes)?.is_none()
+            }
+            _ => false,
+        };
+        if !in_place {
+            let mut content = chunks.unpack().ok_or_else(damaged)?;
+            content[start..end].copy_from_slice(bytes);
+            let repacked = chunks.repack(&content, start, end);
+            self.volume.replace_stream(
+                &mut self.fs,
+                &packed.stream,
+                wof::STREAM_NAME,
+                path,
+                &repacked,
+            )?;
+        }
+        self.fs
+            .flush()
+            .map_err(|source| Error::volume_io("flush", 0, source))
     }
 }
 
