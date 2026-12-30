@@ -125,15 +125,20 @@ fn what_was_read_from_one_phone_is_not_used_for_another() {
         socket: "USB 2".to_owned(),
         ..device.clone()
     };
-    // The phone restarts while the other one is there.
-    state.apply(Event::Bus(vec![other.clone()]));
-    state.apply(Event::Connected { device, mode });
+    state.apply(Event::Bus(vec![device.clone(), other.clone()]));
     assert!(state.unlock.facts.is_some());
-
+    // The other one is chosen.
     state.apply(Event::Connected {
-        device: other,
+        device: other.clone(),
         mode,
     });
+    assert_eq!(state.unlock.facts, None);
+
+    // The phone leaves while the other one stays. What comes back in its
+    // socket can be a third one.
+    let mut state = read(facts(true, true));
+    state.apply(Event::Bus(vec![other]));
+    state.apply(Event::Connected { device, mode });
     assert_eq!(state.unlock.facts, None);
 }
 

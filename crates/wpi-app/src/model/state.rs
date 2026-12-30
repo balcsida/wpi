@@ -664,8 +664,13 @@ impl AppState {
                 self.bus_error = None;
                 self.devices = devices;
                 // Facts of a phone that left may be of another phone when one
-                // comes back.
-                if self.devices.is_empty() {
+                // comes back in its socket.
+                let last = self.last_socket.as_ref();
+                if !self
+                    .devices
+                    .iter()
+                    .any(|device| last == Some(&device.socket))
+                {
                     self.unlock.facts = None;
                 }
                 match &self.connection {
