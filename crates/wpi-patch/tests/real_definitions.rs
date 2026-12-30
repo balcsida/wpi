@@ -1,4 +1,5 @@
-//! Loads the `PatchDefinitions.xml` of the C# application.
+//! Loads the `PatchDefinitions.xml` of the C# application, with the additions
+//! of this port.
 //!
 //! The numbers below were counted in the file with a separate script, not
 //! with this crate.
@@ -51,7 +52,7 @@ fn has_the_counted_definitions() {
         ("RootAccess-MainOS", 34, 212, 1819, 14, 357),
         ("SecureBootHack-V1-EFIESP", 33, 66, 139, 2, 4),
         ("SecureBootHack-V1.1-EFIESP", 16, 16, 110, 0, 0),
-        ("SecureBootHack-V2-EFIESP", 21, 21, 154, 2, 14),
+        ("SecureBootHack-V2-EFIESP", 21, 21, 157, 3, 21),
         ("SecureBootHack-MainOS", 38, 76, 156, 0, 0),
     ];
     assert_eq!(engine.definitions().len(), expected.len());
@@ -74,7 +75,7 @@ fn has_the_counted_definitions() {
         total[3] += counts.obsolete_files;
         total[4] += counts.obsolete_patches;
     }
-    assert_eq!(total, [142, 391, 2378, 18, 375]);
+    assert_eq!(total, [142, 391, 2381, 19, 382]);
 }
 
 fn check_file(file: &TargetFile) {

@@ -216,9 +216,19 @@ pub fn uefi_partition() -> Vec<u8> {
 /// then `uefi`. `hash_room` is the number of hashes the security header has
 /// room for.
 pub fn synthetic_ffu(uefi: &[u8], hash_room: usize) -> Vec<u8> {
-    let uefi_chunks = uefi.len().div_ceil(CHUNK);
-    let uefi_first = 0x100u64;
-    let uefi_last = uefi_first + (uefi_chunks * (CHUNK / 0x200)) as u64 - 1;
+    synthetic_ffu_with(&[("UEFI", uefi)], hash_room)
+}
+
+/// [`synthetic_ffu`] with these partitions one after the other.
+pub fn synthetic_ffu_with(images: &[(&str, &[u8])], hash_room: usize) -> Vec<u8> {
+    let mut data = Vec::new();
+    let mut partitions = Vec::new();
+    for (name, image) in images {
+        let first = ((CHUNK + data.len()) / 0x200) as u64;
+        data.extend_from_slice(image);
+        data.resize(data.len().next_multiple_of(CHUNK), 0);
+        partitions.push((*name, first, ((CHUNK + data.len()) / 0x200) as u64 - 1));
+    }
     let mut file = Vec::new();
 
     let catalog_size = CHUNK - 0x20 - 0x40 - hash_room * 0x20;
@@ -252,7 +262,7 @@ pub fn synthetic_ffu(uefi: &[u8], hash_room: usize) -> Vec<u8> {
     put_u32(&mut store, 0xD4, 0x20);
     put_u32(&mut store, 0xEC, 1);
     put_u32(&mut store, 0xF0, 2);
-    let descriptors = [[1u32, 1, 0, 0], [1, uefi_chunks as u32, 0, 1]];
+    let descriptors = [[1u32, 1, 0, 0], [1, (data.len() / CHUNK) as u32, 0, 1]];
     let mut at = 0xF8;
     for descriptor in descriptors {
         for value in descriptor {
@@ -263,11 +273,9 @@ pub fn synthetic_ffu(uefi: &[u8], hash_room: usize) -> Vec<u8> {
     file.extend_from_slice(&store);
 
     let mut table = vec![0u8; CHUNK];
-    let start = disk_start(&[("UEFI", uefi_first, uefi_last)]);
+    let start = disk_start(&partitions);
     table[..start.len()].copy_from_slice(&start);
     file.extend_from_slice(&table);
-    let mut data = vec![0u8; uefi_chunks * CHUNK];
-    data[..uefi.len()].copy_from_slice(uefi);
     file.extend_from_slice(&data);
     file
 }
@@ -373,6 +381,9 @@ pub struct Settings {
     /// 640 was seen to do. The time until the user holds the power button
     /// starts again then.
     pub mass_storage_reconnects_after: Option<Duration>,
+    /// Mass storage mode is that of the phone itself, which has only a disk
+    /// (045E:9006), and an eject changes nothing.
+    pub only_a_disk: bool,
     /// The phone goes where its NV variables say: after the image of the
     /// switch to mass storage mode was written, the next restart goes to
     /// mass storage mode, and a restart from there to the boot manager.
@@ -407,6 +418,7 @@ impl Default for Settings {
             boot_manager_boots_after: None,
             mass_storage_reset_after: None,
             mass_storage_reconnects_after: None,
+            only_a_disk: false,
             follows_nv: false,
         }
     }
@@ -947,6 +959,9 @@ impl SimPhone for FakeLumia {
             }
             Place::Here if state.emergency => {
                 Some(Presence::new(0x05C6, 0x9008).named("QHSUSB__BULK"))
+            }
+            Place::Here if state.app == 'M' && state.settings.only_a_disk => {
+                Some(Presence::new(0x045E, 0x9006))
             }
             Place::Here if state.app == 'M' => Some(Presence::new(0x05C6, 0x9006)),
             Place::Here if state.app == 'N' => Some(Presence::new(0x0421, 0x0661)),

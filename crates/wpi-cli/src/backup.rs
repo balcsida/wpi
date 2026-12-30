@@ -180,7 +180,7 @@ fn on_phone(source: &SourceArgs, job: &Job) -> CliResult {
     println!("Phone disk: {}", report.disk.display());
     println!("{}", report.report.message);
     println!(
-        "The phone is still in Mass Storage mode. Restart it with `wpi switch-mode normal`, or hold its power key."
+        "The phone is still in Mass Storage mode. Restart it with `wpi switch-mode normal`. If it stays, press and hold its power button for about 10 seconds until it vibrates."
     );
     Ok(())
 }

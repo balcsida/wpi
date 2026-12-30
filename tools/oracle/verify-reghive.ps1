@@ -52,7 +52,7 @@
 param(
     [string]$Assembly = (Join-Path $PSScriptRoot '..\..\..\artifacts\win-x64-selfcontained\WPinternals.dll'),
     [string]$Out = (Join-Path $PSScriptRoot '..\..\target\oracle'),
-    [string]$PatchDefinitions = (Join-Path $PSScriptRoot '..\..\..\WPinternals\Assets\PatchDefinitions.xml')
+    [string]$PatchDefinitions = (Join-Path $PSScriptRoot '..\..\assets\PatchDefinitions.xml')
 )
 
 # The libraries and the functions that read a hive with them. This also sets

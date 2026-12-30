@@ -30,6 +30,7 @@ mod bulk;
 pub mod care;
 mod device;
 pub mod diagnostic;
+mod eject;
 pub mod mode;
 pub mod msos;
 #[cfg(windows)]
@@ -92,9 +93,20 @@ pub enum Error {
     /// be opened: no serial port of the Qualcomm driver on Windows, and no
     /// vendor-specific interface with a bulk pipe in each direction.
     #[error(
-        "the phone in mass storage mode offers no diagnostic channel; on Windows the Qualcomm serial driver has to be bound to it"
+        "the phone in mass storage mode offers no diagnostic channel; as 045E:9006 it has none, as 05C6:9006 it needs the Qualcomm serial driver on Windows"
     )]
     NoDiagnosticChannel,
+    /// The phone was asked to restart, and it stays in mass storage mode: it
+    /// does not have the patch for that.
+    #[error(
+        "the phone does not have the patch that lets the computer restart it from mass storage mode; press and hold its power button for about 10 seconds until it vibrates"
+    )]
+    EjectIgnored,
+    /// The phone could not be asked to restart.
+    #[error(
+        "cannot restart the phone from the computer ({0}); press and hold the power button of the phone for about 10 seconds until it vibrates"
+    )]
+    Eject(#[source] std::io::Error),
     /// On Windows: the serial port of the device could not be opened.
     #[error("cannot open the serial port {port}: {message}")]
     SerialPort {

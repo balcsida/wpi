@@ -20,6 +20,7 @@ pub type DynLink<'a> = Box<dyn Transport + 'a>;
 trait AnyBus<'a> {
     fn devices(&mut self) -> Result<Vec<BusDevice>, BusError>;
     fn open(&mut self, device: &BusDevice) -> Result<DynLink<'a>, BusError>;
+    fn eject(&mut self, device: &BusDevice) -> Result<(), BusError>;
     fn pause(&mut self, duration: Duration);
     fn elapsed(&mut self) -> Duration;
     fn last_link_description(&self) -> Option<String>;
@@ -36,6 +37,10 @@ where
 
     fn open(&mut self, device: &BusDevice) -> Result<DynLink<'a>, BusError> {
         Ok(Box::new(Bus::open(self, device)?))
+    }
+
+    fn eject(&mut self, device: &BusDevice) -> Result<(), BusError> {
+        Bus::eject(self, device)
     }
 
     fn pause(&mut self, duration: Duration) {
@@ -76,6 +81,10 @@ impl<'a> Bus for DynBus<'a> {
 
     fn open(&mut self, device: &BusDevice) -> Result<Self::Link, BusError> {
         self.bus.open(device)
+    }
+
+    fn eject(&mut self, device: &BusDevice) -> Result<(), BusError> {
+        self.bus.eject(device)
     }
 
     fn pause(&mut self, duration: Duration) {

@@ -463,6 +463,17 @@ impl PhoneDevice {
         Ok(Connection::new(Box::new(connection), description))
     }
 
+    /// Makes a phone in mass storage mode restart, if it has the patch of
+    /// this tool: by ejecting its disk on Windows, by a USB request on other
+    /// systems. `Ok` when the phone gave no answer, as it does when it
+    /// restarts; the caller waits for it to leave.
+    pub fn eject(&self) -> Result<(), Error> {
+        if self.mode() != Some(PhoneMode::MassStorage) {
+            return Err(Error::NothingToOpen);
+        }
+        crate::eject::eject(&self.info)
+    }
+
     /// On Windows a device in Qualcomm emergency mode is a serial port when
     /// the Qualcomm serial driver is bound to it, and a WinUSB device when
     /// the emergency driver of the Lumia driver package is.
@@ -662,7 +673,7 @@ fn diagnostic_plan(device: &Device) -> Vec<(u8, &'static str)> {
     .collect()
 }
 
-fn open_failure(error: nusb::Error) -> Error {
+pub(crate) fn open_failure(error: nusb::Error) -> Error {
     match error.kind() {
         ErrorKind::PermissionDenied => Error::PermissionDenied,
         _ => Error::Open(error),

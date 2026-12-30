@@ -20,6 +20,8 @@ use crate::host::Activity;
 
 /// The chunk with the partition table that the relock reads and writes back.
 const GPT_CHUNK_SIZE: u32 = 0x20000;
+const FAILED: &str = "Failed to relock phone";
+const SKIPPED: &str = "The boot loader was put back, but the phone did not get to mass storage mode, so files that the unlock patched may still be there. If Windows does not start, relock the phone again or flash a stock ROM.";
 const FLASHING: &str = "Flashing...";
 const FLASHING_DETAIL: &str = "The phone may reboot a couple of times. Just wait for it.";
 
@@ -42,9 +44,13 @@ pub struct RelockUefi<'a> {
 /// start of EFIESP and the NV variables, with the custom flash.
 ///
 /// The phone must be in flash mode. It ends restarting, in the boot manager
-/// or in flash mode. Like the original, a failure in mass storage mode is
-/// logged and the rest goes on without it ("Skipping Mass Storage mode");
-/// only another phone in mass storage mode ends the relock.
+/// or in flash mode.
+///
+/// The original logs a failure in mass storage mode, does the rest without
+/// it ("Skipping Mass Storage mode") and says that the phone is relocked.
+/// Here only a phone that is half unlocked and does not get to that mode is
+/// flashed without it, and that ends with an error too. Any other failure
+/// there ends the relock before the flash.
 pub fn relock_uefi<B: Bus, O: DiskOpener>(
     hooks: &mut SwitchHooks<'_>,
     session: &mut Session<B>,
@@ -72,7 +78,7 @@ pub fn relock_uefi_and_boot<B: Bus, O: DiskOpener>(
         true,
         None,
         "Bootloader restored successfully!",
-        "Failed to relock phone",
+        FAILED,
         "Your phone is half relocked. You may need to reflash a stock ROM",
     )
 }
@@ -131,6 +137,7 @@ pub(crate) fn relock<B: Bus, O: DiskOpener>(
     let profile = EfiespProfile::from_ffu(&mut Ffu::open(args.profile_ffu)?)?;
 
     let mut findings = RelockFindings::default();
+    let mut skipped = false;
     if !skip_mass_storage && (spec_b || sbl3_unlocked) {
         match restore_in_mass_storage(run, opener, &args.volumes, &gpt, &profile, spec_b) {
             Ok(found) => findings = found,
@@ -140,12 +147,32 @@ pub(crate) fn relock<B: Bus, O: DiskOpener>(
             Err(error) => {
                 run.log("An unexpected error happened");
                 run.log(&error.to_string());
-                // A phone that is half unlocked may not get there.
+                // A phone that is half unlocked may not get there, and the
+                // flash is what puts it back. Any other phone has patched
+                // files, which do not start once the flash has turned Secure
+                // Boot on again. IS_UNLOCKED is the last step of the unlock
+                // of a Spec B phone; a Spec A phone has no such mark.
+                let half_unlocked = spec_b && gpt.partition("IS_UNLOCKED").is_none();
+                if !half_unlocked || run.mode() == Some(Mode::MassStorage) {
+                    return Err(Error::failed(
+                        FAILED,
+                        Some(&format!(
+                            "The files that the unlock patched could not be put back: {error}. The boot loader was not changed and is still unlocked. If the phone is in mass storage mode, hold its power button for about 10 seconds until it vibrates. Then relock it again."
+                        )),
+                    ));
+                }
                 run.log("Skipping Mass Storage mode");
+                skipped = true;
             }
         }
-        // When the switch worked and something after it failed, the phone
-        // is still in mass storage mode.
+        // Out here a restart that fails does not lose the findings. The
+        // original waits for the user without a limit; here it is asked for
+        // a second time.
+        if run.mode() == Some(Mode::MassStorage)
+            && let Err(error) = run.leave_mass_storage("relock")
+        {
+            run.log(&error.to_string());
+        }
         if run.mode() == Some(Mode::MassStorage) {
             run.leave_mass_storage("relock")?;
         }
@@ -207,14 +234,16 @@ pub(crate) fn relock<B: Bus, O: DiskOpener>(
         run.flasher(true, |flasher, t| flasher.flash_parts_on(t, &job))?;
     }
 
+    if skipped {
+        return Err(Error::failed(FAILED, Some(SKIPPED)));
+    }
     run.log("Phone is relocked");
     Ok(())
 }
 
 /// The part of the relock in mass storage mode: the patches and the BCD
 /// change are undone (unless MainOS is encrypted), and EFIESP is looked
-/// at for what the flash has to put back. The phone is restarted at the
-/// end.
+/// at for what the flash has to put back. The phone stays in that mode.
 fn restore_in_mass_storage<B: Bus, O: DiskOpener>(
     run: &mut Run<'_, '_, '_, B>,
     opener: &O,
@@ -240,6 +269,5 @@ fn restore_in_mass_storage<B: Bus, O: DiskOpener>(
     } else {
         run.log("Edit BCD");
     }
-    run.leave_mass_storage("relock")?;
     Ok(findings)
 }

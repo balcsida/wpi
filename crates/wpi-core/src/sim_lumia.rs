@@ -29,6 +29,17 @@ use crate::switch::MASS_STORAGE_REBOOT_PACKETS;
 /// the transfer.
 pub type LumiaJournal = Arc<Mutex<Vec<(Mode, Vec<u8>)>>>;
 
+/// What a phone in mass storage mode does on [`Bus::eject`](crate::Bus::eject).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnEject {
+    /// Restarts, as with the patch of this tool.
+    Restart,
+    /// Answers that it does not know the command, as without the patch.
+    Refuse,
+    /// Gives no answer and stays.
+    Hang,
+}
+
 /// What kind of Lumia is simulated, and how long it takes for what.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LumiaProfile {
@@ -52,6 +63,10 @@ pub struct LumiaProfile {
     /// The flash application knows the restart to mass storage mode
     /// (`NOKM`). Without it, it answers that it does not know the command.
     pub mass_storage_command: bool,
+    /// Mass storage mode is that of the phone itself, which has only a disk
+    /// (045E:9006), and this is what an eject does. `None`: it is that of
+    /// the boot loader, with the diagnostic channel (05C6:9006).
+    pub on_eject: Option<OnEject>,
     /// The phone loads the manufacturing operating system (label mode)
     /// over USB.
     pub mmos_over_usb: bool,
@@ -84,6 +99,7 @@ impl Default for LumiaProfile {
             unlocked_spec_a: false,
             engineering_sbl3: false,
             mass_storage_command: true,
+            on_eject: None,
             mmos_over_usb: false,
             phone_type: "RM-1085".to_owned(),
             firmware: "01078.00053.16236.35020".to_owned(),
@@ -604,7 +620,27 @@ impl SimLumia {
 
 impl SimPhone for SimLumia {
     fn presence(&self) -> Option<Presence> {
-        self.mode().map(presence_of)
+        self.mode().map(|mode| match mode {
+            Mode::MassStorage if self.profile.on_eject.is_some() => Presence::new(0x045E, 0x9006),
+            mode => presence_of(mode),
+        })
+    }
+
+    fn eject(&mut self) -> Result<(), wpi_usb::Error> {
+        self.journal
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((Mode::MassStorage, vec![0x1B, 0, 0, 0, 2, 0]));
+        match self.profile.on_eject {
+            Some(OnEject::Restart) => {
+                if let Effect::Leave(departure) = self.restart_to(Mode::BootManager) {
+                    self.depart(departure);
+                }
+                Ok(())
+            }
+            Some(OnEject::Hang) => Ok(()),
+            Some(OnEject::Refuse) | None => Err(wpi_usb::Error::EjectIgnored),
+        }
     }
 
     fn write(&mut self, data: &[u8]) -> TransferResult<()> {

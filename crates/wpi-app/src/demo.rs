@@ -581,6 +581,18 @@ impl SimPhone for DemoLumia {
         }
     }
 
+    fn eject(&mut self) -> Result<(), wpi_usb::Error> {
+        if !matches!(self.state, State::In(DemoMode::MassStorage)) {
+            return Err(wpi_usb::Error::EjectIgnored);
+        }
+        // With the patch of this tool: the phone restarts to Windows.
+        self.leave_now(Leave {
+            away: TO_BOOT_LOADER,
+            next: Next::Windows,
+        });
+        Ok(())
+    }
+
     fn write(&mut self, data: &[u8]) -> TransferResult<()> {
         if let Some(leave) = self.leaving {
             // Restarting already; what was not read is lost.
@@ -593,16 +605,8 @@ impl SimPhone for DemoLumia {
         match mode {
             DemoMode::Normal => self.care_suite(data, false),
             DemoMode::Label => self.care_suite(data, true),
-            DemoMode::MassStorage => {
-                // The last of the packets that end mass storage mode over
-                // the diagnostic channel: the phone restarts to Windows.
-                if data == wpi_core::switch::MASS_STORAGE_REBOOT_PACKETS[1] {
-                    self.leave_now(Leave {
-                        away: TO_BOOT_LOADER,
-                        next: Next::Windows,
-                    });
-                }
-            }
+            // Only a disk, which takes nothing over a pipe.
+            DemoMode::MassStorage => {}
             uefi => self.uefi(data, uefi),
         }
         Ok(())
@@ -969,6 +973,10 @@ impl Bus for DemoBus {
 
     fn open(&mut self, device: &BusDevice) -> Result<Self::Link, BusError> {
         Ok(DemoLink(self.inner.open(device)?))
+    }
+
+    fn eject(&mut self, device: &BusDevice) -> Result<(), BusError> {
+        self.inner.eject(device)
     }
 
     fn pause(&mut self, duration: Duration) {

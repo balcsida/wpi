@@ -5,7 +5,8 @@ use wpi_patch::PatchEngine;
 
 use crate::Result;
 
-/// The text of `PatchDefinitions.xml` as it ships with the original.
+/// The text of `PatchDefinitions.xml` as it ships with the original, with one
+/// addition: see [`SECURE_BOOT_HACK_V2_EFIESP`].
 ///
 /// The original reads `Assets\PatchDefintions.xml` (sic) next to its
 /// executable when that file exists, and falls back to this text. A caller
@@ -15,6 +16,13 @@ pub const PATCH_DEFINITIONS_XML: &str = include_str!("../../../assets/PatchDefin
 
 /// The boot loader patch on EFIESP for phones with Bootloader Spec B, and
 /// the one the image commands apply: `mobilestartup.efi`.
+///
+/// For the versions whose machine code was read (see `tests/eject.rs`) it
+/// also makes a phone in mass storage mode restart when its disk is ejected
+/// or a USB request asks for it. The original does not have that and does not
+/// know the patched file. The file as the original patches it is the obsolete
+/// entry of the version, so that it is still found, restored, and brought up
+/// to date.
 pub const SECURE_BOOT_HACK_V2_EFIESP: &str = "SecureBootHack-V2-EFIESP";
 
 /// The boot loader patch on EFIESP for phones with Bootloader Spec A:

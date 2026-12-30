@@ -54,6 +54,10 @@ pub const MASS_STORAGE_REBOOT_PACKETS: [&[u8]; 2] = [
     &[0x7E, 0x0A, 0x00, 0x00, 0xB6, 0xB5, 0x7E],
 ];
 
+/// How long a phone gets to leave when the eject failed or was answered: it
+/// may have reached the phone before the system saw a failure.
+const LEAVE_AFTER_FAILED_EJECT: Duration = Duration::from_secs(3);
+
 /// The resource `SBMSM` of the original: a compressed NV variable partition
 /// in which Secure Boot is off and a variable asks the phone to start mass
 /// storage mode on its next start.
@@ -226,6 +230,14 @@ impl<B: Bus> MassStorageDiagnostic<B> {
     }
 }
 
+/// Whether a phone in mass storage mode has only its disk. That mode of the
+/// phone itself (045E:9006) has no diagnostic channel; the one of the boot
+/// loader (05C6:9006) has.
+pub fn has_only_a_disk(device: &BusDevice) -> bool {
+    device.mode == wpi_usb::PhoneMode::MassStorage
+        && device.vendor_id == wpi_usb::mode::VENDOR_MICROSOFT
+}
+
 /// Shows a message with the second line that the original shows under it.
 pub type ProgressDetail<'a> = dyn FnMut(&str, &str) + 'a;
 
@@ -255,8 +267,8 @@ pub struct SwitchOptions<'a> {
     /// with [`Error::NotSupplied`].
     pub custom_flash: Option<&'a mut dyn CustomFlash>,
     /// Sends on the diagnostic channel of a phone in mass storage mode,
-    /// which is how a phone leaves that mode. Without it every switch from
-    /// mass storage mode fails with [`Error::NotSupplied`].
+    /// which is how a phone that has one leaves that mode. Without it the
+    /// switch of such a phone fails with [`Error::NotSupplied`].
     pub diagnostic: Option<&'a mut DiagnosticSend<'a>>,
     /// Finds the Test Mode package (Secure WIM) for a phone, by its type
     /// (such as "RM-1085") and its firmware version, for phones that load
@@ -761,18 +773,13 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
     }
 
     fn start_from_mass_storage(&mut self, to: Mode) -> Result<Phone<B::Link>, Error> {
-        let failure = self.send_reboot_packets()?;
         if to == Mode::Normal {
-            self.say(rebooting_to(to));
-            self.leave_mass_storage(failure)?;
-            let phone = self.wait_arrival(to)?;
+            let phone = self.restart_mass_storage(rebooting_to(to), to)?;
             return self.arrived(phone, to);
         }
         // The original has no message for the boot manager: it has no entry
         // for it at all.
-        self.say(rebooting_to(to));
-        self.leave_mass_storage(failure)?;
-        let phone = self.session.connect(self.limit(Mode::BootManager))?.phone;
+        let phone = self.restart_mass_storage(rebooting_to(to), Mode::BootManager)?;
         // After this restart the phone must be in the boot manager; from
         // there the original starts a switch of its own.
         match phone {
@@ -1259,12 +1266,23 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
     /// `MassStorage.Reboot`: sends the two packets through the caller.
     /// Like the original, the first failure ends the attempt; it is kept
     /// for the case that the phone then stays.
+    ///
+    /// The original has nothing for a phone without the diagnostic channel.
+    /// Here it is asked with an eject, see [`Bus::eject`].
     fn send_reboot_packets(&mut self) -> Result<Option<HookError>, Error> {
         let Some(device) = self.session.device().cloned() else {
             return Err(Error::NoPhone {
                 waited: Duration::ZERO,
             });
         };
+        if has_only_a_disk(&device) {
+            return Ok(self
+                .session
+                .bus_mut()
+                .eject(&device)
+                .err()
+                .map(HookError::from));
+        }
         let send = self
             .options
             .diagnostic
@@ -1283,14 +1301,37 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
         Ok(None)
     }
 
+    /// Restarts a phone in mass storage mode and waits for it, expected in
+    /// `back`.
+    fn restart_mass_storage(&mut self, text: &str, back: Mode) -> Result<Phone<B::Link>, Error> {
+        let failure = self.send_reboot_packets()?;
+        self.say(text);
+        self.leave_mass_storage(failure)?;
+        let phone = self.wait_arrival(back)?;
+        // A phone with only a disk can drop off the bus and be back a moment
+        // later. An eject to the connection from before did not reach it.
+        if phone.mode() != Mode::MassStorage || !self.session.device().is_some_and(has_only_a_disk)
+        {
+            return Ok(phone);
+        }
+        let failure = self.send_reboot_packets()?;
+        self.leave_mass_storage(failure)?;
+        self.wait_arrival(back)
+    }
+
     /// Waits until the phone has left mass storage mode. A phone that stays
     /// after a packet could not be sent reports why.
     fn leave_mass_storage(&mut self, failure: Option<HookError>) -> Result<(), Error> {
-        match (
-            self.session.wait_until_gone(self.options.leave_within),
-            failure,
-        ) {
+        let ejected = self.session.device().is_some_and(has_only_a_disk);
+        let mut limit = self.options.leave_within;
+        if ejected && failure.is_some() {
+            limit = limit.min(LEAVE_AFTER_FAILED_EJECT);
+        }
+        match (self.session.wait_until_gone(limit), failure) {
             (Err(Error::StillThere { .. }), Some(failure)) => Err(Error::Supplied(failure)),
+            (Err(Error::StillThere { .. }), None) if ejected => {
+                Err(Error::Supplied(wpi_usb::Error::EjectIgnored.into()))
+            }
             (result, _) => result,
         }
     }
@@ -1308,12 +1349,10 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
                 let _ = manager.shutdown();
             }
             Phone::MassStorage => {
-                let failure = self.send_reboot_packets()?;
                 // Sic: the original says flash mode and goes to the boot
                 // manager.
-                self.say("First rebooting phone to Flash mode...");
-                self.leave_mass_storage(failure)?;
-                let phone = self.session.connect(self.limit(Mode::BootManager))?.phone;
+                let text = "First rebooting phone to Flash mode...";
+                let phone = self.restart_mass_storage(text, Mode::BootManager)?;
                 return match phone {
                     Phone::BootManager(_) => self.off(phone),
                     other => Err(wrong(Mode::BootManager, &other)),

@@ -97,6 +97,11 @@ pub trait Bus {
     /// Opens the connection that the protocol of the device's mode runs over.
     fn open(&mut self, device: &BusDevice) -> Result<Self::Link, BusError>;
 
+    /// Asks a phone in mass storage mode that has only a disk to restart, on
+    /// Windows by ejecting that disk (see [`PhoneDevice::eject`]). `Ok` when
+    /// the phone gave no answer: one that restarts does not.
+    fn eject(&mut self, device: &BusDevice) -> Result<(), BusError>;
+
     /// Lets time pass.
     fn pause(&mut self, duration: Duration);
 
@@ -124,6 +129,10 @@ impl<B: Bus + ?Sized> Bus for &mut B {
 
     fn open(&mut self, device: &BusDevice) -> Result<Self::Link, BusError> {
         (**self).open(device)
+    }
+
+    fn eject(&mut self, device: &BusDevice) -> Result<(), BusError> {
+        (**self).eject(device)
     }
 
     fn pause(&mut self, duration: Duration) {
@@ -218,6 +227,18 @@ impl UsbBus {
             .collect();
         Ok(())
     }
+
+    fn find(&mut self, device: &BusDevice) -> Result<&PhoneDevice, BusError> {
+        // The list may be older than the device that is asked for.
+        if !self.seen.iter().any(|(summary, _)| summary == device) {
+            self.scan()?;
+        }
+        self.seen
+            .iter()
+            .find(|(summary, _)| summary == device)
+            .map(|(_, phone)| phone)
+            .ok_or_else(|| BusError::Gone(device.describe()))
+    }
 }
 
 impl Default for UsbBus {
@@ -239,15 +260,7 @@ impl Bus for UsbBus {
     }
 
     fn open(&mut self, device: &BusDevice) -> Result<Self::Link, BusError> {
-        // The list may be older than the device that is asked for.
-        if !self.seen.iter().any(|(summary, _)| summary == device) {
-            self.scan()?;
-        }
-        let (_, phone) = self
-            .seen
-            .iter()
-            .find(|(summary, _)| summary == device)
-            .ok_or_else(|| BusError::Gone(device.describe()))?;
+        let phone = self.find(device)?;
         // A phone in mass storage mode speaks no protocol of its own; what
         // there is to open is its diagnostic channel, which takes the
         // packets that make it restart (see `switch::MassStorageDiagnostic`).
@@ -258,6 +271,10 @@ impl Bus for UsbBus {
         };
         self.last_link = Some(link.description().to_owned());
         Ok(link)
+    }
+
+    fn eject(&mut self, device: &BusDevice) -> Result<(), BusError> {
+        Ok(self.find(device)?.eject()?)
     }
 
     fn last_link_description(&self) -> Option<String> {

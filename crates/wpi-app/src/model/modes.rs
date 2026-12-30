@@ -243,7 +243,8 @@ pub fn screen(mode: Mode, bootloader_security: Option<bool>) -> ModeScreen {
         Mode::SimpleIo => with_warnings(vec![normal(), mass_storage(Some(VIA_FLASH))]),
         Mode::Ufp => with_warnings(vec![normal(), shutdown(), mass_storage(Some(VIA_FLASH))]),
         // Out of mass storage mode through the diagnostic channel of the
-        // phone, as the original does when the phone supports it.
+        // phone, as the original does when the phone supports it, or with
+        // the patch of this tool.
         Mode::MassStorage => ModeScreen {
             choices: vec![normal(), label(), flash(), shutdown()],
             no_choices: None,

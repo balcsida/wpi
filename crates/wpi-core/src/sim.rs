@@ -8,7 +8,9 @@
 //!
 //! The bus behaves like the unkindest real one: a phone that reconnects gets
 //! the same connection name again, so an operation that does not wait until
-//! the phone is gone will take the old device for the new one here too.
+//! the phone is gone will take the old device for the new one here too. The
+//! other kind, where the old name leads nowhere after that, is
+//! [`SimBus::rename_on_reconnect`].
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -76,6 +78,13 @@ pub trait SimPhone: Send {
         Ok(())
     }
 
+    /// The computer asked the phone in mass storage mode to restart (see
+    /// [`Bus::eject`]). `Ok` when the phone gives no answer; the default is a
+    /// phone without the patch, which answers and stays.
+    fn eject(&mut self) -> Result<(), wpi_usb::Error> {
+        Err(wpi_usb::Error::EjectIgnored)
+    }
+
     /// Time passed.
     fn advance(&mut self, by: Duration) {
         let _ = by;
@@ -122,9 +131,19 @@ struct Inner {
     endless_wait: EndlessWait,
     opened: usize,
     windows_refused: Option<String>,
+    renames: bool,
 }
 
 impl Inner {
+    /// The name of the connection that the phone in a slot has now.
+    fn connection(&self, index: usize) -> String {
+        if self.renames {
+            format!("sim{index}.{}", self.slots[index].generation)
+        } else {
+            format!("sim{index}")
+        }
+    }
+
     fn pass(&mut self, by: Duration) {
         self.clock += by;
         for slot in &mut self.slots {
@@ -135,6 +154,27 @@ impl Inner {
 
     fn slot(&mut self, socket: &str) -> Option<&mut Slot> {
         self.slots.iter_mut().find(|slot| slot.socket == socket)
+    }
+
+    /// The slot of `device`, when it is still plugged in there.
+    fn present(&mut self, device: &BusDevice) -> Result<&mut Slot, BusError> {
+        let gone = || BusError::Gone(device.describe());
+        let index = self
+            .slots
+            .iter()
+            .position(|slot| slot.socket == device.socket)
+            .ok_or_else(gone)?;
+        self.slots[index].refresh();
+        let same_name = self.connection(index) == device.connection;
+        let slot = &mut self.slots[index];
+        let present = slot.shown.as_ref().is_some_and(|presence| {
+            presence.vendor_id == device.vendor_id && presence.product_id == device.product_id
+        });
+        if present && same_name {
+            Ok(slot)
+        } else {
+            Err(gone())
+        }
     }
 }
 
@@ -156,6 +196,7 @@ impl SimBus {
                 endless_wait: EndlessWait::Panic,
                 opened: 0,
                 windows_refused: None,
+                renames: false,
             })),
         }
     }
@@ -202,6 +243,12 @@ impl SimBus {
         self.lock().windows_refused = why.map(str::to_owned);
     }
 
+    /// From now on a phone that reconnects gets a new connection name, and
+    /// nothing reaches it under the old one.
+    pub fn rename_on_reconnect(&self) {
+        self.lock().renames = true;
+    }
+
     /// The time on the clock of the bus.
     pub fn now(&self) -> Duration {
         self.lock().clock
@@ -225,8 +272,9 @@ impl Bus for SimBus {
     fn devices(&mut self) -> Result<Vec<BusDevice>, BusError> {
         let mut inner = self.lock();
         let mut devices = Vec::new();
-        for (index, slot) in inner.slots.iter_mut().enumerate() {
-            slot.refresh();
+        for index in 0..inner.slots.len() {
+            inner.slots[index].refresh();
+            let slot = &inner.slots[index];
             let Some(presence) = &slot.shown else {
                 continue;
             };
@@ -242,7 +290,7 @@ impl Bus for SimBus {
                 product: presence.product.clone(),
                 serial_number: presence.serial_number.clone(),
                 socket: slot.socket.clone(),
-                connection: format!("sim{index}"),
+                connection: inner.connection(index),
             });
         }
         Ok(devices)
@@ -250,17 +298,7 @@ impl Bus for SimBus {
 
     fn open(&mut self, device: &BusDevice) -> Result<Self::Link, BusError> {
         let mut inner = self.lock();
-        let slot = inner
-            .slot(&device.socket)
-            .ok_or_else(|| BusError::Gone(device.describe()))?;
-        slot.refresh();
-        let present = slot.shown.as_ref().is_some_and(|presence| {
-            presence.vendor_id == device.vendor_id && presence.product_id == device.product_id
-        });
-        if !present {
-            return Err(BusError::Gone(device.describe()));
-        }
-        let generation = slot.generation;
+        let generation = inner.present(device)?.generation;
         if let Some(why) = &inner.windows_refused
             && device.mode == wpi_usb::PhoneMode::Normal
         {
@@ -274,6 +312,14 @@ impl Bus for SimBus {
             read_limit: Duration::ZERO,
             write_limit: Duration::ZERO,
         })
+    }
+
+    fn eject(&mut self, device: &BusDevice) -> Result<(), BusError> {
+        let mut inner = self.lock();
+        let slot = inner.present(device)?;
+        let result = slot.phone.eject();
+        slot.refresh();
+        Ok(result?)
     }
 
     fn pause(&mut self, duration: Duration) {

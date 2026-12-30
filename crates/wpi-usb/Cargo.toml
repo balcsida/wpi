@@ -12,8 +12,28 @@ nusb = "0.2"
 thiserror.workspace = true
 wpi-transport.workspace = true
 
+# These are what nusb uses on the three systems.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+io-kit-sys = "0.5"
+
 [target.'cfg(windows)'.dependencies]
 serialport = { version = "4.10", default-features = false }
+windows-sys = { version = "0.61", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_IscsiDisc",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+] }
 
-[lints]
-workspace = true
+# The lints of the workspace, except that `unsafe` is denied instead of
+# forbidden: the module `eject` allows it, and only there.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"

@@ -3065,6 +3065,7 @@ version = "0.1.0-alpha.4"
 dependencies = [
  "fatfs",
  "getrandom 0.4.4",
+ "rustix",
  "serde_json",
  "sha2",
  "tempfile",
@@ -3224,9 +3225,13 @@ dependencies = [
 name = "wpi-usb"
 version = "0.1.0-alpha.4"
 dependencies = [
+ "core-foundation",
+ "io-kit-sys 0.5.0",
  "nusb",
+ "rustix",
  "serialport",
  "thiserror",
+ "windows-sys 0.61.2",
  "wpi-transport",
 ]
 

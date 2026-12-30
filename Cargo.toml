@@ -49,6 +49,7 @@ ntfs = { git = "https://github.com/ColinFinck/ntfs", rev = "47ae0168f6c607208b27
 # feature, which brings aws-lc-rs through ureq.
 proxyres = "1.5.7"
 quick-xml = "0.42"
+rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha1 = "0.11"
