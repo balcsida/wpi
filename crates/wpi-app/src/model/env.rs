@@ -8,6 +8,7 @@
 //! disks are images in memory, their settings never touch the settings
 //! file of the computer, and they have no network.
 
+use std::any::Any;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,7 +26,12 @@ use super::operation::Sink;
 
 /// A disk of any kind, so that the operations need not know which opener
 /// made it.
-pub struct AnyDisk(Box<dyn SectorDisk>);
+pub struct AnyDisk(Box<dyn InnerDisk>);
+
+/// A disk whose own type can be found again.
+trait InnerDisk: SectorDisk + Any {}
+
+impl<D: SectorDisk + Any> InnerDisk for D {}
 
 impl SectorDisk for AnyDisk {
     fn read_sectors(&mut self, first_sector: u64, buffer: &mut [u8]) -> wpi_storage::Result<()> {
@@ -73,6 +79,14 @@ where
 
     fn unmount_volumes(&self, candidate: &Candidate) -> io::Result<()> {
         self.0.unmount_volumes(candidate)
+    }
+
+    fn lock_volumes(&self, disk: &mut AnyDisk) -> io::Result<()> {
+        let disk: &mut dyn Any = &mut *disk.0;
+        match disk.downcast_mut::<O::Disk>() {
+            Some(disk) => self.0.lock_volumes(disk),
+            None => Err(io::Error::other("the disk is from another opener")),
+        }
     }
 
     fn check_raw_access(&self) -> wpi_storage::Result<()> {
@@ -271,6 +285,10 @@ impl DiskOpener for Disks {
 
     fn unmount_volumes(&self, candidate: &Candidate) -> io::Result<()> {
         self.0.unmount_volumes(candidate)
+    }
+
+    fn lock_volumes(&self, disk: &mut AnyDisk) -> io::Result<()> {
+        self.0.lock_volumes(disk)
     }
 
     fn check_raw_access(&self) -> wpi_storage::Result<()> {
@@ -601,11 +619,9 @@ impl wpi_unlock::Host for SinkHost {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
-
     use wpi_unlock::{Activity, Event as Heard, Host, ManualReset};
 
-    use super::{Event, Sink, SinkHost};
+    use super::*;
 
     fn heard(events: &[Heard<'_>]) -> Vec<Event> {
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -619,6 +635,38 @@ mod tests {
         }
         let seen = seen.lock().unwrap();
         seen.clone()
+    }
+
+    /// On Windows the volumes of the phone are locked by its opener. The
+    /// wrappers around that must not lose the call.
+    #[test]
+    fn the_volumes_are_locked_by_the_opener_of_the_disk() {
+        struct Locking(MemoryDisks, Arc<AtomicBool>);
+
+        impl DiskOpener for Locking {
+            type Disk = wpi_storage::StreamDisk<SharedImage>;
+
+            fn candidates(&self) -> io::Result<Vec<Candidate>> {
+                self.0.candidates()
+            }
+
+            fn open(&self, candidate: &Candidate, access: Access) -> io::Result<Self::Disk> {
+                self.0.open(candidate, access)
+            }
+
+            fn lock_volumes(&self, _disk: &mut Self::Disk) -> io::Result<()> {
+                self.1.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+
+        let locked = Arc::new(AtomicBool::new(false));
+        let memory = MemoryDisks::new(crate::demo::disk_image(), || true);
+        let disks = Disks::new(Locking(memory, Arc::clone(&locked)));
+        let phone = wpi_storage::find_phone_disks(&disks).unwrap();
+        let phone = phone.single().unwrap();
+        phone.open(&disks, Access::ReadWrite).unwrap();
+        assert!(locked.load(Ordering::Relaxed));
     }
 
     /// The original says that the phone needs to be rebooted, and how only
