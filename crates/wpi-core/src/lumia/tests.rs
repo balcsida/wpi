@@ -138,9 +138,9 @@ fn the_partition_table_from_flash_mode() {
 
 #[test]
 fn a_flash_of_an_unlocked_phone_comes_with_a_hint() {
-    for secure_boot_loader in [true, false] {
+    for unlocked in [true, false] {
         let profile = LumiaProfile {
-            secure_boot_loader,
+            unlocked,
             ..LumiaProfile::default()
         };
         let (mut lumia, _, _) = lumia(profile, Mode::Flash);
@@ -148,7 +148,9 @@ fn a_flash_of_an_unlocked_phone_comes_with_a_hint() {
         let report = lumia
             .flash_ffu(ffu, None, &mut SwitchOptions::default())
             .unwrap();
-        assert_eq!(report.hint().is_some(), !secure_boot_loader);
+        // The signature is still checked, so that tells nothing.
+        assert!(!report.signature_check_skipped);
+        assert_eq!(report.hint().is_some(), unlocked);
     }
 }
 

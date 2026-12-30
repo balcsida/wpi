@@ -52,7 +52,9 @@ pub struct LumiaProfile {
     /// partition table only in the boot manager.
     pub secure_boot_loader: bool,
     /// The boot loader was unlocked by this tool (the newer generation):
-    /// the partition table has `IS_UNLOCKED` and `BACKUP_BS_NV`.
+    /// the partition table has `IS_UNLOCKED` and `BACKUP_BS_NV`, and UEFI
+    /// Secure Boot is off. The flash application still insists on signed
+    /// images, as a Lumia 640 does.
     pub unlocked: bool,
     /// An older phone that was unlocked by this tool (Bootloader Spec A):
     /// the partition table has `HACK`.
@@ -306,8 +308,9 @@ impl SimLumia {
                 // Security: platform secure boot, secure FFU, JTAG off, no
                 // RDC, not authenticated, UEFI secure boot, SHK.
                 let secure = u8::from(self.profile.secure_boot_loader);
+                let uefi = u8::from(!self.profile.unlocked);
                 answer.extend([
-                    0x0F, 0x00, 0x08, 0x01, 0x01, secure, 0x01, 0x00, 0x00, 0x01, 0x01,
+                    0x0F, 0x00, 0x08, 0x01, 0x01, secure, 0x01, 0x00, 0x00, uefi, 0x01,
                 ]);
                 // Synchronous flashing, versions 1 and 2.
                 answer.extend([0x10, 0x00, 0x03, 0x01, 0x00, 0x05]);
