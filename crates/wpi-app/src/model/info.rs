@@ -126,7 +126,7 @@ pub struct InfoPage {
     /// The groups of values.
     pub sections: Vec<Section>,
     /// The platform ID that an FFU image has to be made for, when the mode
-    /// tells it (flash mode and the flashing platform do).
+    /// tells it (flash mode, the flashing platform and SimpleIO do).
     pub platform_id: Option<String>,
     /// The firmware version on the phone, when the mode tells it.
     pub firmware: Option<String>,
@@ -335,6 +335,11 @@ fn general(mode: Mode) -> Section {
 }
 
 const BACK_TO_WINDOWS: &str = "To let the phone go back to Windows, boot to Normal mode.";
+
+/// What the page says in the two modes in which the boot loader takes an
+/// image: SimpleIO mode and the flashing platform (UFP).
+const TAKES_AN_IMAGE: &str =
+    "An original FFU image can be flashed to the phone in this mode: see the Flash page.";
 
 /// The product type in a manufacturer model name: `RM-976_eu_euro1_212`
 /// starts with it. `None` for a name that starts with nothing.
@@ -1075,6 +1080,7 @@ fn flashing_platform<L: Transport>(ufp: &mut Ufp<L>, probe: &mut Probe<'_>, page
     if let Some(spec) = spec {
         section.row("Bootloader", spec);
     }
+    section.notes.push(TAKES_AN_IMAGE.to_owned());
     section.notes.push(BACK_TO_WINDOWS.to_owned());
     page.sections.push(section);
 
@@ -1083,14 +1089,18 @@ fn flashing_platform<L: Transport>(ufp: &mut Ufp<L>, probe: &mut Probe<'_>, page
     section.row("Public Phone ID", spaced(&public_id));
     page.sections.push(section);
 
-    page.platform_id = info.and_then(|info| info.platform_id);
+    if let Some(info) = info {
+        page.platform_id = info.platform_id;
+        page.looks_unlocked = !info.uefi_secure_boot_enabled;
+    }
 }
 
 fn simple_io<L: Transport>(io: &mut SimpleIo<L>, probe: &mut Probe<'_>, page: &mut InfoPage) {
-    let id = probe.ask(|| io.id_v2());
+    page.platform_id = probe.ask(|| io.id_v2()).map(|id| id.friendly_name);
     let mut section = Section::new("General info");
-    section.optional("Platform name", id.map(|id| id.friendly_name));
+    section.optional("Platform name", page.platform_id.clone());
     section.row("Operating mode", mode_title(Mode::SimpleIo));
+    section.notes.push(TAKES_AN_IMAGE.to_owned());
     section.notes.push(BACK_TO_WINDOWS.to_owned());
     page.sections.push(section);
 }

@@ -300,7 +300,7 @@ fn ending_a_transfer_that_is_not_going_on_asks_only_for_the_id() {
 }
 
 #[test]
-fn ending_a_transfer_skips_and_reads_the_log_lines() {
+fn ending_a_transfer_resets_it_and_reads_the_log_lines() {
     let busy = id_answer(4096, 1, 0, 0, b"Fast");
     let mut phone = scripted([
         &fast_phone(),
@@ -315,7 +315,7 @@ fn ending_a_transfer_skips_and_reads_the_log_lines() {
     phone.id_v2().unwrap();
     assert!(phone.end_transfer().unwrap());
     let transport = phone.into_inner();
-    assert_eq!(transport.written(), [[1], [1], [7], [1]]);
+    assert_eq!(transport.written(), [[1], [1], [8], [1]]);
     assert_eq!(transport.unread(), 0);
     // The empty transfer leaves the log byte in the buffer, and the loop goes on.
     let reads = transport
@@ -349,10 +349,9 @@ fn ending_a_transfer_can_fail() {
 #[test]
 fn commands_without_an_answer() {
     let mut phone = scripted([]);
-    phone.flash_data_file().unwrap();
     phone.reboot().unwrap();
     phone.send_raw(&[1, 2, 3]).unwrap();
-    assert_eq!(written(phone), [vec![9], vec![10], vec![1, 2, 3]]);
+    assert_eq!(written(phone), [vec![10], vec![1, 2, 3]]);
 }
 
 #[test]
@@ -426,6 +425,34 @@ fn the_disk_is_read_in_parts() {
         })
         .collect();
     assert_eq!(sizes, [1024, 1024, 452]);
+}
+
+#[test]
+fn phones_with_an_msm8960_send_an_empty_transfer_after_full_packets() {
+    let id = id_answer(0, 1, 0, 0, b"Nokia.MSM8960.P4301.1.0");
+    let data: Vec<u8> = (0..2500u32).map(|index| (index % 251) as u8).collect();
+    let mut phone = scripted([
+        &id,
+        &data[..1024],
+        &[],
+        &data[1024..2048],
+        &[],
+        &data[2048..],
+    ]);
+    phone.id_v2().unwrap();
+    let mut buffer = vec![0u8; 2500];
+    phone.read_disk(0, &mut buffer, 1024).unwrap();
+    assert_eq!(buffer, data);
+    // The last part ends in the middle of a packet, so nothing follows it.
+    assert_eq!(phone.into_inner().unread(), 0);
+
+    // Without the empty transfer the next answer would be out of step.
+    let mut silent = scripted([&id, &[0u8; 1024]]);
+    silent.id_v2().unwrap();
+    assert!(matches!(
+        silent.read_disk(0, &mut [0u8; 1024], 1024),
+        Err(Error::BadConnection(TransportError::Timeout))
+    ));
 }
 
 #[test]

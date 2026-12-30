@@ -64,6 +64,8 @@ pub struct LumiaProfile {
     pub engineering_sbl3: bool,
     /// The flash application knows the restart to mass storage mode
     /// (`NOKM`). Without it, it answers that it does not know the command.
+    /// The flashing platform (UFP) takes the command all the same, but then
+    /// the phone starts Windows.
     pub mass_storage_command: bool,
     /// Mass storage mode is that of the phone itself, which has only a disk
     /// (045E:9006), and this is what an eject does. `None`: it is that of
@@ -76,6 +78,8 @@ pub struct LumiaProfile {
     pub phone_type: String,
     /// The firmware version, as the flash application tells it.
     pub firmware: String,
+    /// The platform, as the boot loader tells it in Simple IO and UFP mode.
+    pub platform_id: String,
     /// The first sector of the partition `UEFI_BS_NV`.
     pub nv_first_sector: u64,
     /// How many bytes the boot ROM asks of a programmer.
@@ -105,6 +109,7 @@ impl Default for LumiaProfile {
             mmos_over_usb: false,
             phone_type: "RM-1085".to_owned(),
             firmware: "01078.00053.16236.35020".to_owned(),
+            platform_id: "Microsoft.MSM8994.P6211.1.1".to_owned(),
             nv_first_sector: 0x1000,
             programmer_size: 0x50,
             restart: Duration::from_secs(8),
@@ -124,6 +129,7 @@ impl LumiaProfile {
             secure_boot_loader: false,
             phone_type: "RM-885".to_owned(),
             firmware: "02540.00019.14484.37002".to_owned(),
+            platform_id: "Nokia.MSM8227.P6036.1.2".to_owned(),
             ..LumiaProfile::default()
         }
     }
@@ -182,6 +188,9 @@ pub struct SimLumia {
     boot_flag: Option<u8>,
     mmos_loaded: bool,
     awaiting_programmer: bool,
+    /// The packet of an image that comes in over Simple IO, as far as it is
+    /// there.
+    packet: Option<Vec<u8>>,
     /// The application that started the phone info application.
     phone_info_from: Mode,
 }
@@ -223,6 +232,7 @@ impl SimLumia {
             boot_flag: None,
             mmos_loaded: false,
             awaiting_programmer: false,
+            packet: None,
             phone_info_from: Mode::BootManager,
         };
         phone.enter(mode);
@@ -287,11 +297,18 @@ impl SimLumia {
     fn info(&self, app: Mode) -> Vec<u8> {
         let kind = match app {
             Mode::BootManager => 1,
-            Mode::Flash => 2,
+            Mode::Flash | Mode::Ufp => 2,
             _ => 3,
         };
         let mut answer = vec![b'N', b'O', b'K', b'V', 0, kind];
         answer.extend(self.versions());
+        // Security: platform secure boot, secure FFU, JTAG off, no RDC, not
+        // authenticated, UEFI secure boot, SHK.
+        let secure = u8::from(self.profile.secure_boot_loader);
+        let uefi = u8::from(!self.profile.unlocked);
+        let security = [
+            0x0F, 0x00, 0x08, 0x01, 0x01, secure, 0x01, 0x00, 0x00, uefi, 0x01,
+        ];
         match app {
             Mode::BootManager => {
                 answer.push(2);
@@ -305,16 +322,22 @@ impl SimLumia {
                 // The write buffer.
                 answer.extend([0x02, 0x00, 0x04]);
                 answer.extend(0x0002_0000u32.to_be_bytes());
-                // Security: platform secure boot, secure FFU, JTAG off, no
-                // RDC, not authenticated, UEFI secure boot, SHK.
-                let secure = u8::from(self.profile.secure_boot_loader);
-                let uefi = u8::from(!self.profile.unlocked);
-                answer.extend([
-                    0x0F, 0x00, 0x08, 0x01, 0x01, secure, 0x01, 0x00, 0x00, uefi, 0x01,
-                ]);
+                answer.extend(security);
                 // Synchronous flashing, versions 1 and 2.
                 answer.extend([0x10, 0x00, 0x03, 0x01, 0x00, 0x05]);
                 answer.extend([0x1F, 0x00, 0x01, u8::from(self.profile.mmos_over_usb)]);
+            }
+            Mode::Ufp => {
+                answer.push(4);
+                // The write buffer.
+                answer.extend([0x02, 0x00, 0x04]);
+                answer.extend(0x0024_0000u32.to_be_bytes());
+                let platform_id = self.profile.platform_id.as_bytes();
+                answer.extend([0x05, 0x00, platform_id.len() as u8]);
+                answer.extend(platform_id);
+                answer.extend(security);
+                // Every flash protocol.
+                answer.extend([0x10, 0x00, 0x03, 0x01, 0x00, 0x1F]);
             }
             _ => answer.push(0),
         }
@@ -382,7 +405,11 @@ impl SimLumia {
             Mode::BootManager | Mode::Flash | Mode::PhoneInfo => self.uefi(mode, data),
             Mode::Normal | Mode::Label => self.care_suite(data),
             Mode::Ufp => match data {
-                b"NOKR" => (Vec::new(), self.restart_to(Mode::BootManager)),
+                b"NOKV" => (vec![self.info(mode)], Effect::Stay),
+                b"NOKM\0\0\0" if self.profile.mass_storage_command => {
+                    (Vec::new(), self.restart_to(Mode::MassStorage))
+                }
+                b"NOKR" | b"NOKM\0\0\0" => (Vec::new(), self.restart_to(Mode::BootManager)),
                 b"NOKZ" => (
                     Vec::new(),
                     Effect::Leave(Departure {
@@ -391,13 +418,10 @@ impl SimLumia {
                     }),
                 ),
                 b"NOKI" => (vec![b"NOKI".to_vec()], Effect::Stay),
+                _ if data.starts_with(b"NOKXFS") => (vec![accepted(b"NOKXFS")], Effect::Stay),
                 _ => (vec![b"NOKU".to_vec()], Effect::Stay),
             },
-            Mode::SimpleIo => match data {
-                [7] => (vec![vec![3]], self.restart_to(Mode::Normal)),
-                [11] => (vec![vec![3]], self.restart_to(Mode::MassStorage)),
-                _ => (Vec::new(), Effect::Stay),
-            },
+            Mode::SimpleIo => self.simple_io(data),
             Mode::MassStorage => {
                 let packet = if self.profile.modern {
                     MASS_STORAGE_REBOOT_PACKETS[0]
@@ -588,6 +612,43 @@ impl SimLumia {
             }
             b"NOKA" => (Vec::new(), self.restart_to(Mode::Normal)),
             _ => (vec![b"NOKU".to_vec()], Effect::Stay),
+        }
+    }
+
+    /// The boot loader in Simple IO mode: a command of one byte, or a part of
+    /// the image after the command that starts a flash. Nothing is checked;
+    /// the tests of `ms-simpleio` have a phone that does.
+    fn simple_io(&mut self, data: &[u8]) -> (Vec<Vec<u8>>, Effect) {
+        // The data of a packet. Its length, number and checksum follow.
+        const DATA: usize = 0x4_0000;
+        if let Some(packet) = &mut self.packet {
+            packet.extend_from_slice(data);
+            if packet.len() < DATA + 12 {
+                return (Vec::new(), Effect::Stay);
+            }
+            if packet[DATA..DATA + 4] == (DATA as u32).to_le_bytes() {
+                packet.clear();
+                return (vec![vec![3]], Effect::Stay);
+            }
+            // The last packet, and the end of the image.
+            self.packet = None;
+            return (vec![vec![3], vec![3]], self.restart_to(Mode::Normal));
+        }
+        match data {
+            [1] => {
+                // The place in the image, two numbers and the name.
+                let mut answer = vec![0u8; 40];
+                answer.push(self.profile.platform_id.len() as u8);
+                answer.extend(self.profile.platform_id.as_bytes());
+                (vec![answer], Effect::Stay)
+            }
+            [2] => {
+                self.packet = Some(Vec::new());
+                (Vec::new(), Effect::Stay)
+            }
+            [7] => (vec![vec![3]], self.restart_to(Mode::Normal)),
+            [11] => (vec![vec![3]], self.restart_to(Mode::MassStorage)),
+            _ => (Vec::new(), Effect::Stay),
         }
     }
 

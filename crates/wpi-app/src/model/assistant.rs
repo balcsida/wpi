@@ -10,7 +10,7 @@
 
 use super::event::Outcome;
 use super::glossary::Term;
-use super::guide::{Button, connect_help, mode_in_words};
+use super::guide::{Button, START_WINDOWS_FIRST, connect_help, mode_in_words};
 use super::modes::Target;
 use super::prefs::UiMode;
 use super::state::{Activity, AppState, Command, Connection, Screen};
@@ -489,13 +489,31 @@ impl AppState {
         };
         match &self.connection {
             Connection::Connected { device, mode } => {
-                line.state = LineState::Done;
                 let name = device
                     .product
                     .as_deref()
                     .filter(|name| !name.is_empty())
                     .unwrap_or("A Lumia");
                 line.explanation = format!("{name}. It is {}.", mode_in_words(*mode));
+                // The assistants start in flash mode.
+                if self.no_way_to(wpi_core::Mode::Flash).is_some() {
+                    line.explanation.push_str(
+                        " This assistant does not start from that mode: start Windows on the \
+                         phone first. If Windows does not start, flash the stock FFU file of \
+                         the phone on the Flash page, which works in this mode.",
+                    );
+                    line.buttons.push(
+                        Button::command(
+                            "Start Windows",
+                            Command::Switch(Target::Mode(wpi_core::Mode::Normal)),
+                        )
+                        .enabled_if(self.can_start()),
+                    );
+                    line.buttons
+                        .push(Button::go("Flash page...", Screen::Flash));
+                } else {
+                    line.state = LineState::Done;
+                }
             }
             Connection::Choose => {
                 line.explanation = format!(
@@ -556,12 +574,18 @@ impl AppState {
                 }
             }
             line.buttons.push(
-                Button::command("Read again", Command::Page(PageCommand::ReadPhone))
-                    .enabled_if(self.can_start() && self.mode().is_some()),
+                Button::command("Read again", Command::Page(PageCommand::ReadPhone)).enabled_if(
+                    self.can_start()
+                        && self.mode().is_some()
+                        && self.no_way_to(wpi_core::Mode::Flash).is_none(),
+                ),
             );
         } else if self.mode().is_none() {
             line.state = LineState::Unknown;
             line.explanation = "Connect a phone first.".to_owned();
+        } else if self.no_way_to(wpi_core::Mode::Flash).is_some() {
+            line.state = LineState::Unknown;
+            line.explanation = START_WINDOWS_FIRST.to_owned();
         } else {
             line.explanation = "To know what is needed, this program looks at the phone: which \
                                 boot loader it has and which firmware fits. The phone restarts in \

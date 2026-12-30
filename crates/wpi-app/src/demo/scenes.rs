@@ -11,7 +11,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use wpi_core::Mode;
 use wpi_core::sim::{EndlessWait, SimBus};
+use wpi_core::sim_lumia::{LumiaProfile, SimLumia};
 use wpi_lumiadb::search::FoundKind;
 
 use super::{DEMO_PLATFORM, DemoConfig, DemoLumia, DemoMode, firmware};
@@ -79,6 +81,19 @@ fn with_phones(starts: &[DemoMode], screen: Screen) -> AppState {
             }),
         );
     }
+    reported(bus, screen)
+}
+
+/// The same for a phone in a mode that the demo phone does not have, such as
+/// SimpleIO mode.
+fn lumia_in(mode: Mode, screen: Screen) -> AppState {
+    let bus = SimBus::new();
+    bus.on_endless_wait(EndlessWait::GiveUp);
+    bus.plug("USB 1", SimLumia::new(LumiaProfile::default(), mode));
+    reported(bus, screen)
+}
+
+fn reported(bus: SimBus, screen: Screen) -> AppState {
     let events: Arc<Mutex<Vec<Event>>> = Arc::default();
     let record = Arc::clone(&events);
     let sink: Sink = Arc::new(move |event| {
@@ -421,6 +436,10 @@ pub fn all() -> Vec<Scene> {
                 with_phones(&[DemoMode::Normal, DemoMode::Flash], Screen::Home),
                 UiMode::Simple,
             ),
+        ),
+        scene(
+            "home-simple-io",
+            in_mode(lumia_in(Mode::SimpleIo, Screen::Home), UiMode::Simple),
         ),
         scene("home-advanced", phone(DemoMode::Normal, Screen::Home)),
         scene("help", at(simple(), Screen::Help)),

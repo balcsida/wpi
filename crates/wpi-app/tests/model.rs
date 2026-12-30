@@ -8,10 +8,12 @@ use std::time::Duration;
 
 use wpi_app::demo::{DemoConfig, DemoLumia, DemoMode};
 use wpi_app::model::{
-    AppState, Command, Connection, Engine, Event, InfoPage, Request, Screen, Sink, Target, Worker,
+    AppState, Command, Connection, Does, Engine, Event, InfoPage, Request, Screen, Severity, Sink,
+    Target, Worker,
 };
 use wpi_core::Mode;
-use wpi_core::sim::{EndlessWait, SimBus};
+use wpi_core::sim::{EndlessWait, Presence, Reaction, SimBus, Stage, StagedPhone};
+use wpi_core::sim_lumia::{LumiaJournal, LumiaProfile, SimLumia, commands};
 
 type Events = Arc<Mutex<Vec<Event>>>;
 
@@ -246,6 +248,274 @@ fn a_flash_of_an_unlocked_phone_ends_with_a_hint() {
         assert!(outcome.success, "{outcome:?}\n{events:#?}");
         let detail = outcome.detail.as_deref().unwrap_or_default();
         assert_eq!(detail.contains("once more"), unlocked, "{detail}");
+    }
+}
+
+#[test]
+fn a_phone_that_looks_unlocked_is_only_flashed_anyway() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = common::ffu_file(folder.path(), 4);
+    let bus = bus();
+    bus.plug(
+        "1",
+        DemoLumia::new(DemoConfig {
+            start: DemoMode::Flash,
+            unlocked: true,
+            ..DemoConfig::default()
+        }),
+    );
+    let (mut engine, events) = engine(&bus);
+    engine.poll();
+    take(&events);
+    let flash = |anyway| Request::FlashFfu {
+        path: path.clone(),
+        anyway,
+    };
+    engine.handle(flash(false));
+    let outcome = finished(&take(&events)).clone();
+    assert!(!outcome.success);
+    let detail = outcome.detail.unwrap_or_default();
+    assert!(detail.contains("looks unlocked"), "{detail}");
+
+    engine.handle(flash(true));
+    assert!(finished(&take(&events)).success);
+}
+
+/// A phone in this mode, and what it is sent.
+fn plug_lumia(bus: &SimBus, profile: LumiaProfile, mode: Mode) -> LumiaJournal {
+    let phone = SimLumia::new(profile, mode);
+    let journal = phone.journal();
+    bus.plug("1", phone);
+    journal
+}
+
+/// A phone that the test image is for.
+fn of_the_image() -> LumiaProfile {
+    LumiaProfile {
+        platform_id: "Nokia.MSM8226.P6036.1.2".to_owned(),
+        ..LumiaProfile::default()
+    }
+}
+
+#[test]
+fn a_phone_that_only_takes_an_image_is_told_so_and_started_from_home() {
+    for mode in [Mode::SimpleIo, Mode::Ufp] {
+        let bus = bus();
+        plug_lumia(&bus, LumiaProfile::default(), mode);
+        let (mut engine, events) = engine(&bus);
+        engine.poll();
+        let found = take(&events);
+        let text = text_of(page(&found).unwrap());
+        assert!(text.contains("see the Flash page"), "{mode:?}:\n{text}");
+        let mut state = AppState::new(true);
+        for event in found {
+            state.apply(event);
+        }
+
+        let home = state.home_page();
+        let start = home
+            .phone
+            .buttons
+            .iter()
+            .find(|button| button.label == "Start Windows")
+            .unwrap_or_else(|| panic!("Home offers Windows in {mode:?}"));
+        let Does::Command(command) = start.does.clone() else {
+            panic!("the button gives a command");
+        };
+        let request = state.command(command).expect("the model takes it");
+        engine.handle(request);
+        for event in take(&events) {
+            state.apply(event);
+        }
+        assert_eq!(state.mode(), Some(Mode::Normal), "{mode:?}");
+        // From Windows every task has its way.
+        let home = state.home_page();
+        assert!(home.phone.buttons.is_empty(), "{mode:?}");
+        assert!(home.tasks[0].ready, "{mode:?}: {}", home.tasks[0].status);
+    }
+}
+
+#[test]
+fn an_ffu_image_is_flashed_in_simple_io_mode() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = common::ffu_file(folder.path(), 200);
+    let bus = bus();
+    let journal = plug_lumia(&bus, of_the_image(), Mode::SimpleIo);
+    let (mut engine, events) = engine(&bus);
+    engine.poll();
+    let found = take(&events);
+    let page = page(&found).unwrap();
+    assert_eq!(page.platform_id.as_deref(), Some("Nokia.MSM8226.P6036.1.2"));
+
+    engine.handle(Request::FlashFfu {
+        path,
+        anyway: false,
+    });
+    let events = take(&events);
+    let outcome = finished(&events);
+    assert!(outcome.success, "{outcome:?}\n{events:#?}");
+    let mut progress = events.iter().filter_map(|event| match event {
+        Event::Progress { done, total } => Some((*done, *total)),
+        _ => None,
+    });
+    let size = common::synthetic_ffu(200).len() as u64;
+    assert_eq!(progress.next_back(), Some((size, size)));
+    // It stayed where it was.
+    assert!(
+        commands(&journal)
+            .iter()
+            .all(|command| command.starts_with("SIO:"))
+    );
+}
+
+#[test]
+fn an_image_for_another_phone_is_not_flashed_in_simple_io_mode() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = common::ffu_file(folder.path(), 4);
+    let bus = bus();
+    let journal = plug_lumia(&bus, LumiaProfile::default(), Mode::SimpleIo);
+    let (mut engine, events) = engine(&bus);
+    engine.poll();
+    take(&events);
+    let flash = |anyway| Request::FlashFfu {
+        path: path.clone(),
+        anyway,
+    };
+    engine.handle(flash(false));
+    let outcome = finished(&take(&events)).clone();
+    assert!(!outcome.success);
+    let detail = outcome.detail.unwrap_or_default();
+    assert!(detail.contains("Microsoft.MSM8994.P6211.1.1"), "{detail}");
+    let start = "SIO:02".to_owned();
+    assert!(!commands(&journal).contains(&start));
+
+    // The user may know better.
+    engine.handle(flash(true));
+    assert!(finished(&take(&events)).success);
+    assert!(commands(&journal).contains(&start));
+}
+
+#[test]
+fn an_ffu_image_is_flashed_in_ufp_mode() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = common::ffu_file(folder.path(), 200);
+    let bus = bus();
+    let journal = plug_lumia(&bus, of_the_image(), Mode::Ufp);
+    let (mut engine, events) = engine(&bus);
+    engine.poll();
+    let found = take(&events);
+    let page = page(&found).unwrap();
+    assert_eq!(page.platform_id.as_deref(), Some("Nokia.MSM8226.P6036.1.2"));
+    assert!(!page.looks_unlocked);
+
+    engine.handle(Request::FlashFfu {
+        path,
+        anyway: false,
+    });
+    let events = take(&events);
+    let outcome = finished(&events);
+    assert!(outcome.success, "{outcome:?}\n{events:#?}");
+    let mut progress = events.iter().filter_map(|event| match event {
+        Event::Progress { done, total } => Some((*done, *total)),
+        _ => None,
+    });
+    // Two chunks hold the partition table.
+    assert_eq!(progress.next_back(), Some((202, 202)));
+    // It stayed where it was.
+    assert!(
+        commands(&journal)
+            .iter()
+            .all(|command| command.starts_with("UFP:"))
+    );
+}
+
+#[test]
+fn a_flash_in_ufp_mode_needs_a_fitting_image_and_a_phone_that_looks_locked() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = common::ffu_file(folder.path(), 4);
+    let unlocked = LumiaProfile {
+        unlocked: true,
+        ..of_the_image()
+    };
+    for (profile, reason) in [
+        (LumiaProfile::default(), "Microsoft.MSM8994.P6211.1.1"),
+        (unlocked, "looks unlocked"),
+    ] {
+        let bus = bus();
+        let looks_unlocked = profile.unlocked;
+        let journal = plug_lumia(&bus, profile, Mode::Ufp);
+        let (mut engine, events) = engine(&bus);
+        engine.poll();
+        let found = take(&events);
+        // The Flash page asks for the choice below only when it knows.
+        assert_eq!(page(&found).unwrap().looks_unlocked, looks_unlocked);
+        let flash = |anyway| Request::FlashFfu {
+            path: path.clone(),
+            anyway,
+        };
+        engine.handle(flash(false));
+        let outcome = finished(&take(&events)).clone();
+        assert!(!outcome.success);
+        let detail = outcome.detail.unwrap_or_default();
+        assert!(detail.contains(reason), "{detail}");
+        let start = "UFP:NOKXFS".to_owned();
+        assert!(!commands(&journal).contains(&start));
+
+        // The user may know better.
+        engine.handle(flash(true));
+        assert!(finished(&take(&events)).success);
+        assert!(commands(&journal).contains(&start));
+    }
+}
+
+#[test]
+fn a_phone_in_ufp_mode_that_tells_nothing_about_itself_is_not_flashed() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = common::ffu_file(folder.path(), 4);
+    let bus = bus();
+    let ufp = Presence::new(0x045E, 0x0658);
+    let phone = StagedPhone::new(vec![Stage::new(ufp, |_| Reaction::answer(*b"NOKU"))]);
+    let journal = phone.journal();
+    bus.plug("1", phone);
+    let (mut engine, events) = engine(&bus);
+    engine.poll();
+    take(&events);
+    engine.handle(Request::FlashFfu { path, anyway: true });
+    let events = take(&events);
+    let outcome = finished(&events);
+    assert!(!outcome.success, "{outcome:?}");
+    assert!(outcome.detail.is_some());
+    // No line says that the phone checks an image that it does not get.
+    let warned = |event: &Event| matches!(event, Event::Log(Severity::Warning, _));
+    assert!(!events.iter().any(warned), "{events:#?}");
+    let heard = journal.lock().unwrap();
+    assert!(!heard.iter().any(|(_, data)| data.starts_with(b"NOKXFS")));
+}
+
+#[test]
+fn a_phone_in_ufp_mode_goes_to_mass_storage_mode_if_its_boot_loader_lets_it() {
+    for mass_storage_command in [true, false] {
+        let profile = LumiaProfile {
+            mass_storage_command,
+            ..LumiaProfile::default()
+        };
+        let bus = bus();
+        let journal = plug_lumia(&bus, profile, Mode::Ufp);
+        let (mut engine, events) = engine(&bus);
+        engine.poll();
+        take(&events);
+        engine.handle(Request::Switch(Target::Mode(Mode::MassStorage)));
+        let events = take(&events);
+        let outcome = finished(&events);
+        assert_eq!(outcome.success, mass_storage_command, "{outcome:?}");
+        assert!(commands(&journal).contains(&"UFP:NOKM".to_owned()));
+        if mass_storage_command {
+            assert_eq!(connected_mode(&events), Some(Mode::MassStorage));
+        } else {
+            let detail = outcome.detail.as_deref().unwrap_or_default();
+            assert!(detail.contains("in normal mode"), "{detail}");
+            assert_eq!(connected_mode(&events), Some(Mode::Normal));
+        }
     }
 }
 

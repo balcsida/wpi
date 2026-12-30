@@ -226,9 +226,13 @@ impl<T: Transport> Ufp<T> {
     /// The original has the single messages only. This is the sequence that
     /// its flash application model for older phones makes of them: the info
     /// query, unless that was done before; the three headers in one message
-    /// of version 1; then the payload, with version 2 in pieces of the write
-    /// buffer size when the phone offers it, else with version 1 chunk by
-    /// chunk; and a restart at the end if `options` asks for one.
+    /// of version 1; then the payload, with version 2 as many chunks at a time
+    /// as fit in the write buffer when the phone offers it, else with version 1
+    /// chunk by chunk; and a restart at the end if `options` asks for one.
+    ///
+    /// The model fills the write buffer even when that cuts a chunk in two. The
+    /// flashing application refuses such a message, so here a chunk that does
+    /// not fit goes in the next one.
     ///
     /// `progress` is called after every payload message with the number of
     /// chunks that were sent and the number of chunks of the image.
@@ -254,17 +258,18 @@ impl<T: Transport> Ufp<T> {
             return Err(Error::NoFlashProtocol);
         }
         let chunk_size = ffu.chunk_size();
-        let piece_size = if version_2 {
-            u64::from(info.write_buffer_size)
+        let chunks_per_message = if version_2 {
+            u64::from(info.write_buffer_size) / chunk_size
         } else {
-            chunk_size
+            1
         };
         // The original would send empty messages forever.
-        if piece_size == 0 {
+        if chunks_per_message == 0 {
             return Err(Error::BadAnswer(
-                "the phone did not tell the size of its write buffer",
+                "its write buffer does not hold a chunk of the image",
             ));
         }
+        let piece_size = chunks_per_message * chunk_size;
 
         let total_chunks = ffu.total_chunk_count();
         let total_size = ffu.total_size();
@@ -293,9 +298,7 @@ impl<T: Transport> Ufp<T> {
             ];
             source.read_exact(&mut payload)?;
 
-            // A piece of version 2 that is not a whole number of chunks
-            // counts for the whole chunks in it.
-            chunks_sent += if version_2 { size / chunk_size } else { 1 };
+            chunks_sent += size / chunk_size;
             let percentage = (chunks_sent * 100)
                 .checked_div(total_chunks)
                 .unwrap_or_default() as u8;
@@ -626,7 +629,7 @@ mod tests {
     fn write_buffer_that_is_not_a_whole_number_of_chunks() {
         let file = build_ffu(2);
         let info = info_answer(4, CHUNK as u32 * 5 / 2);
-        let mut ufp = phone([&info, OK, OK, OK, OK]);
+        let mut ufp = phone([&info, OK, OK, OK, OK, OK]);
         let mut seen = Vec::new();
         let mut progress = |done: u64, total: u64| seen.push((done, total));
         ufp.flash_ffu(
@@ -638,8 +641,8 @@ mod tests {
             Some(&mut progress),
         )
         .unwrap();
-        // 2.5, 2.5 and 2 chunks, counted as 2 each.
-        assert_eq!(seen, [(2, 7), (4, 7), (6, 7)]);
+        // Two chunks fit, and half of the third.
+        assert_eq!(seen, [(2, 7), (4, 7), (6, 7), (7, 7)]);
         let transport = ufp.into_inner();
         let written = transport.written();
         assert_eq!(
@@ -647,7 +650,7 @@ mod tests {
                 .iter()
                 .map(|message| (message.len() - 0x20, message[8]))
                 .collect::<Vec<_>>(),
-            [(10240, 28), (10240, 57), (8192, 85)]
+            [(8192, 28), (8192, 57), (8192, 85), (4096, 100)]
         );
     }
 
@@ -664,10 +667,12 @@ mod tests {
         assert!(matches!(flash(&mut ufp), Err(Error::NoFlashProtocol)));
         assert_eq!(ufp.into_inner().written(), [b"NOKV"]);
 
-        // Version 2 without a write buffer size.
-        let mut ufp = phone([&info_answer(4, 0)]);
-        assert!(matches!(flash(&mut ufp), Err(Error::BadAnswer(_))));
-        assert_eq!(ufp.into_inner().written().len(), 1);
+        // Version 2 without a write buffer that holds a chunk.
+        for size in [0, CHUNK as u32 - 1] {
+            let mut ufp = phone([&info_answer(4, size)]);
+            assert!(matches!(flash(&mut ufp), Err(Error::BadAnswer(_))));
+            assert_eq!(ufp.into_inner().written().len(), 1);
+        }
 
         let mut ufp = phone([b"NOKU"]);
         assert!(matches!(flash(&mut ufp), Err(Error::NotSupported)));

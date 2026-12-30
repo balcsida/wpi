@@ -75,6 +75,8 @@ const TO_MASS_STORAGE: &str =
 const VIA_FLASH: &str = "To enter this mode the phone will first be booted to Flash mode. After \
                          that this tool will immediately attempt to boot the phone to Mass \
                          Storage mode. So you may see your phone reboot multiple times.";
+const IF_ALLOWED: &str = "This switch will only succeed if the boot loader of the phone allows Mass \
+                          Storage mode. If it does not, the phone will start Windows.";
 const PROHIBITED: &str = "Your security flags indicate that this mode is prohibited on this phone.";
 const PERMITTED: &str = "Your security flags indicate the this mode can be accessed. But this \
                          switch will only succeed if you took all measures to unlock Mass Storage \
@@ -240,8 +242,8 @@ pub fn screen(mode: Mode, bootloader_security: Option<bool>) -> ModeScreen {
             label(),
             mass_storage(by_security(bootloader_security)),
         ]),
-        Mode::SimpleIo => with_warnings(vec![normal(), mass_storage(Some(VIA_FLASH))]),
-        Mode::Ufp => with_warnings(vec![normal(), shutdown(), mass_storage(Some(VIA_FLASH))]),
+        Mode::SimpleIo => with_warnings(vec![normal(), mass_storage(None)]),
+        Mode::Ufp => with_warnings(vec![normal(), shutdown(), mass_storage(Some(IF_ALLOWED))]),
         // Out of mass storage mode through the diagnostic channel of the
         // phone, as the original does when the phone supports it, or with
         // the patch of this tool.
@@ -381,5 +383,21 @@ mod tests {
         assert!(said(Some(true)).contains("prohibited"));
         assert!(said(Some(false)).contains("can be accessed"));
         assert_eq!(said(None), TO_MASS_STORAGE);
+    }
+
+    #[test]
+    fn only_a_phone_that_goes_through_flash_mode_is_said_to() {
+        let said = |mode| {
+            screen(mode, None)
+                .choices
+                .into_iter()
+                .find(|choice| choice.target == Target::Mode(Mode::MassStorage))
+                .unwrap()
+                .description
+        };
+        assert!(said(Mode::Normal).ends_with(VIA_FLASH));
+        assert!(said(Mode::Label).ends_with(VIA_FLASH));
+        assert_eq!(said(Mode::SimpleIo), TO_MASS_STORAGE);
+        assert!(said(Mode::Ufp).ends_with(IF_ALLOWED));
     }
 }

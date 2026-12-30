@@ -2,10 +2,11 @@
 
 use std::time::Duration;
 
-use lumia_flashapp::{FlashAppPhoneInfo, FlashOptions, ModeChange, Progress};
+use lumia_flashapp::{FlashAppPhoneInfo, FlashOptions, ModeChange, PhoneMode, Progress};
 use qcom_edl::{Firehose, Sahara};
 use wpi_ffu::{Ffu, ImageSource};
 use wpi_gpt::Gpt;
+use wpi_transport::TransportError;
 
 use crate::bus::Bus;
 use crate::error::Error;
@@ -13,12 +14,16 @@ use crate::phone::{Mode, Phone};
 use crate::session::Session;
 use crate::switch::{SwitchOptions, switch_to};
 
+/// How long a phone gets to come back when its connection broke in the
+/// middle of a flash over Simple IO.
+const FLASH_RETURN_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// What flashing an FFU image left behind.
 #[derive(Debug, Clone)]
 pub struct FlashReport {
     /// What the flash application told about the phone before the image was
-    /// sent.
-    pub info: FlashAppPhoneInfo,
+    /// sent. `None` when the phone took the image in Simple IO or UFP mode.
+    pub info: Option<FlashAppPhoneInfo>,
     /// Whether the signature check was skipped, which is done when the boot
     /// loader of the phone is not secure.
     pub signature_check_skipped: bool,
@@ -31,7 +36,7 @@ impl FlashReport {
     pub fn hint(&self) -> Option<&'static str> {
         // Seen on a Lumia 640: only a second flash of the image helped. Its
         // flash application still checked the signature.
-        let info = &self.info;
+        let info = self.info.as_ref()?;
         let unlocked = info.flash_app_protocol_version_major >= 2 && !info.uefi_secure_boot_enabled;
         unlocked.then_some(
             "The phone had an unlocked boot loader. It may come back in flash mode instead of \
@@ -189,20 +194,28 @@ impl<B: Bus> Lumia<B> {
     }
 
     /// Flashes a signed FFU image and restarts the phone. The phone is
-    /// restarted into flash mode first when it is in another mode.
+    /// restarted into flash mode first when it is in another mode. Only a
+    /// phone in Simple IO or UFP mode, which has no way to flash mode, takes
+    /// the image where it is.
     ///
-    /// `progress` is called with the number of chunks written and the number
-    /// of chunks of the image. The signature check is skipped when the boot
-    /// loader of the phone is not secure, as the original does.
+    /// `progress` is called with how much is written and how much there is:
+    /// bytes over Simple IO, chunks in the other modes. The signature check
+    /// is skipped when the boot loader of the phone is not secure, as the
+    /// original does.
     ///
-    /// This is `-FlashFFU` of the original. The connection is closed
-    /// afterwards, because the phone restarts.
+    /// This is `-FlashFFU` of the original, which only flashes in flash mode.
+    /// The connection is closed afterwards, because the phone restarts.
     pub fn flash_ffu<S: ImageSource>(
         &mut self,
         ffu: Ffu<S>,
         progress: Option<&mut dyn FnMut(u64, u64)>,
         options: &mut SwitchOptions<'_>,
     ) -> Result<FlashReport, Error> {
+        match self.connect()? {
+            Mode::SimpleIo => return self.flash_over_simple_io(ffu, progress, options),
+            Mode::Ufp => return self.flash_over_ufp(ffu, progress),
+            _ => {}
+        }
         let Phone::Flash(app) = self.switch_to(Mode::Flash, options)? else {
             unreachable!("switch_to gives the mode that was asked for");
         };
@@ -220,9 +233,77 @@ impl<B: Bus> Lumia<B> {
         // Whether it worked or not, the phone is not left in a state to go on with.
         self.disconnect();
         Ok(FlashReport {
-            info,
+            info: Some(info),
             signature_check_skipped,
             then: result?,
+        })
+    }
+
+    fn flash_over_simple_io<S: ImageSource>(
+        &mut self,
+        ffu: Ffu<S>,
+        progress: Option<&mut dyn FnMut(u64, u64)>,
+        options: &mut SwitchOptions<'_>,
+    ) -> Result<FlashReport, Error> {
+        let Some(Phone::SimpleIo(phone)) = self.phone.take() else {
+            unreachable!("the caller looked at the mode");
+        };
+        let session = &mut self.session;
+        let mut say = |message: &str| {
+            if let Some(progress) = options.progress.as_deref_mut() {
+                progress(message);
+            }
+        };
+        let mut lost = None;
+        // Not the fast transfer: with that one a flash cannot go on after the
+        // connection broke.
+        let result = phone.flash_ffu(ffu, false, progress, |link| {
+            // The phone cannot be opened again before this.
+            drop(link);
+            say(&format!(
+                "The connection to the phone broke. Waiting {} seconds for the phone to come back...",
+                FLASH_RETURN_TIMEOUT.as_secs()
+            ));
+            match back_in_simple_io(session) {
+                Ok(link) => {
+                    say("The phone is back, the flash goes on...");
+                    Ok(link)
+                }
+                Err(error) => {
+                    lost = Some(error);
+                    Err(TransportError::Disconnected)
+                }
+            }
+        });
+        if let Some(error) = lost {
+            return Err(error);
+        }
+        result?;
+        Ok(FlashReport {
+            info: None,
+            signature_check_skipped: false,
+            then: Some(ModeChange::Reconnect(PhoneMode::Restart)),
+        })
+    }
+
+    fn flash_over_ufp<S: ImageSource>(
+        &mut self,
+        ffu: Ffu<S>,
+        progress: Option<&mut dyn FnMut(u64, u64)>,
+    ) -> Result<FlashReport, Error> {
+        let Some(Phone::Ufp(mut ufp)) = self.phone.take() else {
+            unreachable!("the caller looked at the mode");
+        };
+        let signature_check_skipped = !ufp.phone_info()?.is_bootloader_secure;
+        let mut flash_options = ms_ufp::FlashOptions::default();
+        if signature_check_skipped {
+            flash_options.header_options = ms_ufp::FlashOptions::SKIP_SIGNATURE_CHECK;
+        }
+        ufp.flash_ffu(ffu, flash_options, progress)?;
+        Ok(FlashReport {
+            info: None,
+            signature_check_skipped,
+            then: Some(ModeChange::Reconnect(PhoneMode::Restart)),
         })
     }
 
@@ -254,6 +335,20 @@ impl<B: Bus> Lumia<B> {
             info,
             answer: result?,
         })
+    }
+}
+
+/// Opens a phone again whose connection broke in the middle of a flash.
+fn back_in_simple_io<B: Bus>(session: &mut Session<B>) -> Result<B::Link, Error> {
+    // A phone that was unplugged may stay in the list for a moment. When it
+    // does not leave, only the connection broke.
+    let _ = session.wait_until_gone(Duration::from_secs(1));
+    match session.connect(FLASH_RETURN_TIMEOUT)?.phone {
+        Phone::SimpleIo(phone) => Ok(phone.into_inner()),
+        other => Err(Error::WrongMode {
+            wanted: Mode::SimpleIo,
+            found: other.mode(),
+        }),
     }
 }
 

@@ -311,7 +311,7 @@ pub fn route_exists(from: Mode, to: Mode) -> bool {
         return true;
     }
     match from {
-        Ufp => matches!(to, Normal | BootManager),
+        Ufp => matches!(to, Normal | BootManager | MassStorage),
         SimpleIo => matches!(to, Normal | MassStorage),
         Normal | Label => matches!(
             to,
@@ -391,6 +391,10 @@ pub fn mass_storage_nv_image() -> io::Result<Vec<u8>> {
 ///   waits for an arrival that already happened and looks at a mode it never
 ///   updates. Here the phone goes on from whichever of flash mode and the
 ///   boot manager it arrives in, as the code there is written for.
+/// - From the flashing platform (UFP) to mass storage mode the original has
+///   no entry, although its class for the platform has the command. Here the
+///   phone is sent that command. A phone whose boot loader does not allow
+///   mass storage mode starts Windows after it.
 /// - Where the original posts the last step of the switch to label mode to
 ///   the user interface, which never runs it from the command line, the
 ///   step runs here.
@@ -607,6 +611,12 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
             self.session.refuse_other_phone_disk()?;
         }
         match phone {
+            Phone::Ufp(mut ufp) if to == Mode::MassStorage => {
+                ufp.mass_storage()?;
+                self.say(rebooting_to(to));
+                drop(ufp);
+                self.wait_for_mass_storage()
+            }
             Phone::Ufp(mut ufp) => {
                 // The original takes a failure for a phone that is
                 // restarting already.
@@ -1200,8 +1210,9 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
         result
     }
 
-    /// After the custom flash: the phone may be in mass storage mode
-    /// already, or come back in it after at most two arrivals.
+    /// After the custom flash or the command of the flashing platform: the
+    /// phone may be in mass storage mode already, or come back in it after
+    /// at most two arrivals.
     fn wait_for_mass_storage(&mut self) -> Result<Phone<B::Link>, Error> {
         if self.session.last_mode() == Some(Mode::MassStorage)
             && let Ok(found) = self.session.connect(Duration::ZERO)
@@ -1216,6 +1227,10 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
                 return Ok(phone);
             }
             found = phone.mode();
+            // A phone that has started Windows stays there.
+            if found == Mode::Normal {
+                break;
+            }
         }
         Err(Error::WrongMode {
             wanted: Mode::MassStorage,

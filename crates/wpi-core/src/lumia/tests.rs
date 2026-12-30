@@ -7,7 +7,7 @@ use std::time::Duration;
 use wpi_ffu::Ffu;
 
 use super::*;
-use crate::sim::SimBus;
+use crate::sim::{Presence, Reaction, SimBus, Stage, StagedPhone};
 use crate::sim_lumia::{LumiaJournal, LumiaProfile, SimLumia, commands};
 
 fn lumia(profile: LumiaProfile, mode: Mode) -> (Lumia<SimBus>, SimBus, LumiaJournal) {
@@ -194,6 +194,173 @@ fn an_ffu_image_from_the_operating_system() {
     );
     assert_eq!(lumia.mode(), None);
     assert_eq!(bus.now(), Duration::from_secs(8));
+}
+
+#[test]
+fn an_ffu_image_in_ufp_mode() {
+    let (mut lumia, bus, journal) = lumia(LumiaProfile::default(), Mode::Ufp);
+    // The payload is one chunk more than the write buffer holds.
+    let ffu = Ffu::new(Cursor::new(synthetic_ffu(143))).unwrap();
+    let mut counted = Vec::new();
+    let mut count = |done: u64, of: u64| counted.push((done, of));
+    let report = lumia
+        .flash_ffu(ffu, Some(&mut count), &mut SwitchOptions::default())
+        .unwrap();
+    assert!(report.info.is_none());
+    assert!(!report.signature_check_skipped);
+    assert!(matches!(report.then, Some(ModeChange::Reconnect(_))));
+    // The headers, the payload and the restart.
+    assert_eq!(
+        commands(&journal),
+        [
+            "UFP:NOKV",
+            "UFP:NOKXFS",
+            "UFP:NOKXFS",
+            "UFP:NOKXFS",
+            "UFP:NOKR"
+        ]
+    );
+    assert_eq!(counted, [(144, 145), (145, 145)]);
+    assert_eq!(lumia.mode(), None);
+    assert_eq!(bus.now(), Duration::ZERO);
+}
+
+#[test]
+fn ufp_skips_the_signature_check_when_the_boot_loader_is_not_secure() {
+    for secure_boot_loader in [true, false] {
+        let profile = LumiaProfile {
+            secure_boot_loader,
+            ..LumiaProfile::default()
+        };
+        let (mut lumia, _, journal) = lumia(profile, Mode::Ufp);
+        let ffu = Ffu::new(Cursor::new(synthetic_ffu(3))).unwrap();
+        let report = lumia
+            .flash_ffu(ffu, None, &mut SwitchOptions::default())
+            .unwrap();
+        assert_eq!(report.signature_check_skipped, !secure_boot_loader);
+        // The options of the message with the headers.
+        let options = journal.lock().unwrap()[1].1[0x1C];
+        assert_eq!(options, if secure_boot_loader { 0 } else { 8 });
+    }
+}
+
+#[test]
+fn a_flash_that_fails_in_ufp_mode_gives_up_the_connection() {
+    let bus = SimBus::new();
+    // It offers version 1 of the flash protocol and refuses the headers.
+    let respond = |data: &[u8]| match data {
+        b"NOKV" => Reaction::answer(*b"NOKV\0\x02\x03\x01\x03\x01\x01\x10\0\x03\x01\0\x01"),
+        _ => Reaction::answer(*b"NOKXFS\x11\x06"),
+    };
+    let phone = StagedPhone::new(vec![Stage::new(Presence::new(0x045E, 0x0658), respond)]);
+    bus.plug("port-1", phone);
+    let mut lumia = Lumia::new(bus);
+    let ffu = Ffu::new(Cursor::new(synthetic_ffu(3))).unwrap();
+    let result = lumia.flash_ffu(ffu, None, &mut SwitchOptions::default());
+    assert!(
+        matches!(
+            result,
+            Err(Error::Ufp(ms_ufp::Error::Rejected { code: 0x1106 }))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(lumia.mode(), None);
+}
+
+#[test]
+fn an_ffu_image_over_simple_io() {
+    let (mut lumia, bus, journal) = lumia(LumiaProfile::default(), Mode::SimpleIo);
+    let image = synthetic_ffu(3);
+    let size = image.len() as u64;
+    let ffu = Ffu::new(Cursor::new(image)).unwrap();
+    let mut counted = Vec::new();
+    let mut count = |done: u64, of: u64| counted.push((done, of));
+    let report = lumia
+        .flash_ffu(ffu, Some(&mut count), &mut SwitchOptions::default())
+        .unwrap();
+    assert!(report.info.is_none());
+    assert!(!report.signature_check_skipped);
+    assert!(matches!(report.then, Some(ModeChange::Reconnect(_))));
+    let sent = commands(&journal);
+    assert_eq!(sent[..2], ["SIO:01", "SIO:02"]);
+    // One packet, in transfers.
+    assert_eq!(sent.len(), 2 + 17);
+    assert_eq!(counted, [(size, size)]);
+    assert_eq!(lumia.mode(), None);
+    // The phone starts Windows on its own.
+    assert_eq!(lumia.session_mut().bus_mut().devices().unwrap(), Vec::new());
+    let mut bus = bus;
+    bus.pause(Duration::from_secs(30));
+    assert_eq!(lumia.connect().unwrap(), Mode::Normal);
+}
+
+/// Flashes an image of two packets over Simple IO and calls `trouble` with
+/// the bus after the first one. Returns how much was written after each
+/// packet, and what the user was told.
+fn flash_with_trouble(
+    trouble: impl Fn(&SimBus),
+) -> (Result<FlashReport, Error>, Vec<u64>, Vec<String>) {
+    let (mut lumia, bus, _) = lumia(LumiaProfile::default(), Mode::SimpleIo);
+    let ffu = Ffu::new(Cursor::new(synthetic_ffu(20))).unwrap();
+    let mut counted = Vec::new();
+    let mut count = |done: u64, _| {
+        if counted.is_empty() {
+            trouble(&bus);
+        }
+        counted.push(done);
+    };
+    let mut said = Vec::new();
+    let mut say = |message: &str| said.push(message.to_owned());
+    let mut options = SwitchOptions {
+        progress: Some(&mut say),
+        ..SwitchOptions::default()
+    };
+    let result = lumia.flash_ffu(ffu, Some(&mut count), &mut options);
+    assert_eq!(lumia.mode(), None);
+    (result, counted, said)
+}
+
+const BROKE: &str =
+    "The connection to the phone broke. Waiting 30 seconds for the phone to come back...";
+
+#[test]
+fn a_flash_over_simple_io_goes_on_when_the_phone_is_back() {
+    let (result, counted, said) = flash_with_trouble(|bus| {
+        let phone = SimLumia::new(LumiaProfile::default(), Mode::SimpleIo);
+        bus.plug("port-1", phone);
+        // Another phone does not get in the way.
+        let phone = SimLumia::new(LumiaProfile::default(), Mode::SimpleIo);
+        bus.plug("port-2", phone);
+    });
+    result.unwrap();
+    // It was restarted, so it wants everything again.
+    assert_eq!(counted, [0x4_0000, 0x4_0000, 0x6_4000]);
+    assert_eq!(said, [BROKE, "The phone is back, the flash goes on..."]);
+}
+
+#[test]
+fn a_flash_over_simple_io_ends_when_the_phone_is_not_back() {
+    let (result, _, said) = flash_with_trouble(|bus| bus.unplug("port-1"));
+    assert_eq!(said, [BROKE]);
+    assert!(
+        matches!(result, Err(Error::NoPhone { waited }) if waited == Duration::from_secs(30)),
+        "{result:?}"
+    );
+
+    let (result, ..) = flash_with_trouble(|bus| {
+        let phone = SimLumia::new(LumiaProfile::default(), Mode::Normal);
+        bus.plug("port-1", phone);
+    });
+    assert!(
+        matches!(
+            result,
+            Err(Error::WrongMode {
+                wanted: Mode::SimpleIo,
+                found: Mode::Normal
+            })
+        ),
+        "{result:?}"
+    );
 }
 
 #[test]

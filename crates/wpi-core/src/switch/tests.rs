@@ -122,6 +122,7 @@ fn the_routes_are_those_of_the_original_with_its_gaps_filled() {
     assert!(route_exists(MassStorage, BootManager));
     assert!(route_exists(BootManager, Label));
     assert!(!route_exists(Normal, PhoneInfo));
+    assert!(route_exists(Ufp, MassStorage));
     assert!(!route_exists(Ufp, Flash));
     assert!(!route_exists(SimpleIo, Flash));
     assert!(!route_exists(BootManager, PhoneInfo));
@@ -294,6 +295,106 @@ fn ufp_to_normal_and_to_the_boot_manager() {
     );
     assert_eq!(rig.sent(), ["UFP:NOKR", "BM:NOKV", "BM:NOKD"]);
     assert_eq!(rig.took(), secs(8.0));
+}
+
+#[test]
+fn ufp_to_mass_storage() {
+    let mut rig = Rig::modern(Mode::Ufp);
+    let (said, mut say) = messages();
+    let mut options = SwitchOptions {
+        progress: Some(&mut say),
+        ..SwitchOptions::default()
+    };
+    assert_eq!(
+        rig.switch(Mode::MassStorage, &mut options).unwrap(),
+        Mode::MassStorage
+    );
+    assert_eq!(rig.sent(), ["UFP:NOKM"]);
+    assert_eq!(*said.borrow(), ["Rebooting phone to Mass Storage mode..."]);
+    assert_eq!(rig.took(), secs(8.0));
+}
+
+/// Switches a phone in UFP mode to mass storage mode. After the command it
+/// goes through `stages`, the first of which it is in after 5 seconds.
+fn staged_ufp_to_mass_storage(stages: Vec<Stage>) -> (Result<Mode, Error>, Duration) {
+    let mass_storage = Reaction::silence().and_go(secs(5.0), 1);
+    let mut all = vec![Stage::new(
+        Presence::new(0x045E, 0x0658),
+        table(vec![(b"NOKM\0\0\0".to_vec(), mass_storage)]),
+    )];
+    all.extend(stages);
+    let bus = SimBus::new();
+    bus.plug("port-1", StagedPhone::new(all));
+    let (mut session, phone) = connect(&bus);
+    let start = bus.now();
+    let result = switch_to(
+        &mut session,
+        phone,
+        Mode::MassStorage,
+        &mut SwitchOptions::default(),
+    );
+    (result.map(|phone| phone.mode()), bus.now() - start)
+}
+
+#[test]
+fn ufp_to_mass_storage_with_the_boot_manager_on_the_way() {
+    // It is gone again before it can answer.
+    let goes_on = Reaction::silence().and_go(secs(3.0), 2);
+    let boot_manager = Stage::new(
+        Presence::new(0x0421, 0x066E),
+        table(vec![(b"NOKV".to_vec(), goes_on)]),
+    );
+    let mass_storage = Stage::silent(Presence::new(0x05C6, 0x9006));
+    let (result, took) = staged_ufp_to_mass_storage(vec![boot_manager, mass_storage]);
+    assert_eq!(result.unwrap(), Mode::MassStorage);
+    assert_eq!(took, secs(8.0));
+}
+
+#[test]
+fn ufp_to_mass_storage_on_a_phone_that_starts_windows_instead() {
+    let in_windows = |result: &Result<Mode, Error>| {
+        matches!(
+            result,
+            Err(Error::WrongMode {
+                wanted: Mode::MassStorage,
+                found: Mode::Normal
+            })
+        )
+    };
+    let profile = LumiaProfile {
+        mass_storage_command: false,
+        ..LumiaProfile::default()
+    };
+    let mut rig = Rig::new(profile, Mode::Ufp);
+    let result = rig.switch(Mode::MassStorage, &mut SwitchOptions::default());
+    assert!(in_windows(&result), "{result:?}");
+    assert_eq!(rig.sent(), ["UFP:NOKM", "BM:NOKV"]);
+    assert_eq!(rig.took(), secs(42.0));
+
+    // Without the boot manager on the way nothing is waited for either.
+    let windows = Stage::silent(Presence::new(0x0421, 0x0661));
+    let (result, took) = staged_ufp_to_mass_storage(vec![windows]);
+    assert!(in_windows(&result), "{result:?}");
+    assert_eq!(took, secs(5.0));
+}
+
+#[test]
+fn ufp_that_does_not_know_mass_storage_mode() {
+    let bus = SimBus::new();
+    let respond = |_: &[u8]| Reaction::answer(*b"NOKU");
+    let phone = StagedPhone::new(vec![Stage::new(Presence::new(0x045E, 0x0658), respond)]);
+    bus.plug("port-1", phone);
+    let (mut session, phone) = connect(&bus);
+    let result = switch_to(
+        &mut session,
+        phone,
+        Mode::MassStorage,
+        &mut SwitchOptions::default(),
+    );
+    assert!(
+        matches!(result, Err(Error::Ufp(ms_ufp::Error::NotSupported))),
+        "{result:?}"
+    );
 }
 
 #[test]

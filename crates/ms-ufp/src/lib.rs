@@ -43,7 +43,7 @@ pub mod uefi;
 
 use wpi_bytes::{be, text};
 use wpi_gpt::Gpt;
-use wpi_transport::Transport;
+use wpi_transport::{Transport, TransportError};
 
 pub use error::{Error, status_message};
 pub use flash::FlashOptions;
@@ -59,6 +59,10 @@ pub use wpi_bytes::Guid;
 /// is known, the partition table of a disk with sectors of 4096 bytes, is
 /// 0x6008 bytes.
 pub const ANSWER_BUFFER_SIZE: usize = 0xF000;
+
+/// The USB driver in the firmware of some phones, such as the Lumia 640, cuts a
+/// long answer into transfers of this size. Only the last one is shorter.
+const ANSWER_PIECE_SIZE: usize = 0x4000;
 
 /// The answer of the phone to a command that it does not know.
 const UNKNOWN_COMMAND: &[u8] = b"NOKU";
@@ -193,11 +197,25 @@ impl<T: Transport> Ufp<T> {
     }
 
     /// Sends a request and reads the answer, whatever it is.
+    ///
+    /// The original only reads the first piece of an answer that comes in
+    /// several, and the phone does not listen before the rest is read.
     pub fn execute(&mut self, request: &[u8]) -> Result<Vec<u8>, Error> {
         self.send(request)?;
-        self.transport
-            .read_vec(ANSWER_BUFFER_SIZE)
-            .map_err(Error::NoAnswer)
+        let mut answer = Vec::new();
+        loop {
+            match self.transport.read_vec(ANSWER_BUFFER_SIZE) {
+                Ok(piece) => {
+                    answer.extend_from_slice(&piece);
+                    if piece.len() != ANSWER_PIECE_SIZE {
+                        return Ok(answer);
+                    }
+                }
+                // The last piece was a full one.
+                Err(TransportError::Timeout) if !answer.is_empty() => return Ok(answer),
+                Err(error) => return Err(Error::NoAnswer(error)),
+            }
+        }
     }
 
     /// Sends a request that has no answer.
@@ -471,7 +489,6 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use wpi_transport::TransportError;
     use wpi_transport::testing::{Event, ScriptedTransport};
 
     use super::testing::param_answer;
@@ -517,6 +534,20 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn an_answer_in_pieces_is_put_together() {
+        let answer = gpt_answer(512);
+        let (first, rest) = answer.split_at(ANSWER_PIECE_SIZE);
+        let mut ufp = phone([first, rest, b"NOKI"]);
+        assert_eq!(ufp.read_gpt().unwrap().gpt.partitions[0].name, "SBL1");
+        ufp.hello().unwrap();
+
+        // Nothing follows when the last piece is a full one as well.
+        let answer = [b'x'; 2 * ANSWER_PIECE_SIZE];
+        let (first, rest) = answer.split_at(ANSWER_PIECE_SIZE);
+        assert_eq!(phone([first, rest]).execute(b"NOKXFX").unwrap(), answer);
     }
 
     #[test]

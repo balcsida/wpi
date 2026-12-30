@@ -1203,7 +1203,8 @@ Save-UsbScenario -Name 'status-messages' -Call 'status_message' -Arguments ([ord
 # is in its class for older phones, LumiaFlashAppModel.FlashFFU, whose messages
 # have the same form. Here the messages of the UFP class are sent in the order of
 # that loop, and then the loop itself is run against a second phone with the
-# same answers: its flash messages have to be the same, byte for byte.
+# same answers: its flash messages have to be the same, byte for byte. Only a
+# write buffer that is not a whole number of chunks makes them differ.
 # ---------------------------------------------------------------------------
 
 # An image with chunks of 4 KiB: the partition table, six chunks of a partition
@@ -1251,7 +1252,8 @@ function FlashInfo([int]$Mask, $WriteBufferSize) {
     InfoAnswer 2 $blocks
 }
 
-# The loop of LumiaFlashAppModel.FlashFFU, with the messages of the UFP class.
+# The loop of LumiaFlashAppModel.FlashFFU, with the messages of the UFP class,
+# and with whole chunks in each of them: the phone refuses parts of a chunk.
 function Send-Image($ufp, [string]$File, [bool]$ResetAfterwards, [byte]$Options) {
     $ffu = New-Model 'WPinternals.FFU' @($File)
     $info = Invoke-Model $ufp 'ReadPhoneInfo'
@@ -1271,7 +1273,7 @@ function Send-Image($ufp, [string]$File, [bool]$ResetAfterwards, [byte]$Options)
     $position = $headerSize
     $chunkCount = 0
     $second = ($mask -band 4) -ne 0
-    $pieceSize = if ($second) { [int]$info.WriteBufferSize } else { $chunkSize }
+    $pieceSize = if ($second) { [int]$info.WriteBufferSize - [int]$info.WriteBufferSize % $chunkSize } else { $chunkSize }
     while ($position -lt $bytes.Length) {
         $size = [Math]::Min($pieceSize, $bytes.Length - $position)
         $piece = [byte[]]::new($size)
@@ -1304,9 +1306,8 @@ foreach ($case in @(
         @{ id = 'flash-ffu-v1-options-no-restart'; sent = 13; info = FlashInfo 0x1B 0x8000; flash = @($accepted) * 13; reset = $false; options = 0x0C },
         @{ id = 'flash-ffu-v2'; sent = 5; info = FlashInfo 5 (5 * 4096); flash = @($accepted) * 4; reset = $true; options = 0 },
         @{ id = 'flash-ffu-v2-only'; sent = 4; info = FlashInfo 4 (4 * 4096); flash = @($accepted) * 4; reset = $false; options = 8 },
-        # The pieces are 3.5 chunks; the original counts three for each, and one
-        # for the rest, so that its progress ends below the total.
-        @{ id = 'flash-ffu-v2-write-buffer-not-whole-chunks'; sent = 6; info = FlashInfo 0x1F 14336; flash = @($accepted) * 5; reset = $true; options = 0 },
+        # The pieces of the loop of the original are 3.5 chunks.
+        @{ id = 'flash-ffu-v2-write-buffer-not-whole-chunks'; sent = 6; info = FlashInfo 0x1F 14336; flash = @($accepted) * 5; reset = $true; options = 0; loop_differs = $true },
         @{ id = 'flash-ffu-v2-write-buffer-larger-than-the-image'; sent = 3; info = FlashInfo 5 0x00200000; flash = @($accepted) * 2; reset = $true; options = 0 },
         @{ id = 'flash-ffu-after-info'; sent = 4; info = FlashInfo 5 (6 * 4096); flash = @($accepted) * 3; reset = $true; options = 0; info_first = $true },
         @{ id = 'flash-ffu-no-common-protocol'; sent = 0; info = FlashInfo 0x1A 0x8000; flash = @(); reset = $true; options = 0; rust_error = 'NoFlashProtocol' },
@@ -1360,10 +1361,15 @@ foreach ($case in @(
 
     $ours = @(Get-FlashWrites $device)
     $theirs = @(Get-FlashWrites $lumiaDevice)
-    if (($ours -join ' ') -ne ($theirs -join ' ')) {
+    if ($ours.Count -ne $case.sent) { throw "$($case.id): $($ours.Count) flash messages were sent, not $($case.sent)" }
+    $same = ($ours -join ' ') -eq ($theirs -join ' ')
+    if ($case.Contains('loop_differs')) {
+        if ($same) { throw "$($case.id): the loop of the original sent the same flash messages" }
+        continue
+    }
+    if (-not $same) {
         throw "$($case.id): the loop of the original sent $($theirs.Count) flash messages, the messages of the UFP class were $($ours.Count), or their bytes differ"
     }
-    if ($ours.Count -ne $case.sent) { throw "$($case.id): $($ours.Count) flash messages were sent, not $($case.sent)" }
     $compared += $ours.Count
     if ($lumiaFailed -ne $case.Contains('rust_error')) { throw "$($case.id): the loop of the original $(if ($lumiaFailed) { 'failed' } else { 'did not fail' })" }
     $record = Get-Content -LiteralPath (Join-Path $OutDir "usb\ms-ufp\$($case.id).json") -Raw | ConvertFrom-Json

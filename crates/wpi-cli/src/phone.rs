@@ -366,7 +366,8 @@ pub(crate) fn flash_ffu(args: &PhoneArgs, path: &Path) -> CliResult {
         let percentage = (done * 100).checked_div(total).unwrap_or(100);
         if last != Some(percentage) {
             last = Some(percentage);
-            print!("\rFlashing FFU... {percentage}%");
+            // The space is for a message that comes in the middle.
+            print!("\rFlashing FFU... {percentage}% ");
             // Nothing can be done about a console that does not take output.
             let _ = std::io::stdout().flush();
         }
@@ -376,8 +377,10 @@ pub(crate) fn flash_ffu(args: &PhoneArgs, path: &Path) -> CliResult {
     });
     println!();
     let report = report?;
-    for line in report.info.log_lines(LogAudience::Console) {
-        println!("{line}");
+    if let Some(info) = &report.info {
+        for line in info.log_lines(LogAudience::Console) {
+            println!("{line}");
+        }
     }
     if report.signature_check_skipped {
         println!("The boot loader is not secure: the signature of the image was not checked");

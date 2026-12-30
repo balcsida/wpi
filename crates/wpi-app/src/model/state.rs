@@ -1003,8 +1003,11 @@ impl AppState {
             }
             Command::StartBackup => {
                 let xml = self.backup.xml.clone()?;
-                (self.can_start() && self.mode().is_some())
-                    .then_some(Request::BackupPartitionTable { xml })
+                // The table is read in the boot manager.
+                (self.can_start()
+                    && self.mode().is_some()
+                    && self.no_way_to(Mode::BootManager).is_none())
+                .then_some(Request::BackupPartitionTable { xml })
             }
             Command::Page(command) => self.page_command(command),
             Command::Confirm => {
@@ -1048,6 +1051,13 @@ impl AppState {
             None => CONNECT_FIRST,
             Some(Mode::Flash) => {
                 "The phone is in Flash mode. You can continue to flash the FFU image."
+            }
+            Some(Mode::SimpleIo) => {
+                "The phone is in SimpleIO mode. You can continue to flash the FFU image."
+            }
+            Some(Mode::Ufp) => {
+                "The phone is in Unified Flashing Platform mode. You can continue to flash the \
+                 FFU image."
             }
             Some(_) => {
                 "When you continue, the phone will be switched to Flash mode and then the FFU image \
@@ -1213,6 +1223,20 @@ mod tests {
             mode: Mode::Flash,
         });
         assert!(state.flash_check().can_start);
+        // Only a phone in one of these modes is not switched first.
+        for (mode, stays) in [
+            (Mode::Normal, false),
+            (Mode::SimpleIo, true),
+            (Mode::Ufp, true),
+            (Mode::Flash, true),
+        ] {
+            state.apply(Event::Connected {
+                device: device("1", 0x066E),
+                mode,
+            });
+            let line = state.flash_check().phone_line;
+            assert_eq!(line.contains("will be switched"), !stays, "{line}");
+        }
         assert_eq!(state.command(Command::ConfirmFlash), None);
         assert_eq!(state.command(Command::StartFlash), None);
         assert!(state.flash.confirming);

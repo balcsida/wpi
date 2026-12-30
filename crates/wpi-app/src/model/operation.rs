@@ -589,15 +589,42 @@ impl<B: Bus> Operation<B> for FlashFfu {
             ),
         );
 
-        let info = match context.with_switching(|lumia, options| lumia.phone_info(options)) {
-            Ok(info) => info,
-            Err(error) => return failure(error.to_string()),
-        };
-        for line in info.log_lines(LogAudience::File) {
-            context.log(Severity::Info, line);
+        if let Err(error) = context.lumia().connect() {
+            return failure(error.to_string());
+        }
+        let phone_platform;
+        let mut looks_unlocked = false;
+        match context.lumia().phone_mut() {
+            // The phone takes the image in this mode, which tells nothing
+            // about its boot loader. After a flash that was cut off it may
+            // not answer until the next one starts.
+            Some(Phone::SimpleIo(phone)) => {
+                phone_platform = phone.id().ok().map(|id| id.friendly_name);
+            }
+            // Here it takes the image too.
+            Some(Phone::Ufp(phone)) => match phone.phone_info() {
+                Ok(info) => {
+                    looks_unlocked = !info.uefi_secure_boot_enabled;
+                    phone_platform = info.platform_id.clone();
+                }
+                Err(error) => return failure(error.to_string()),
+            },
+            _ => {
+                let info = match context.with_switching(|lumia, options| lumia.phone_info(options))
+                {
+                    Ok(info) => info,
+                    Err(error) => return failure(error.to_string()),
+                };
+                for line in info.log_lines(LogAudience::File) {
+                    context.log(Severity::Info, line);
+                }
+                looks_unlocked =
+                    info.flash_app_protocol_version_major >= 2 && !info.uefi_secure_boot_enabled;
+                phone_platform = info.platform_id;
+            }
         }
 
-        match ffu::fit(&image_platform, info.platform_id.as_deref()) {
+        match ffu::fit(&image_platform, phone_platform.as_deref()) {
             Fit::Fits => {}
             Fit::Unknown => context.log(
                 Severity::Warning,
@@ -619,7 +646,7 @@ impl<B: Bus> Operation<B> for FlashFfu {
         // table back on a phone with boot loader spec B that looks unlocked
         // (`FlashFFUTask`). No library has that step on its own; the
         // Restore bootloader page does the whole restore.
-        if info.flash_app_protocol_version_major >= 2 && !info.uefi_secure_boot_enabled {
+        if looks_unlocked {
             if !self.anyway {
                 return failure(UNLOCKED_REFUSAL.to_owned());
             }

@@ -10,6 +10,7 @@ use wpi_core::Mode;
 
 use super::glossary::Term;
 use super::info::SILENT_PHONE_ADVICE;
+use super::modes::Target;
 use super::prefs::UiMode;
 use super::state::{Activity, AppState, Command, Connection, Screen};
 use super::{FileChoice, PageCommand};
@@ -254,6 +255,18 @@ pub fn connect_help() -> Vec<String> {
     lines
 }
 
+/// What Home says to do with a phone whose boot loader only takes an image:
+/// SimpleIO mode and the flashing platform (UFP).
+pub const TAKES_AN_IMAGE_HELP: [&str; 2] = [
+    "The stock FFU file of the phone can be flashed in this mode: use the Flash page. The phone \
+     is not switched to another mode for that.",
+    "The unlock and the restore of the boot loader do not start from this mode. Start Windows \
+     on the phone first.",
+];
+
+/// What a task on Home says when the phone has to start Windows before it.
+pub const START_WINDOWS_FIRST: &str = "Start Windows on the phone first.";
+
 /// The mode of the phone in a few plain words, after "The phone is".
 pub fn mode_in_words(mode: Mode) -> &'static str {
     match mode {
@@ -376,12 +389,27 @@ impl AppState {
                         }
                     }
                 }
+                if self.no_way_to(Mode::Flash).is_some() {
+                    card.help
+                        .extend(TAKES_AN_IMAGE_HELP.iter().map(|line| (*line).to_owned()));
+                    card.buttons
+                        .push(Button::go("Flash page...", Screen::Flash));
+                    card.buttons.push(
+                        Button::command(
+                            "Start Windows",
+                            Command::Switch(Target::Mode(Mode::Normal)),
+                        )
+                        .enabled_if(self.can_start()),
+                    );
+                }
             }
         }
         card
     }
 
-    fn task_status(&self, needs_phone: bool) -> (String, bool) {
+    /// Whether a task can start now, or what is missing. `starts_in` is the
+    /// mode it first switches the phone to.
+    fn task_status(&self, needs_phone: bool, starts_in: Mode) -> (String, bool) {
         if matches!(self.activity, Activity::Busy(_)) {
             return (
                 "Another task is running. Wait until it has ended.".to_owned(),
@@ -391,6 +419,9 @@ impl AppState {
         if needs_phone && self.mode().is_none() {
             return ("Connect a phone first.".to_owned(), false);
         }
+        if self.no_way_to(starts_in).is_some() {
+            return (START_WINDOWS_FIRST.to_owned(), false);
+        }
         ("Can start now.".to_owned(), true)
     }
 
@@ -398,7 +429,7 @@ impl AppState {
     pub fn home_page(&self) -> HomePage {
         let mut tasks = Vec::new();
 
-        let (mut status, ready) = self.task_status(true);
+        let (mut status, ready) = self.task_status(true, Mode::Flash);
         if ready {
             status = match &self.unlock.facts {
                 Some(facts) if facts.unlock_stopped => {
@@ -420,7 +451,7 @@ impl AppState {
             button: Button::go("Unlock...", Screen::UnlockAssistant),
         });
 
-        let (status, ready) = self.task_status(true);
+        let (status, ready) = self.task_status(true, Mode::Flash);
         tasks.push(TaskCard {
             title: "Restore the boot loader",
             explanation: "Puts the original boot loader back after an unlock, so that the phone \
@@ -431,7 +462,7 @@ impl AppState {
             button: Button::go("Restore...", Screen::RestoreAssistant),
         });
 
-        let (mut status, ready) = self.task_status(true);
+        let (mut status, ready) = self.task_status(true, Mode::MassStorage);
         if ready {
             status = "Can start now. A full backup needs an unlocked boot loader.".to_owned();
         }

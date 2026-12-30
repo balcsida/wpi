@@ -9,11 +9,21 @@
 //! Copyright (c) 2026 The DuoWOA authors, MIT licensed.
 //!
 //! The original sets no time limits and says itself that it is not finished.
-//! Where it goes on with half an answer, this crate returns an error.
+//! Where it goes on with half an answer, this crate returns an error. What it
+//! doesn't have was taken from the behaviour of Microsoft's own library for
+//! this protocol, `FFUComponents.dll`.
+
+use std::io;
+use std::time::Duration;
 
 use wpi_bytes::text::utf16le_bytes;
 use wpi_bytes::{Guid, le, slice};
 use wpi_transport::{Transport, TransportError};
+
+mod flash;
+mod wim;
+
+pub use flash::FlashError;
 
 /// `bmRequestType` of the control transfer that opens the conversation: a
 /// class request to the interface.
@@ -183,7 +193,7 @@ pub enum Error {
     #[error("the phone does not know the command {0:?}")]
     CommandNotAvailable(SioOpcode),
     /// The phone did the command and reports that it failed.
-    #[error("the phone could not {operation}, its status is {status}")]
+    #[error("the phone could not {operation}, its status is {status:#010X}")]
     Status {
         /// What was asked of the phone.
         operation: &'static str,
@@ -201,6 +211,34 @@ pub enum Error {
     /// The caller asked for something that cannot be sent. Nothing was sent.
     #[error("{0}")]
     InvalidArgument(&'static str),
+    /// The phone gave up a transfer.
+    #[error("the phone gave up: {0}")]
+    Flash(FlashError),
+    /// The phone wants the packet with this number again and again.
+    #[error("the phone refuses packet {0} of the image")]
+    PacketRefused(u32),
+    /// The phone is in the middle of a transfer that somebody else started.
+    #[error("the phone is in the middle of a transfer and does not end it")]
+    TransferGoesOn,
+    /// The connection broke, and the one that took its place leads to another
+    /// phone.
+    #[error("the connection broke, and another phone took the place of this one")]
+    OtherPhone,
+    /// The connection broke, and the phone says that it has something else
+    /// than what it was sent.
+    #[error("the connection broke after {sent} bytes, but the phone says that it has {reported}")]
+    WrongPosition {
+        /// Number of bytes that the phone had taken before.
+        sent: u64,
+        /// Number of bytes that the phone says it has.
+        reported: i64,
+    },
+    /// The image to flash is damaged or cannot be read.
+    #[error(transparent)]
+    Ffu(#[from] wpi_ffu::Error),
+    /// The data to send could not be read.
+    #[error("cannot read the file to send: {0}")]
+    Io(#[from] io::Error),
 }
 
 /// The two endpoints of a device that the conversation runs over.
@@ -408,6 +446,8 @@ fn disk_range(disk_offset: u64, count: usize) -> [u8; 16] {
 pub struct SimpleIo<T> {
     transport: T,
     cached_id: Option<DeviceId>,
+    /// How long the phone is left alone after its pipes were cleared.
+    junk_pause: Duration,
 }
 
 impl<T: Transport> SimpleIo<T> {
@@ -419,14 +459,21 @@ impl<T: Transport> SimpleIo<T> {
     /// The original sets no time limits, and neither does this. The caller
     /// should set limits on the connection, or a phone that stays silent
     /// blocks a read forever.
-    pub fn new(mut transport: T) -> Result<Self, Error> {
-        transport
-            .control_out(LINE_STATE_REQUEST_TYPE, SET_CONTROL_LINE_STATE, 1, 0, &[])
-            .map_err(Error::BadConnection)?;
-        Ok(Self {
+    pub fn new(transport: T) -> Result<Self, Error> {
+        let mut phone = Self {
             transport,
             cached_id: None,
-        })
+            junk_pause: flash::JUNK_PAUSE,
+        };
+        phone.say_hello()?;
+        Ok(phone)
+    }
+
+    /// Makes the control transfer that opens the conversation.
+    fn say_hello(&mut self) -> Result<(), Error> {
+        self.transport
+            .control_out(LINE_STATE_REQUEST_TYPE, SET_CONTROL_LINE_STATE, 1, 0, &[])
+            .map_err(Error::BadConnection)
     }
 
     /// Gives the connection back.
@@ -500,16 +547,17 @@ impl<T: Transport> SimpleIo<T> {
     /// at the start afterwards.
     ///
     /// The phone is asked for its position. When that is not zero it is told
-    /// to skip; its log lines are read and thrown away, and when it then
-    /// reports an error it is asked for its position again.
+    /// to reset the transfer; its log lines are read and thrown away, and
+    /// when it then reports an error it is asked for its position again.
     pub fn end_transfer(&mut self) -> Result<bool, Error> {
         self.cached_id = None;
         if self.id_v2()?.position == 0 {
             return Ok(true);
         }
 
-        // The original sends "skip" here, although it calls this command 8, which is "reset".
-        self.command(SioOpcode::Skip)?;
+        // The original sends "skip" here, which lets the phone boot, although
+        // it calls this command 8. Microsoft's own library sends "reset", 8.
+        self.command(SioOpcode::Reset)?;
         // One buffer for all reads, like the original: after an empty transfer
         // the first byte is still the one of the transfer before it.
         let mut buffer = vec![0u8; END_TRANSFER_BUFFER_SIZE];
@@ -529,12 +577,6 @@ impl<T: Transport> SimpleIo<T> {
             }
         }
         Ok(false)
-    }
-
-    /// Announces the transfer of a file. The original is not finished: it
-    /// sends the command and nothing of the file.
-    pub fn flash_data_file(&mut self) -> Result<(), Error> {
-        self.command(SioOpcode::File)
     }
 
     /// Restarts the phone. It does not answer.
@@ -563,6 +605,10 @@ impl<T: Transport> SimpleIo<T> {
     /// Reads from the disk, from the byte `disk_offset` on, until `buffer` is
     /// full. `transfer_size` is how many bytes are asked for with one read;
     /// take it from [`DiskInfo`].
+    ///
+    /// Phones with the MSM8960 chip send an empty transfer after a part that
+    /// ends with a full packet. Only the name of the platform tells, so call
+    /// [`id_v2`](Self::id_v2) before this.
     pub fn read_disk(
         &mut self,
         disk_offset: u64,
@@ -572,6 +618,11 @@ impl<T: Transport> SimpleIo<T> {
         if transfer_size == 0 {
             return Err(Error::InvalidArgument("the transfer size cannot be zero"));
         }
+        // From Microsoft's own library; the original doesn't know this.
+        let sends_empty_transfers = self
+            .cached_id
+            .as_ref()
+            .is_some_and(|id| id.friendly_name.contains(".MSM8960"));
         self.command(SioOpcode::ReadDisk)?;
         self.write(&disk_range(disk_offset, buffer.len()))?;
         for part in buffer.chunks_mut(transfer_size) {
@@ -579,6 +630,9 @@ impl<T: Transport> SimpleIo<T> {
             // The original does not look at the length and goes on with a part that is half filled.
             if length != part.len() {
                 return Err(Error::BadAnswer);
+            }
+            if sends_empty_transfers && length.is_multiple_of(PACKET_SIZE) {
+                self.read(1)?;
             }
         }
         Ok(())
@@ -648,7 +702,8 @@ impl<T: Transport> SimpleIo<T> {
     }
 
     /// Asks for the version of the phone and returns the answer as it is.
-    /// The original only prints it.
+    /// The original only prints it. The newer boot loader of a Lumia 640 did
+    /// not answer, and for it that is a command that failed.
     pub fn device_version(&mut self) -> Result<Vec<u8>, Error> {
         self.execute_raw(&[u8::from(SioOpcode::DeviceVersion)])
     }
