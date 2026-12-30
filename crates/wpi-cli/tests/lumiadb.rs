@@ -6,6 +6,7 @@ use std::process::Command;
 fn help(args: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_wpi"))
         .args(args)
+        .env("WPI_NO_SHARING", "1")
         .arg("--help")
         .output()
         .expect("the wpi binary runs");

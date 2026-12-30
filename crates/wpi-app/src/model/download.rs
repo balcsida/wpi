@@ -36,8 +36,9 @@ use wpi_lumiadb::http::{self, ByteRange, Head, HttpClient, Limits, Response, Ure
 use wpi_lumiadb::search::{self, FoundFile, FoundKind, Search};
 use wpi_lumiadb::{Error, donor, partial, store};
 use wpi_repo::emergency::EmergencyImport;
-use wpi_repo::settings::{FileSettings, MemorySettings, SettingsStore};
+use wpi_repo::settings::{FileSettings, MemorySettings, SettingsStore, shares_flash_results};
 use wpi_repo::shared::HttpExchange;
+use wpi_unlock::SharedSettings;
 
 use super::env::Environment;
 use super::event::{Event, Severity};
@@ -816,7 +817,7 @@ impl HttpClient for NoNetwork {
 /// Where the choice of the download folder is kept, and the folder that is
 /// used while none was chosen.
 struct Folders {
-    store: Mutex<Box<dyn SettingsStore + Send>>,
+    store: SharedSettings,
     default: PathBuf,
 }
 
@@ -861,7 +862,7 @@ impl Downloads {
             hosts: Hosts::default(),
             catalog: Arc::default(),
             folders: Arc::new(Folders {
-                store: Mutex::new(store),
+                store: Arc::new(Mutex::new(store)),
                 default,
             }),
             service: Some(client),
@@ -877,7 +878,7 @@ impl Downloads {
             hosts,
             catalog: Arc::default(),
             folders: Arc::new(Folders {
-                store: Mutex::new(Box::new(MemorySettings::default())),
+                store: Arc::new(Mutex::new(Box::new(MemorySettings::default()))),
                 default: folder.into(),
             }),
             service: None,
@@ -899,9 +900,7 @@ impl Downloads {
     /// Whether how custom flashes go is shared: on until the user turns it
     /// off. Settings that cannot be read may hold a no, so they count as one.
     pub fn share_flash_results(&self) -> bool {
-        self.store()
-            .share_flash_results()
-            .is_ok_and(|answer| answer != Some(false))
+        shares_flash_results(&**self.store()).unwrap_or(false)
     }
 
     /// Stores whether the user wants to share how custom flashes go.
@@ -928,6 +927,10 @@ impl Downloads {
     /// The addresses of the catalog and of the files.
     pub fn hosts(&self) -> &Hosts {
         &self.hosts
+    }
+
+    pub(crate) fn settings(&self) -> SharedSettings {
+        self.folders.store.clone()
     }
 
     pub(crate) fn store(&self) -> MutexGuard<'_, Box<dyn SettingsStore + Send>> {

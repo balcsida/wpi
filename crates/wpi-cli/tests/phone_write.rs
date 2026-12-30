@@ -30,6 +30,9 @@ const PHONES: &str = "WPI_WRITE_PHONES";
 const FIRMWARE: &str = "WPI_PHONE_TESTS_FIRMWARE";
 const DRY_RUN: &str = "WPI_WRITE_DRY_RUN";
 
+/// Keeps `wpi` away from the service of the shared flashing profiles.
+const NO_SHARING: &str = "WPI_NO_SHARING=1";
+
 /// The names of the steps are published with the result.
 const READ: &str = "read the phone";
 const SAVE_FIRST: &str = "save the provisioning of an unlocked phone";
@@ -931,9 +934,35 @@ fn run_shown(
     }
 }
 
+/// `wpi` with the settings in `home`, with `sudo` as root. It never looks up or
+/// reports a flashing profile.
+fn wpi_command(home: &Path, root: bool) -> Command {
+    let mut command = if root {
+        let mut home_is = std::ffi::OsString::from("HOME=");
+        home_is.push(home);
+        let mut command = Command::new("sudo");
+        // sudo passes on only the variables on its own command line.
+        command.arg("-n").arg(home_is).arg(NO_SHARING).arg(WPI);
+        command
+    } else {
+        Command::new(WPI)
+    };
+    command
+        .env("WPI_NO_SHARING", "1")
+        .env("ALLUSERSPROFILE", home)
+        .env("APPDATA", home.join("AppData"))
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_DATA_HOME", home.join("data"));
+    command
+}
+
 /// `wpi devices`: lists what the system knows, and sends nothing to a phone.
 fn devices() -> String {
-    let output = Command::new(WPI).arg("devices").output();
+    let output = Command::new(WPI)
+        .arg("devices")
+        .env("WPI_NO_SHARING", "1")
+        .output();
     output.map_or_else(
         |_| String::new(),
         |output| String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -1000,22 +1029,8 @@ impl Runner<'_> {
             if root { "sudo " } else { "" },
             typed(args)
         ));
-        let mut command = if root {
-            let mut home = std::ffi::OsString::from("HOME=");
-            home.push(self.home);
-            let mut command = Command::new("sudo");
-            command.arg("-n").arg(home).arg(WPI);
-            command
-        } else {
-            Command::new(WPI)
-        };
-        command
-            .args(args)
-            .env("ALLUSERSPROFILE", self.home)
-            .env("APPDATA", self.home.join("AppData"))
-            .env("HOME", self.home)
-            .env("XDG_CONFIG_HOME", self.home.join("config"))
-            .env("XDG_DATA_HOME", self.home.join("data"));
+        let mut command = wpi_command(self.home, root);
+        command.args(args);
         let start = Instant::now();
         let (status, output) = run_shown(&mut command, self.log, |line| self.show(line))?;
         self.say(&format!("  ({status}, {:.0?})", start.elapsed()));
@@ -1145,7 +1160,9 @@ impl Runner<'_> {
         };
         let home = format!("HOME={}", text_of(self.home)?);
         // Root has to see the settings of this run, which have an image.
-        if !sudo(&[&home, WPI, "list-repository"]).is_some_and(|list| list.contains("FFU 0:")) {
+        if !sudo(&[&home, NO_SHARING, WPI, "list-repository"])
+            .is_some_and(|list| list.contains("FFU 0:"))
+        {
             return Err(format!(
                 "The commands that open the disk of the phone have to run as root, without a \
                  password. Run\n  sudo visudo -f /etc/sudoers.d/wpi-phone-tests\nand write this \
@@ -1875,7 +1892,12 @@ mod tests {
                 };
                 // `--help` wins over everything else, so nothing runs; wrong
                 // options before it are still refused.
-                let output = Command::new(WPI).args(args).arg("--help").output().unwrap();
+                let output = Command::new(WPI)
+                    .args(args)
+                    .arg("--help")
+                    .env("WPI_NO_SHARING", "1")
+                    .output()
+                    .unwrap();
                 assert!(output.status.success(), "{args:?}");
                 let shown = String::from_utf8_lossy(&output.stdout).into_owned();
                 for option in args.iter().filter(|arg| arg.starts_with("--")) {
@@ -2059,6 +2081,22 @@ mod tests {
     }
 
     #[test]
+    fn no_command_asks_or_tells_the_shared_profiles() {
+        let home = tempfile::tempdir().unwrap();
+        let root = wpi_command(home.path(), true);
+        let args: Vec<_> = root.get_args().collect();
+        let program = args.iter().position(|arg| *arg == WPI).unwrap();
+        let named = args[..program].iter().any(|arg| *arg == NO_SHARING);
+        let mut user = wpi_command(home.path(), false);
+        let output = user.arg("sharing").output().unwrap();
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(
+            named && said.contains("WPI_NO_SHARING is set"),
+            "{args:?}\n{said}"
+        );
+    }
+
+    #[test]
     fn a_command_is_shown_collected_and_kept() {
         let folder = tempfile::tempdir().unwrap();
         let log = folder.path().join("log");
@@ -2066,7 +2104,9 @@ mod tests {
         let shown = std::cell::RefCell::new(Vec::new());
         let run = |args: &[&str]| {
             let show = |line: &str| shown.borrow_mut().push(line.to_owned());
-            run_shown(Command::new(WPI).args(args), &log, show).unwrap()
+            let mut command = Command::new(WPI);
+            command.args(args).env("WPI_NO_SHARING", "1");
+            run_shown(&mut command, &log, show).unwrap()
         };
         let (status, output) = run(&["show-ffu", "no-such-file.ffu"]);
         assert!(!status.success());

@@ -22,6 +22,7 @@ mod flow;
 mod hooks;
 mod host;
 mod operations;
+mod sharing;
 mod store;
 mod tracker;
 
@@ -35,6 +36,7 @@ pub use host::{Activity, Event, Host, Limits, MANUAL_RESET_HOW, ManualReset, Qui
 pub use operations::{
     FindProfileOutcome, nv_backup_layout, secure_boot_policy, secure_boot_policy_spec_a,
 };
+pub use sharing::{APP_VERSION, REPORT_SENDS, SharedSettings, Sharing};
 pub use store::{
     AttemptReport, ConfigStore, KnownFfu, KnownProgrammer, KnownTestModePackage, MemoryStore,
     PhoneIdentity, ProfileSharing, ProfileStore, SavedProfile, SharedLookup, profile_of,

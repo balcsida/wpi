@@ -11,6 +11,7 @@ use wpi_bytes::{Guid, le, text};
 fn wpi(args: &[&std::ffi::OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_wpi"))
         .args(args)
+        .env("WPI_NO_SHARING", "1")
         .output()
         .expect("the wpi binary runs")
 }

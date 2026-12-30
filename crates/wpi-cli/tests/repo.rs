@@ -1,5 +1,6 @@
 //! The repository commands, run as the built `wpi` binary against a settings
-//! file in a temporary folder.
+//! file in a temporary folder. The command `sharing` is here too, with the
+//! other file of that folder.
 //!
 //! With `WPI_ORACLE_DIR`, the scenarios that the suite of `wpi-repo`
 //! recorded with the original are replayed through the commands: each step
@@ -9,8 +10,9 @@
 //! and emergency files that some steps name are only read.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
+use wpi_repo::settings::{FileSettings, SettingsStore};
 use wpi_test_oracle::{Oracle, Value, list, text};
 
 /// A settings folder of its own, given to the binary through the variables
@@ -42,17 +44,32 @@ impl Settings {
         }
     }
 
-    fn wpi(&self, args: &[&str]) -> Output {
+    /// The file with the choice about sharing, which the apps use too.
+    fn choice(&self) -> PathBuf {
+        if cfg!(windows) {
+            let data = self.folder.path().join("AppData");
+            data.join("WPInternals").join("settings.json")
+        } else {
+            self.config().with_file_name("settings.json")
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let root = self.folder.path();
-        Command::new(env!("CARGO_BIN_EXE_wpi"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_wpi"));
+        command
             .args(args)
+            .env("WPI_NO_SHARING", "1")
             .env("ALLUSERSPROFILE", root)
             .env("APPDATA", root.join("AppData"))
             .env("HOME", root)
             .env("XDG_CONFIG_HOME", root.join("config"))
-            .env("XDG_DATA_HOME", root.join("data"))
-            .output()
-            .expect("the wpi binary runs")
+            .env("XDG_DATA_HOME", root.join("data"));
+        command
+    }
+
+    fn wpi(&self, args: &[&str]) -> Output {
+        self.command(args).output().expect("the wpi binary runs")
     }
 }
 
@@ -65,6 +82,94 @@ fn stdout(output: &Output) -> Vec<String> {
 
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn sharing_is_one_setting_for_the_apps_and_the_command_line() {
+    let settings = Settings::new();
+    let says = |args: &[&str], what: &str| {
+        let output = settings.wpi(args);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let lines = stdout(&output);
+        assert!(lines[0].starts_with(what), "{args:?}: {lines:?}");
+    };
+
+    // On without an answer, and looking does not store one.
+    says(&["sharing"], "Sharing is on:");
+    assert!(!settings.choice().exists());
+
+    // The "no" of `wpi` is what the apps read.
+    says(&["sharing", "off"], "Sharing is off:");
+    let stored = FileSettings::new(settings.choice());
+    assert_eq!(stored.share_flash_results().unwrap(), Some(false));
+    says(&["sharing"], "Sharing is off:");
+
+    // And what an app stores is what `wpi` shows.
+    FileSettings::new(settings.choice())
+        .set_share_flash_results(Some(true))
+        .unwrap();
+    says(&["sharing"], "Sharing is on:");
+    says(&["sharing", "off"], "Sharing is off:");
+    says(&["sharing", "on"], "Sharing is on:");
+    assert_eq!(stored.share_flash_results().unwrap(), Some(true));
+}
+
+/// The question before a flash gets no answer here, so `wpi` ends before it
+/// looks for a phone. The socket and the proxy lead nowhere, in case it ever
+/// goes on.
+#[test]
+fn sharing_is_announced_before_the_question() {
+    let settings = Settings::new();
+    let list = settings.folder.path().join("gpt.xml");
+    std::fs::write(&list, "<Partitions/>").unwrap();
+    let list = list.to_str().unwrap();
+    let announced = |off_for_this_run: bool| {
+        let mut command = settings.command(&["restore-gpt", list, "--socket", "none"]);
+        if !off_for_this_run {
+            command.env_remove("WPI_NO_SHARING");
+        }
+        let output = command
+            .env("ALL_PROXY", "http://127.0.0.1:9")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(stderr(&output).contains("nothing was written"));
+        let lines = stdout(&output);
+        assert!(lines.last().unwrap().starts_with("Continue?"), "{lines:?}");
+        lines
+            .iter()
+            .filter(|line| line.contains("`wpi sharing off`"))
+            .count()
+    };
+
+    assert_eq!(announced(false), 1);
+    assert_eq!(announced(true), 0);
+    settings.wpi(&["sharing", "off"]);
+    assert_eq!(announced(false), 0);
+}
+
+#[test]
+fn sharing_that_cannot_be_read_is_an_error() {
+    let settings = Settings::new();
+    std::fs::create_dir_all(settings.choice().parent().unwrap()).unwrap();
+    std::fs::write(settings.choice(), "{\"shareFlashResults\": false").unwrap();
+    for args in [&["sharing"][..], &["sharing", "on"]] {
+        let output = settings.wpi(args);
+        assert!(!output.status.success(), "{args:?}: {:?}", stdout(&output));
+    }
+    assert!(stderr(&settings.wpi(&["sharing"])).contains("no report is sent"));
+}
+
+#[test]
+fn the_help_of_sharing_says_what_is_sent() {
+    let output = Settings::new().wpi(&["sharing", "--help"]);
+    let help = stdout(&output).join(" ");
+    for part in wpi_unlock::REPORT_SENDS {
+        assert!(help.contains(part), "no {part}\n{help}");
+    }
+    assert!(help.contains("To look up a profile, also when sharing is off"));
 }
 
 #[test]

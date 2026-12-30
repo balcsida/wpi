@@ -497,12 +497,12 @@ impl Environment {
 
     /// The settings as a store for the flows of `wpi-unlock`, which also
     /// looks up shared flashing profiles, and reports how a flash went unless
-    /// the user turned that off (see [`Sharing`](super::sharing::Sharing)).
+    /// the user turned that off (see [`Sharing`](wpi_unlock::Sharing)).
     /// Give it back with [`Settings::keep`] afterwards.
     pub fn store(&self) -> ConfigStore {
         self.settings
             .store()
-            .with_sharing(Arc::new(super::sharing::Sharing::of(&self.downloads)))
+            .with_sharing(Arc::new(super::sharing::of(&self.downloads)))
     }
 
     /// The same computer, with another [`DiskRetry`].

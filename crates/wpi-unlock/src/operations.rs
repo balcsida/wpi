@@ -391,7 +391,7 @@ impl Flasher<'_> {
             };
             if self
                 .store()
-                .profile(&identity, ffu_firmware.as_deref())
+                .own_profile(&identity, ffu_firmware.as_deref())
                 .is_some()
             {
                 self.log("Flashing Profile already present for this phone");

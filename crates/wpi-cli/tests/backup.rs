@@ -62,6 +62,7 @@ fn partition<'a>(disk: &'a [u8], gpt: &Gpt, name: &str) -> &'a [u8] {
 fn wpi(args: &[&str], input: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_wpi"))
         .args(args)
+        .env("WPI_NO_SHARING", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

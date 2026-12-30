@@ -76,6 +76,12 @@ pub fn choose_download_folder(
     Ok(chosen.to_owned())
 }
 
+/// Whether how custom flashes go is shared: on until the user turns it off.
+/// Settings that cannot be read may hold a no, so an error must count as one.
+pub fn shares_flash_results(store: &dyn SettingsStore) -> Result<bool> {
+    Ok(store.share_flash_results()? != Some(false))
+}
+
 /// Whether a text has the form of an install ID: a UUID as five groups of
 /// hexadecimal digits with hyphens between them. This is the form that the
 /// shared profile service asks for.

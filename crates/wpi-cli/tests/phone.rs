@@ -76,13 +76,15 @@ fn about(devices: &str, socket: &str) -> String {
         .collect()
 }
 
-/// Runs `wpi` with the settings in `home`, and gives its standard output when
-/// it succeeds within `limit`.
+/// Runs `wpi` with the settings in `home` and without the service of the
+/// shared flashing profiles, and gives its standard output when it succeeds
+/// within `limit`.
 fn run(home: &Path, log: &Path, step_name: &str, args: &[&str], limit: Duration) -> String {
     println!("{step_name}: wpi {}", args.join(" "));
     let start = Instant::now();
     let mut child = Command::new(env!("CARGO_BIN_EXE_wpi"))
         .args(args)
+        .env("WPI_NO_SHARING", "1")
         .env("ALLUSERSPROFILE", home)
         .env("APPDATA", home.join("AppData"))
         .env("HOME", home)
@@ -204,6 +206,15 @@ fn tour(phone: &PluggedIn) {
     std::mem::forget(guard);
     tour.report.passed();
     println!("Log: {}", tour.log.display());
+}
+
+#[test]
+fn a_tour_never_asks_or_tells_the_shared_profiles() {
+    let home = tempfile::tempdir().unwrap();
+    let log = home.path().join("log");
+    fs::write(&log, "").unwrap();
+    let output = run(home.path(), &log, "sharing", &["sharing"], SHORT);
+    assert!(output.contains("WPI_NO_SHARING is set"), "{output}");
 }
 
 #[test]

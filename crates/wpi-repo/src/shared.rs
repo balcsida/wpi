@@ -278,7 +278,7 @@ impl<H: HttpExchange> SharedProfiles<H> {
         settings: &mut dyn SettingsStore,
         report: &FlashReport<'_>,
     ) -> Result<bool> {
-        if settings.share_flash_results()? == Some(false) {
+        if !settings::shares_flash_results(settings)? {
             return Ok(false);
         }
         let install_id = settings::install_id(settings)?;
