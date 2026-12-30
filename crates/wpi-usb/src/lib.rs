@@ -37,6 +37,8 @@ pub mod mode;
 pub mod msos;
 #[cfg(windows)]
 mod serial;
+#[cfg(windows)]
+pub mod volumes;
 mod wait;
 
 use std::time::Duration;
