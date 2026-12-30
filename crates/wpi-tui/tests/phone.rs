@@ -21,9 +21,16 @@ use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use app::{App, BOOT, FLASH, NORMAL, READ, Screen, TO_FLASH, TO_NORMAL, settle};
+use app::{App, BOOT, READ, Screen, settle};
 use tui_test::Operation;
 use wpi_phone_report::{PluggedIn, Report, each_phone};
+
+const NORMAL: &str = "The phone is in Normal (Windows Phone OS) mode.";
+const FLASH: &str = "The phone is in Flash mode.";
+/// A button has its brackets only while it can be pressed, which is after the
+/// operation that runs.
+const TO_NORMAL: &str = "[ Switch to Normal-mode ]";
+const TO_FLASH: &str = "[ Switch to Flash-mode ]";
 
 /// The title of the only result that the tour expects.
 const SAVED: &str = "Partition table saved";

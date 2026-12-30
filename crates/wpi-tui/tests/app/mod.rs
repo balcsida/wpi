@@ -24,13 +24,6 @@ pub const READ: Duration = Duration::from_secs(120);
 /// A phone may take up to 600 s to start Windows.
 pub const BOOT: Duration = Duration::from_secs(660);
 
-pub const NORMAL: &str = "The phone is in Normal (Windows Phone OS) mode.";
-pub const FLASH: &str = "The phone is in Flash mode.";
-/// A button has its brackets only while it can be pressed, which is after the
-/// operation that runs.
-pub const TO_NORMAL: &str = "[ Switch to Normal-mode ]";
-pub const TO_FLASH: &str = "[ Switch to Flash-mode ]";
-
 /// What the terminal shows.
 #[derive(PartialEq)]
 pub struct Screen {
