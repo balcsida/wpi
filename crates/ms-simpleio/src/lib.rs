@@ -500,16 +500,17 @@ impl<T: Transport> SimpleIo<T> {
     /// at the start afterwards.
     ///
     /// The phone is asked for its position. When that is not zero it is told
-    /// to skip; its log lines are read and thrown away, and when it then
-    /// reports an error it is asked for its position again.
+    /// to reset the transfer; its log lines are read and thrown away, and
+    /// when it then reports an error it is asked for its position again.
     pub fn end_transfer(&mut self) -> Result<bool, Error> {
         self.cached_id = None;
         if self.id_v2()?.position == 0 {
             return Ok(true);
         }
 
-        // The original sends "skip" here, although it calls this command 8, which is "reset".
-        self.command(SioOpcode::Skip)?;
+        // The original sends "skip" here, which lets the phone boot, although
+        // it calls this command 8. Microsoft's own library sends "reset", 8.
+        self.command(SioOpcode::Reset)?;
         // One buffer for all reads, like the original: after an empty transfer
         // the first byte is still the one of the transfer before it.
         let mut buffer = vec![0u8; END_TRANSFER_BUFFER_SIZE];

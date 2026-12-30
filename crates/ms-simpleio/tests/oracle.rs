@@ -2,13 +2,63 @@
 //! phone (suite `ms-simpleio` of `rust/tools/oracle/usb-oracle.ps1`) and
 //! compares what is sent and what comes out.
 
+use std::time::Duration;
+
 use ms_simpleio::{DeviceId, Error, SimpleIo, SioOpcode, select_pipes};
 use wpi_bytes::hex::encode_upper;
 use wpi_bytes::text::utf16le_bytes;
 use wpi_test_oracle::{Oracle, ReplayTransport, UsbScenario, Value, json, sha256};
 use wpi_transport::{Transport, TransportError};
 
-type Phone<'a> = SimpleIo<&'a mut ReplayTransport>;
+type Phone<'a> = SimpleIo<EndedWithReset<'a>>;
+
+/// The phone of the original, with one difference that is on purpose: the
+/// original ends a transfer with "skip", which lets the phone boot. This
+/// crate sends "reset", like Microsoft's own library. The original never
+/// sends that, so this cannot hide another difference.
+struct EndedWithReset<'a>(&'a mut ReplayTransport);
+
+impl Transport for EndedWithReset<'_> {
+    fn write(&mut self, data: &[u8]) -> Result<(), TransportError> {
+        if data == [u8::from(SioOpcode::Reset)] {
+            self.0.write(&[u8::from(SioOpcode::Skip)])
+        } else {
+            self.0.write(data)
+        }
+    }
+
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, TransportError> {
+        self.0.read(buffer)
+    }
+
+    fn set_timeouts(
+        &mut self,
+        read: Option<Duration>,
+        write: Option<Duration>,
+    ) -> Result<(), TransportError> {
+        self.0.set_timeouts(read, write)
+    }
+
+    fn flush_input(&mut self) -> Result<(), TransportError> {
+        self.0.flush_input()
+    }
+
+    fn reset_pipes(&mut self) -> Result<(), TransportError> {
+        self.0.reset_pipes()
+    }
+
+    fn control_out(
+        &mut self,
+        request_type: u8,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &[u8],
+    ) -> Result<(), TransportError> {
+        self.0
+            .control_out(request_type, request, value, index, data)
+    }
+}
 
 /// Size of the buffer that the original reads the servicing logs into.
 const LOG_BUFFER_SIZE: usize = 262_144;
@@ -320,7 +370,8 @@ fn conversations_match_the_original() {
         let mut transport = scenario.replay();
         match scenario.call.as_str() {
             "open" => {
-                SimpleIo::new(&mut transport).expect("the control transfer is taken");
+                SimpleIo::new(EndedWithReset(&mut transport))
+                    .expect("the control transfer is taken");
                 match (
                     select_pipes(&pipes_of(&scenario.args)),
                     &scenario.error_type,
@@ -357,7 +408,8 @@ fn conversations_match_the_original() {
                 );
                 assert_eq!(used["read_from"], json!([pipes.input]), "{}", scenario.name);
 
-                let mut phone = SimpleIo::new(&mut transport).expect("the control transfer");
+                let mut phone =
+                    SimpleIo::new(EndedWithReset(&mut transport)).expect("the control transfer");
                 let steps = scenario.args["steps"].as_array().expect("steps");
                 let outcomes = scenario.result["steps"].as_array().expect("outcomes");
                 assert_eq!(steps.len(), outcomes.len(), "{}", scenario.name);
@@ -378,7 +430,8 @@ fn conversations_match_the_original() {
             _ => {
                 assert_eq!(scenario.call, scenario.args["call"], "{}", scenario.name);
                 let recorded = transport.remaining();
-                let mut phone = SimpleIo::new(&mut transport).expect("the control transfer");
+                let mut phone =
+                    SimpleIo::new(EndedWithReset(&mut transport)).expect("the control transfer");
                 let got = run(&mut phone, &scenario.args);
                 check(
                     &scenario.name,

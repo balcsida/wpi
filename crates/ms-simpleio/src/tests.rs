@@ -300,7 +300,7 @@ fn ending_a_transfer_that_is_not_going_on_asks_only_for_the_id() {
 }
 
 #[test]
-fn ending_a_transfer_skips_and_reads_the_log_lines() {
+fn ending_a_transfer_resets_it_and_reads_the_log_lines() {
     let busy = id_answer(4096, 1, 0, 0, b"Fast");
     let mut phone = scripted([
         &fast_phone(),
@@ -315,7 +315,7 @@ fn ending_a_transfer_skips_and_reads_the_log_lines() {
     phone.id_v2().unwrap();
     assert!(phone.end_transfer().unwrap());
     let transport = phone.into_inner();
-    assert_eq!(transport.written(), [[1], [1], [7], [1]]);
+    assert_eq!(transport.written(), [[1], [1], [8], [1]]);
     assert_eq!(transport.unread(), 0);
     // The empty transfer leaves the log byte in the buffer, and the loop goes on.
     let reads = transport
