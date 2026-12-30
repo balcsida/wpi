@@ -564,6 +564,10 @@ impl<T: Transport> SimpleIo<T> {
     /// Reads from the disk, from the byte `disk_offset` on, until `buffer` is
     /// full. `transfer_size` is how many bytes are asked for with one read;
     /// take it from [`DiskInfo`].
+    ///
+    /// Phones with the MSM8960 chip send an empty transfer after a part that
+    /// ends with a full packet. Only the name of the platform tells, so call
+    /// [`id_v2`](Self::id_v2) before this.
     pub fn read_disk(
         &mut self,
         disk_offset: u64,
@@ -573,6 +577,11 @@ impl<T: Transport> SimpleIo<T> {
         if transfer_size == 0 {
             return Err(Error::InvalidArgument("the transfer size cannot be zero"));
         }
+        // From Microsoft's own library; the original doesn't know this.
+        let sends_empty_transfers = self
+            .cached_id
+            .as_ref()
+            .is_some_and(|id| id.friendly_name.contains(".MSM8960"));
         self.command(SioOpcode::ReadDisk)?;
         self.write(&disk_range(disk_offset, buffer.len()))?;
         for part in buffer.chunks_mut(transfer_size) {
@@ -580,6 +589,9 @@ impl<T: Transport> SimpleIo<T> {
             // The original does not look at the length and goes on with a part that is half filled.
             if length != part.len() {
                 return Err(Error::BadAnswer);
+            }
+            if sends_empty_transfers && length.is_multiple_of(PACKET_SIZE) {
+                self.read(1)?;
             }
         }
         Ok(())

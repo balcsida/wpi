@@ -429,6 +429,34 @@ fn the_disk_is_read_in_parts() {
 }
 
 #[test]
+fn phones_with_an_msm8960_send_an_empty_transfer_after_full_packets() {
+    let id = id_answer(0, 1, 0, 0, b"Nokia.MSM8960.P4301.1.0");
+    let data: Vec<u8> = (0..2500u32).map(|index| (index % 251) as u8).collect();
+    let mut phone = scripted([
+        &id,
+        &data[..1024],
+        &[],
+        &data[1024..2048],
+        &[],
+        &data[2048..],
+    ]);
+    phone.id_v2().unwrap();
+    let mut buffer = vec![0u8; 2500];
+    phone.read_disk(0, &mut buffer, 1024).unwrap();
+    assert_eq!(buffer, data);
+    // The last part ends in the middle of a packet, so nothing follows it.
+    assert_eq!(phone.into_inner().unread(), 0);
+
+    // Without the empty transfer the next answer would be out of step.
+    let mut silent = scripted([&id, &[0u8; 1024]]);
+    silent.id_v2().unwrap();
+    assert!(matches!(
+        silent.read_disk(0, &mut [0u8; 1024], 1024),
+        Err(Error::BadConnection(TransportError::Timeout))
+    ));
+}
+
+#[test]
 fn reading_nothing_from_the_disk_makes_no_read() {
     let mut phone = scripted([]);
     phone.read_disk(0, &mut [], 1024).unwrap();
