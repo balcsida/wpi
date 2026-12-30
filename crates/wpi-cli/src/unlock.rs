@@ -47,8 +47,8 @@ pub(crate) struct Volumes {
     /// Folder where the operating system mounted MainOS of the phone, like the drive letter
     /// that Windows gives it. EFIESP is taken from the folder EFIESP in it, when a patch needs
     /// it. Without it the volumes are read from the partitions of the disk, which cannot read
-    /// files that Windows stores compressed. No volume may be mounted then: on Windows and
-    /// macOS the tool unmounts them, on Linux you have to
+    /// files that Windows stores compressed with LZX. No volume may be mounted then: on
+    /// Windows and macOS the tool unmounts them, on Linux you have to
     #[arg(long, value_name = "FOLDER")]
     mounted: Option<PathBuf>,
 }
