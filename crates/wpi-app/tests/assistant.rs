@@ -13,7 +13,7 @@ use wpi_app::demo::firmware;
 use wpi_app::demo::{DEMO_PLATFORM, DemoConfig, DemoLumia, DemoMode};
 use wpi_app::model::assistant::{DISK_NEEDS_FULL_ACCESS, POINT_OF_NO_EASY_RETURN, RawAccess};
 use wpi_app::model::guide::{
-    FIND_ON_LUMIADB, START_WINDOWS_FIRST, mode_in_words, nav_label, navigation,
+    FIND_ON_LUMIADB, START_WINDOWS_FIRST, TAKES_AN_IMAGE_HELP, mode_in_words, nav_label, navigation,
 };
 use wpi_app::model::unlock::READING_TITLE;
 use wpi_app::model::{
@@ -313,6 +313,42 @@ fn home_tells_what_is_connected_and_what_can_start() {
             .lines
             .contains(&"The boot loader is locked.".to_owned())
     );
+    // Nothing more is said about a phone that every task can start with.
+    assert!(page.phone.help.is_empty());
+    assert!(page.phone.buttons.is_empty());
+}
+
+#[test]
+fn home_leads_a_phone_that_only_takes_an_image_to_the_flash_page() {
+    let to_windows = Command::Switch(Target::Mode(Mode::Normal));
+    for mode in [Mode::SimpleIo, Mode::Ufp] {
+        let mut state = with_lumia_in(mode);
+        let page = state.home_page();
+        assert_eq!(page.phone.help, TAKES_AN_IMAGE_HELP, "{mode:?}");
+        let buttons: Vec<(&str, &Does)> = page
+            .phone
+            .buttons
+            .iter()
+            .map(|button| (button.label.as_str(), &button.does))
+            .collect();
+        assert_eq!(
+            buttons,
+            [
+                (
+                    "Flash page...",
+                    &Does::Command(Command::Navigate(Screen::Flash))
+                ),
+                ("Start Windows", &Does::Command(to_windows.clone())),
+            ],
+            "{mode:?}"
+        );
+        // The button is one that the model takes.
+        assert_eq!(
+            state.command(to_windows.clone()),
+            Some(Request::Switch(Target::Mode(Mode::Normal))),
+            "{mode:?}"
+        );
+    }
 }
 
 #[test]
@@ -358,10 +394,16 @@ fn a_phone_that_cannot_go_to_flash_mode_is_sent_to_windows_first() {
                 .collect();
             assert_eq!(
                 buttons,
-                [(
-                    "Start Windows",
-                    &Does::Command(Command::Switch(Target::Mode(Mode::Normal)))
-                )],
+                [
+                    (
+                        "Start Windows",
+                        &Does::Command(Command::Switch(Target::Mode(Mode::Normal)))
+                    ),
+                    (
+                        "Flash page...",
+                        &Does::Command(Command::Navigate(Screen::Flash))
+                    ),
+                ],
                 "{mode:?}"
             );
             // The look at the phone waits for that, without the button that

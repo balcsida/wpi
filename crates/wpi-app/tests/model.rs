@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use wpi_app::demo::{DemoConfig, DemoLumia, DemoMode};
 use wpi_app::model::{
-    AppState, Command, Connection, Engine, Event, InfoPage, Request, Screen, Severity, Sink,
+    AppState, Command, Connection, Does, Engine, Event, InfoPage, Request, Screen, Severity, Sink,
     Target, Worker,
 };
 use wpi_core::Mode;
@@ -294,6 +294,44 @@ fn of_the_image() -> LumiaProfile {
     LumiaProfile {
         platform_id: "Nokia.MSM8226.P6036.1.2".to_owned(),
         ..LumiaProfile::default()
+    }
+}
+
+#[test]
+fn a_phone_that_only_takes_an_image_is_told_so_and_started_from_home() {
+    for mode in [Mode::SimpleIo, Mode::Ufp] {
+        let bus = bus();
+        plug_lumia(&bus, LumiaProfile::default(), mode);
+        let (mut engine, events) = engine(&bus);
+        engine.poll();
+        let found = take(&events);
+        let text = text_of(page(&found).unwrap());
+        assert!(text.contains("see the Flash page"), "{mode:?}:\n{text}");
+        let mut state = AppState::new(true);
+        for event in found {
+            state.apply(event);
+        }
+
+        let home = state.home_page();
+        let start = home
+            .phone
+            .buttons
+            .iter()
+            .find(|button| button.label == "Start Windows")
+            .unwrap_or_else(|| panic!("Home offers Windows in {mode:?}"));
+        let Does::Command(command) = start.does.clone() else {
+            panic!("the button gives a command");
+        };
+        let request = state.command(command).expect("the model takes it");
+        engine.handle(request);
+        for event in take(&events) {
+            state.apply(event);
+        }
+        assert_eq!(state.mode(), Some(Mode::Normal), "{mode:?}");
+        // From Windows every task has its way.
+        let home = state.home_page();
+        assert!(home.phone.buttons.is_empty(), "{mode:?}");
+        assert!(home.tasks[0].ready, "{mode:?}: {}", home.tasks[0].status);
     }
 }
 

@@ -10,6 +10,7 @@ use wpi_core::Mode;
 
 use super::glossary::Term;
 use super::info::SILENT_PHONE_ADVICE;
+use super::modes::Target;
 use super::prefs::UiMode;
 use super::state::{Activity, AppState, Command, Connection, Screen};
 use super::{FileChoice, PageCommand};
@@ -254,6 +255,15 @@ pub fn connect_help() -> Vec<String> {
     lines
 }
 
+/// What Home says to do with a phone whose boot loader only takes an image:
+/// SimpleIO mode and the flashing platform (UFP).
+pub const TAKES_AN_IMAGE_HELP: [&str; 2] = [
+    "The stock FFU file of the phone can be flashed in this mode: use the Flash page. The phone \
+     is not switched to another mode for that.",
+    "The unlock and the restore of the boot loader do not start from this mode. Start Windows \
+     on the phone first.",
+];
+
 /// What a task on Home says when the phone has to start Windows before it.
 pub const START_WINDOWS_FIRST: &str = "Start Windows on the phone first.";
 
@@ -378,6 +388,19 @@ impl AppState {
                             _ => {}
                         }
                     }
+                }
+                if self.no_way_to(Mode::Flash).is_some() {
+                    card.help
+                        .extend(TAKES_AN_IMAGE_HELP.iter().map(|line| (*line).to_owned()));
+                    card.buttons
+                        .push(Button::go("Flash page...", Screen::Flash));
+                    card.buttons.push(
+                        Button::command(
+                            "Start Windows",
+                            Command::Switch(Target::Mode(Mode::Normal)),
+                        )
+                        .enabled_if(self.can_start()),
+                    );
                 }
             }
         }

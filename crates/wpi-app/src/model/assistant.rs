@@ -499,7 +499,8 @@ impl AppState {
                 if self.no_way_to(wpi_core::Mode::Flash).is_some() {
                     line.explanation.push_str(
                         " This assistant does not start from that mode: start Windows on the \
-                         phone first.",
+                         phone first. If Windows does not start, flash the stock FFU file of \
+                         the phone on the Flash page, which works in this mode.",
                     );
                     line.buttons.push(
                         Button::command(
@@ -508,6 +509,8 @@ impl AppState {
                         )
                         .enabled_if(self.can_start()),
                     );
+                    line.buttons
+                        .push(Button::go("Flash page...", Screen::Flash));
                 } else {
                     line.state = LineState::Done;
                 }

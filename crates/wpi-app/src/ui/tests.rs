@@ -1217,6 +1217,38 @@ fn home_tells_about_the_phone_and_lists_the_tasks() {
         Command::UsePhone("USB 2".to_owned())
     );
 
+    // A phone whose boot loader only takes an image: what to do with it, and
+    // the two ways on.
+    let frame = shown("home-simple-io");
+    let phone = card(&frame, "phone");
+    let Item::Doc(help) = item(&phone.items, "help") else {
+        panic!("the help is a list");
+    };
+    let Block::Bullets { entries } = &help.blocks[0] else {
+        panic!("the help is a list with bullets");
+    };
+    assert_eq!(entries.len(), 2);
+    assert!(entries[0][0].text.contains("use the Flash page"));
+    assert_eq!(
+        command_of(&button(&frame, "Flash page...").action, None),
+        Command::Navigate(Screen::Flash)
+    );
+    let windows = button(&frame, "Start Windows");
+    assert!(windows.enabled);
+    assert_eq!(
+        command_of(&windows.action, None),
+        Command::Switch(Target::Mode(wpi_core::Mode::Normal))
+    );
+    let list = list_of(&card(&frame, "tasks").items, "tasks");
+    let status = text_of(&list.rows[0].items, "status");
+    assert_eq!(status.text, "Start Windows on the phone first.");
+    assert_eq!(status.role, TextRole::Hint);
+    assert!(
+        text_of(&list.rows[2].items, "status")
+            .text
+            .starts_with("Can start now.")
+    );
+
     // A phone that could not be opened: the reason, the help and a retry.
     let frame = shown("home-failed");
     assert!(says(
