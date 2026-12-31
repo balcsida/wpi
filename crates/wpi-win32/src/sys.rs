@@ -108,7 +108,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FlashWindowEx, GA_ROOT, GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
     GetClassNameW, GetClientRect, GetDlgCtrlID, GetMessageW, GetParent, GetScrollInfo,
     GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, HMENU, HWND_TOP, IDC_ARROW, IDI_APPLICATION, IsDialogMessageW, IsIconic,
+    GetWindowTextW, HICON, HMENU, HWND_TOP, IDC_ARROW, IDI_APPLICATION, IsDialogMessageW, IsIconic,
     IsWindow, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MB_ICONERROR, MB_OK, MINMAXINFO,
     MSG, MessageBoxW, NONCLIENTMETRICSW, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
     RegisterClassExW, SB_VERT, SCROLLINFO, SIF_ALL, SIF_PAGE, SIF_POS, SIF_RANGE, SIF_TRACKPOS,
@@ -205,6 +205,18 @@ fn instance() -> HINSTANCE {
     HINSTANCE(module.0)
 }
 
+/// The icon of the program, which the build puts into the exe as number 1.
+/// An exe without it, such as a test, gets the icon that Windows has for
+/// programs.
+fn app_icon() -> HICON {
+    // SAFETY: the name is the number of the resource, not a pointer that is
+    // read. The icon is shared and never freed.
+    let own = unsafe { LoadIconW(Some(instance()), PCWSTR(1 as *const u16)) };
+    // SAFETY: an icon of the system, which is shared and never freed.
+    own.or_else(|_| unsafe { LoadIconW(None, IDI_APPLICATION) })
+        .unwrap_or_default()
+}
+
 /// Sends a message whose parameters are plain numbers.
 fn send(window: Hwnd, message: u32, wparam: usize, lparam: isize) -> isize {
     // SAFETY: every caller in this module passes a message whose parameters
@@ -289,12 +301,14 @@ pub fn init() {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     // SAFETY: asks for a system cursor; no pointer is passed.
     let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
+    let icon = app_icon();
     for class in [Class::Main, Class::Popup, Class::Surface, Class::Viewport] {
         let description = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_DBLCLKS,
             lpfnWndProc: Some(window_proc),
             hInstance: instance(),
+            hIcon: icon,
             hCursor: cursor,
             lpszClassName: class.name(),
             ..Default::default()
@@ -2308,8 +2322,7 @@ pub fn tell_user(window: Hwnd, title: &str, text: &str) -> bool {
     let mut data = notification_icon(window);
     data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     data.uCallbackMessage = WM_NOTIFICATION;
-    // SAFETY: an icon of the system, which is shared and never freed.
-    data.hIcon = unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default();
+    data.hIcon = app_icon();
     data.szTip = fixed(title);
     // SAFETY: points at a local struct of the size it says.
     // The icon may still be there from the request before: then adding it
