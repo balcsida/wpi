@@ -7,7 +7,7 @@
   <summary>Unlock, flash and back up Nokia and Microsoft Lumia phones</summary>
   <description>
     <p>A Rust port of Windows Phone Internals. It unlocks the boot loader of Lumia phones, flashes firmware images, backs up the partitions and enables root access.</p>
-    <p>This is an early alpha. Only a few real phones were unlocked with it so far, and a bug can brick the phone. Do not use it on a phone you care about.</p>
+    <p>This is a beta. Only a few real phones were unlocked with it so far, and a bug can brick the phone. Do not use it on a phone you care about.</p>
   </description>
   <launchable type="desktop-id">io.github.balcsida.wpi.desktop</launchable>
   <url type="homepage">https://github.com/balcsida/wpi</url>

@@ -8,16 +8,17 @@ The goal is to have it running on Windows, Linux and macOS, with its parts usabl
 
 ![wpi-gtk on Linux showing the info of a Lumia 640 in normal mode, with the log below](docs/wpi-gtk.png)
 
-## This is very-very alpha at the moment
+## This is a beta
 
 Only four real phones were unlocked with it so far. Everything else was tested on simulated phones and on firmware image files only.
 
 | Phone | Bootloader | System | Interface | What ran |
 | --- | --- | --- | --- | --- |
-| Lumia 640 (RM-1077) | Spec B | Linux, Windows | `wpi`, on Windows also `wpi-tui` and `wpi-win32` | Unlock, relock, flash of a complete image, backup, mode switches |
-| Lumia 820 | Spec A | Windows | `wpi-win32` | Unlock |
+| Lumia 640 (RM-1077) | Spec B | Linux, Windows, macOS | `wpi`, on Windows also `wpi-tui` and `wpi-win32` | Unlock, relock, flash of a complete image, backup, mode switches |
+| Lumia 820 (RM-825) | Spec A | Windows, macOS | `wpi-win32`, on macOS `wpi-tui` | Unlock on Windows, relock on macOS |
 | Lumia 1520 (RM-937) | Spec B | macOS | `WPInternals.app` | Unlock, root access |
-| Lumia 550 (RM-1127) | Spec B | Linux | `wpi-gtk`, `wpi`, `wpi-tui` | Unlock, relock, flash of a complete image, backup, root access on and off, mode switches |
+| Lumia 550 (RM-1127) | Spec B | Linux, macOS | `wpi`, on Linux also `wpi-gtk` and `wpi-tui` | Unlock, relock, flash of a complete image, backup, root access on and off, mode switches |
+| Lumia 950 (RM-1104) | Spec B | macOS | `wpi` | Flash of a complete image, mode switches |
 
 If you try it on another phone, please [open an issue](https://github.com/balcsida/wpi/issues/new/choose) and tell how it went, also when it worked.
 
@@ -28,14 +29,15 @@ What I know is missing or untested:
 - The normal tests don't use USB. Only the tests on a real phone do, and you have to ask for them.
 - Windows 10 Mobile stores most of its system files compressed. The tool could not read these on the disk of the phone itself: on Linux the unlock of the Lumia 550 stopped at `ci.dll` for that, and root access at `ntoskrnl.exe`. Now it reads them and patches them in place. That ran on one real phone, a Lumia 550 (unlock, root access on and off and relock, from macOS; Windows started after each). Files that are compressed with LZX are still not read.
 - An unlock that stopped half way could not be finished on the Lumia 550: the phone did not get to mass storage mode again, not for a second unlock and not for the relock. The relock then left the patched `ci.dll` in place and Windows stopped with a blue screen. Flashing the complete image brought the phone back.
-- Relock of the older phones (Bootloader Spec A) never ran on a real phone.
+- The relock of an older phone (Bootloader Spec A) ran on one real phone, a Lumia 820 on macOS with `wpi-tui`. Two bugs stopped the first two runs before the flash, so it has not run in one go yet. The phone had to be restarted out of mass storage mode by hand, with volume down and power together.
 - When the relock can't put the patched files back, it stops before it flashes. The original goes on and says that the phone is relocked, and Windows may not start after that. This part of the relock was only tried on simulated phones.
 - Root access needs mass storage mode. An older phone (Bootloader Spec A) only has it when it was unlocked with an engineering SBL3. The original asks such a phone for mass storage mode anyway, and a Lumia 820 unlocked without one fell to emergency download mode from that. This tool stops before it asks.
 - The unlock, relock, root access and mode switching flows are ported from the source and tested on simulated phones. Only the parts under them (payloads, image patching, flashing, backup) were compared with what the original program produces.
 - The firmware download from LumiaDB is new. Emergency files, the parts of images that unlocking needs and complete images were downloaded from the real one.
 - In a virtual machine a phone that runs Windows may not answer. See "When it can't read your phone".
 - On macOS the unlock needs the disk of the phone in mass storage mode, and for that administrator rights and Full Disk Access. The tool checks both before it writes anything. The app asks for them; run `wpi` with `sudo`, in a terminal that has Full Disk Access.
-- On macOS the Lumia 1520 could not be switched out of mass storage mode by the app. Hold its power button for about 10 seconds instead, until it vibrates. Other phones with the same mass storage mode need that too. There is a new patch for it. A Lumia 640 with that patch restarted by itself on Linux and Windows. On macOS and on the Lumia 1520 it was never tried. See "Leaving mass storage mode".
+- On macOS the Lumia 1520 could not be switched out of mass storage mode by the app. Hold its power button for about 10 seconds instead, until it vibrates. Other phones with the same mass storage mode need that too. There is a new patch for it. A Lumia 640 with that patch restarted by itself on Linux, Windows and macOS, and a Lumia 550 on macOS. On the Lumia 1520 it was never tried. See "Leaving mass storage mode".
+- On macOS the unlock of a Lumia 950 did not work. In mass storage mode macOS got no disk from the phone, and after 30 seconds the phone left USB and stayed away until its power button was held. Flashing the complete image twice brought it back. This was tried once.
 - Flashing MMOS is not ported. The Patcher is not ported either.
 - Flashing an FFU image to a phone in Simple IO or Unified Flashing Platform (UFP) mode was tested on one real phone, an unlocked Lumia 640, and otherwise only on simulated phones. It took about 2 minutes in UFP mode and about 6 minutes in Simple IO mode. Afterwards the phone came back in flash mode. It started Windows after the same image was flashed once more there. The switch from UFP to mass storage mode ran on the same phone. It only works if the boot loader of the phone allows it, and only the power button got the phone out of mass storage mode again. Flashing in Simple IO mode works the way Microsoft's own library does it.
 - When the unlock assistant reads a phone in emergency download mode, a boot ROM that speaks Sahara (a Lumia 550 has one) is asked in Sahara for the hash of its root key, the serial number of its chip and its hardware ID. The original asks every phone in the older protocol there; a Lumia 550 took no more packets after that until it was restarted. The Sahara questions never ran on a phone.
