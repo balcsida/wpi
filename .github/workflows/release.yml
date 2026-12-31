@@ -16,9 +16,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The checks of every push, and those on Windows and macOS, which only run
-  # here. The build below waits for them, so a release gets no files when one
-  # of them fails.
+  # The checks of every push, and those on Windows and macOS, which a push
+  # does not run. The build below waits for them, so a release gets no files
+  # when one of them fails.
   checks:
     name: Checks
     # Started by hand this workflow only tries the build.

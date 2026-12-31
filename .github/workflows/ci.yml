@@ -6,6 +6,9 @@ on:
   pull_request:
   # The release workflow runs these checks on Windows and macOS as well.
   workflow_call:
+  # Started by hand it runs them on Windows and macOS too, to try them
+  # before a release.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -88,9 +91,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows and macOS only for a release. When the release workflow calls
-        # this one, the event is still its own.
-        os: ${{ fromJSON(github.event_name == 'release' && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        # Windows and macOS only for a release and when started by hand. When
+        # the release workflow calls this one, the event is still its own.
+        os: ${{ fromJSON((github.event_name == 'release' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v7
 
@@ -126,7 +129,7 @@ jobs:
 
   macos-app:
     name: macOS app
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
