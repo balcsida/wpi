@@ -1330,12 +1330,13 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
     fn restart_mass_storage(&mut self, text: &str, back: Mode) -> Result<Phone<B::Link>, Error> {
         let failure = self.send_reboot_packets()?;
         self.say(text);
+        let not_sent = failure.is_some();
         self.leave_mass_storage(failure)?;
         let phone = self.wait_arrival(back)?;
-        // A phone with only a disk can drop off the bus and be back a moment
-        // later. An eject to the connection from before did not reach it.
-        if phone.mode() != Mode::MassStorage || !self.session.device().is_some_and(has_only_a_disk)
-        {
+        // A phone can drop off the bus and be back a moment later. What went to
+        // the connection from before did not reach it; an eject cannot tell.
+        let ask_again = not_sent || self.session.device().is_some_and(has_only_a_disk);
+        if phone.mode() != Mode::MassStorage || !ask_again {
             return Ok(phone);
         }
         let failure = self.send_reboot_packets()?;
