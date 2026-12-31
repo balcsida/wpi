@@ -97,7 +97,7 @@ mod system {
 #[cfg(target_os = "macos")]
 mod system {
     use std::io;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
     use core_foundation::base::{CFType, TCFType};
@@ -111,6 +111,11 @@ mod system {
     /// How long a disk that a program still uses is tried again.
     const LIMIT: Duration = Duration::from_secs(10);
 
+    /// How long one call of a program may take. The slowest unmount of a disk
+    /// image took 9 seconds, a hung eject on a Lumia 820 minutes. This is
+    /// longer than [`LIMIT`], so a call that hangs is not repeated.
+    const CALL_LIMIT: Duration = Duration::from_secs(20);
+
     /// How long no volume may be mounted after the eject. The volumes of a
     /// Lumia 820 were mounted within 2 seconds after its disk was closed.
     const QUIET: Duration = Duration::from_secs(2);
@@ -121,6 +126,7 @@ mod system {
     /// it) nothing is mounted.
     pub(super) fn release_disk(phone: &nusb::DeviceInfo) -> io::Result<()> {
         let disk = || disk_name(phone.registry_entry_id());
+        let run = |program: &str, args: &[&str]| run(program, args, CALL_LIMIT);
         keep_ejected(disk, run, LIMIT, QUIET)
     }
 
@@ -157,9 +163,29 @@ mod system {
     }
 
     /// Runs a program and returns what it prints, or fails with what it
-    /// reports.
-    fn run(program: &str, args: &[&str]) -> io::Result<String> {
-        let output = Command::new(program).args(args).output()?;
+    /// reports. One that takes longer than `limit` is stopped.
+    pub(super) fn run(program: &str, args: &[&str], limit: Duration) -> io::Result<String> {
+        let start = Instant::now();
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        // shortcut: output that fills the pipe (64 KB, `mount` prints about 1)
+        // looks like a hang, read it meanwhile if a program prints that much.
+        while child.try_wait()?.is_none() {
+            if start.elapsed() >= limit {
+                // Not waited for: one that hangs in the system may not end.
+                child.kill()?;
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{program} did not end within {limit:?} and was stopped"),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let output = child.wait_with_output()?;
         if output.status.success() {
             return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
         }
@@ -360,9 +386,9 @@ mod tests {
 mod macos_tests {
     use std::cell::Cell;
     use std::io;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
-    use super::system::keep_ejected;
+    use super::system::{keep_ejected, run};
 
     const QUIET: Duration = Duration::from_millis(500);
 
@@ -400,6 +426,23 @@ mod macos_tests {
         let error = keep_ejected(disk, run, QUIET, QUIET).unwrap_err();
         assert_eq!(error.to_string(), "dissented");
         assert!(ejects.get() > 1);
+    }
+
+    #[test]
+    fn a_program_that_hangs_is_stopped_and_reported() {
+        let mark = std::env::temp_dir().join(format!("wpi-eject-{}", std::process::id()));
+        let script = format!("sleep 2; touch '{}'", mark.display());
+        let hang = |_: &str, _: &[&str]| run("sh", &["-c", &script], QUIET);
+        let start = Instant::now();
+        let error = keep_ejected(disk, hang, QUIET, QUIET).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "sh did not end within 500ms and was stopped"
+        );
+        assert!(start.elapsed() < Duration::from_secs(2));
+        // It would have left its mark by then.
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!mark.exists());
     }
 
     #[test]
