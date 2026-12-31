@@ -15,7 +15,7 @@ Only four real phones were unlocked with it so far. Everything else was tested o
 | Phone | Bootloader | System | Interface | What ran |
 | --- | --- | --- | --- | --- |
 | Lumia 640 (RM-1077) | Spec B | Linux, Windows, macOS | `wpi`, on Windows also `wpi-tui` and `wpi-win32` | Unlock, relock, flash of a complete image, backup, mode switches |
-| Lumia 820 | Spec A | Windows | `wpi-win32` | Unlock |
+| Lumia 820 (RM-825) | Spec A | Windows, macOS | `wpi-win32`, on macOS `wpi-tui` | Unlock on Windows, relock on macOS |
 | Lumia 1520 (RM-937) | Spec B | macOS | `WPInternals.app` | Unlock, root access |
 | Lumia 550 (RM-1127) | Spec B | Linux, macOS | `wpi`, on Linux also `wpi-gtk` and `wpi-tui` | Unlock, relock, flash of a complete image, backup, root access on and off, mode switches |
 
@@ -28,7 +28,7 @@ What I know is missing or untested:
 - The normal tests don't use USB. Only the tests on a real phone do, and you have to ask for them.
 - Windows 10 Mobile stores most of its system files compressed. The tool could not read these on the disk of the phone itself: on Linux the unlock of the Lumia 550 stopped at `ci.dll` for that, and root access at `ntoskrnl.exe`. Now it reads them and patches them in place. That ran on one real phone, a Lumia 550 (unlock, root access on and off and relock, from macOS; Windows started after each). Files that are compressed with LZX are still not read.
 - An unlock that stopped half way could not be finished on the Lumia 550: the phone did not get to mass storage mode again, not for a second unlock and not for the relock. The relock then left the patched `ci.dll` in place and Windows stopped with a blue screen. Flashing the complete image brought the phone back.
-- Relock of the older phones (Bootloader Spec A) never ran on a real phone.
+- The relock of an older phone (Bootloader Spec A) ran on one real phone, a Lumia 820 on macOS with `wpi-tui`. Two bugs stopped the first two runs before the flash, so it has not run in one go yet. The phone had to be restarted out of mass storage mode by hand, with volume down and power together.
 - When the relock can't put the patched files back, it stops before it flashes. The original goes on and says that the phone is relocked, and Windows may not start after that. This part of the relock was only tried on simulated phones.
 - Root access needs mass storage mode. An older phone (Bootloader Spec A) only has it when it was unlocked with an engineering SBL3. The original asks such a phone for mass storage mode anyway, and a Lumia 820 unlocked without one fell to emergency download mode from that. This tool stops before it asks.
 - The unlock, relock, root access and mode switching flows are ported from the source and tested on simulated phones. Only the parts under them (payloads, image patching, flashing, backup) were compared with what the original program produces.
