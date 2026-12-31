@@ -24,6 +24,11 @@ use crate::{Error, Result};
 /// protective MBR, the GPT header and a partition table of 128 entries.
 pub const HEAD_SECTORS: u64 = 34;
 
+/// How often and how far apart a disk that the system holds is tried again
+/// after its volumes were unmounted, see [`PhoneDisk::open`].
+const BUSY_TRIES: u32 = 40;
+const BUSY_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// A disk of the machine that could be the phone.
 ///
 /// What the operating system tells about the disk without opening it is in
@@ -215,7 +220,24 @@ impl PhoneDisk {
     /// [`Error::UnmountFailed`]), as far as the opener can tell. On Windows
     /// they are locked and dismounted after the comparison, until the disk
     /// is dropped, and the disk is refused when that fails ([`Error::Busy`]).
+    ///
+    /// macOS mounts the volumes of a disk that has just appeared one after
+    /// another, so one can get mounted between the look at the mounts and
+    /// the open. A disk that is busy for that is unmounted and opened again
+    /// for up to 10 seconds.
     pub fn open<O: DiskOpener>(&self, opener: &O, access: Access) -> Result<MassStorage<O::Disk>> {
+        let can_unmount =
+            access == Access::ReadWrite && opener.unmount_command(&self.candidate).is_some();
+        for _ in 0..BUSY_TRIES {
+            match self.open_once(opener, access) {
+                Err(Error::Busy { .. }) if can_unmount => std::thread::sleep(BUSY_PAUSE),
+                result => return result,
+            }
+        }
+        self.open_once(opener, access)
+    }
+
+    fn open_once<O: DiskOpener>(&self, opener: &O, access: Access) -> Result<MassStorage<O::Disk>> {
         let path = self.path();
         if access == Access::ReadWrite {
             let mounted = |opener: &O| {
@@ -976,6 +998,8 @@ mod tests {
         /// Whether it can unmount volumes, and how often it did.
         unmountable: bool,
         unmounted: std::cell::Cell<usize>,
+        /// How many of the next opens for writing the system refuses.
+        busy_writes: std::cell::Cell<usize>,
     }
 
     impl FakeOpener {
@@ -1004,6 +1028,10 @@ mod tests {
             self.opened
                 .borrow_mut()
                 .push((candidate.path.clone(), access));
+            if access == Access::ReadWrite && self.busy_writes.get() > 0 {
+                self.busy_writes.set(self.busy_writes.get() - 1);
+                return Err(io::ErrorKind::ResourceBusy.into());
+            }
             let fake = self
                 .disks
                 .iter()
@@ -1985,6 +2013,26 @@ map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
         opener.disks[0].1 = Fake::Disk(super::tests::phone());
         assert!(phone.open(&opener, Access::ReadWrite).is_ok());
         assert_eq!(opener.unmounted.get(), 1);
+    }
+
+    #[test]
+    fn a_disk_that_is_busy_after_the_unmount_is_opened_a_bit_later() {
+        let mut opener = FakeOpener::default();
+        opener.add(named("disk1"), Fake::Disk(phone()));
+        opener.unmountable = true;
+        let phone = find_phone_disks(&opener).unwrap().single().unwrap();
+        opener.busy_writes.set(2);
+        assert!(phone.open(&opener, Access::ReadWrite).is_ok());
+        assert_eq!(opener.busy_writes.get(), 0);
+
+        // Where the volumes cannot be unmounted, waiting does not help.
+        opener.unmountable = false;
+        opener.busy_writes.set(2);
+        assert!(matches!(
+            phone.open(&opener, Access::ReadWrite),
+            Err(Error::Busy { .. })
+        ));
+        assert_eq!(opener.busy_writes.get(), 1);
     }
 
     #[test]
