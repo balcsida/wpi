@@ -124,8 +124,9 @@ struct AlignedBuffer {
 
 impl AlignedBuffer {
     const ALIGNMENT: usize = 0x1000;
-    /// Size of one transfer through the buffer.
-    const LEN: usize = 0x10_0000;
+    /// Size of one transfer through the buffer. A Lumia 820 in Mass Storage
+    /// mode stopped answering at a read of 128 KiB, after many of 64 KiB.
+    const LEN: usize = 0x1_0000;
 
     fn new() -> Self {
         let storage = vec![0u8; Self::LEN + Self::ALIGNMENT];
@@ -184,7 +185,7 @@ impl<T: Read + Write + Seek> StreamDisk<T> {
     }
 
     /// Makes every transfer go through memory that is aligned to 4096 bytes,
-    /// in pieces of at most 1 MiB.
+    /// in pieces of at most 64 KiB.
     pub fn with_aligned_transfers(mut self) -> Self {
         self.bounce = Some(AlignedBuffer::new());
         self
@@ -587,6 +588,65 @@ mod tests {
             plain.into_inner().into_inner(),
             aligned.into_inner().into_inner()
         );
+    }
+
+    /// A phone that fails every transfer larger than 64 KiB, as the mass
+    /// storage mode of a Lumia 820 seems to do.
+    struct SmallTransfers(Cursor<Vec<u8>>);
+
+    impl SmallTransfers {
+        fn check(len: usize) -> io::Result<()> {
+            if len > 0x1_0000 {
+                return Err(io::Error::other(format!("a transfer of {len:#x} bytes")));
+            }
+            Ok(())
+        }
+    }
+
+    impl Read for SmallTransfers {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            Self::check(buffer.len())?;
+            self.0.read(buffer)
+        }
+    }
+
+    impl Write for SmallTransfers {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            Self::check(data.len())?;
+            self.0.write(data)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    impl Seek for SmallTransfers {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.0.seek(position)
+        }
+    }
+
+    #[test]
+    fn a_device_gets_at_most_64_kib_in_one_transfer() {
+        // 0x80 sectors are 64 KiB.
+        for sectors in [0x80, 0x81, 0x100, 0x905] {
+            let original = disk(0x1000).into_inner();
+            let mut disk = StreamDisk::new(SmallTransfers(original.clone()))
+                // As `open_device` does.
+                .with_aligned_transfers();
+            let range = 3 * SECTOR_SIZE..(3 + sectors) * SECTOR_SIZE;
+
+            let mut buffer = vec![0u8; sectors * SECTOR_SIZE];
+            disk.read_sectors(3, &mut buffer).unwrap();
+            assert!(buffer == original.get_ref()[range.clone()]);
+
+            let data: Vec<u8> = buffer.iter().map(|byte| !byte).collect();
+            disk.write_sectors(3, &data).unwrap();
+            let mut expected = original.into_inner();
+            expected[range].copy_from_slice(&data);
+            assert!(disk.into_inner().0.into_inner() == expected);
+        }
     }
 
     #[test]
