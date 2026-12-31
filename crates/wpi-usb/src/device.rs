@@ -515,6 +515,13 @@ impl PhoneDevice {
         Ok(Connection::new(Box::new(connection), description))
     }
 
+    /// Takes the disk of a phone in mass storage mode away from the system
+    /// before the phone restarts: ejects it on macOS, writes it out on Linux.
+    /// Does nothing on Windows.
+    pub fn release_disk(&self) -> Result<(), Error> {
+        crate::eject::release_disk(&self.info)
+    }
+
     /// Makes a phone in mass storage mode restart, if it has the patch of
     /// this tool: by ejecting its disk on Windows, by a USB request on other
     /// systems. `Ok` when the phone gave no answer, as it does when it
