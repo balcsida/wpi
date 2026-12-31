@@ -19,9 +19,28 @@ use crate::{Connection, Error};
 /// Windows) shows up on the bus a moment before they are loaded.
 #[cfg(windows)]
 const FUNCTION_DRIVERS_LIMIT: std::time::Duration = std::time::Duration::from_secs(6);
-/// How long a device that refuses access is tried again, while udev grants it.
+/// How long a device that the system has not set up yet is tried again.
 #[cfg(not(windows))]
-const ACCESS_GRANT_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+const SETUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// What macOS answers for a device that it has not set up yet
+/// (`kIOReturnNoResources`). The USB library tries again for 5 ms only.
+#[cfg(not(windows))]
+const MACOS_NO_RESOURCES: u32 = 0xE000_02BE;
+
+/// Whether an opening that failed is worth another try in a moment. udev
+/// grants access a moment after the device node appears. macOS has no
+/// resources for a phone that just came back: the first command after a
+/// Lumia 550 was flashed failed for that, while the phone restarted.
+#[cfg(not(windows))]
+fn system_may_still_set_up(error: &Error) -> bool {
+    match error {
+        Error::PermissionDenied => true,
+        Error::Open(error) => {
+            cfg!(target_os = "macos") && error.os_error() == Some(MACOS_NO_RESOURCES)
+        }
+        _ => false,
+    }
+}
 
 /// The driver of a USB device with several interfaces on Windows: each
 /// interface has a driver of its own below it.
@@ -321,14 +340,16 @@ impl PhoneDevice {
                 }
             }
         }
-        // udev grants the "uaccess" ACL a moment after the device node appears: a phone
-        // opened right as it comes back (the switch to mass storage mode of an unlock) is refused until then.
+        // A phone opened right as it comes back (the switch to mass storage
+        // mode of an unlock, the restart after a flash) is refused for a moment.
         #[cfg(not(windows))]
         {
             let started = std::time::Instant::now();
             loop {
                 match self.open_once(interface, pipes) {
-                    Err(Error::PermissionDenied) if started.elapsed() < ACCESS_GRANT_LIMIT => {
+                    Err(error)
+                        if started.elapsed() < SETUP_LIMIT && system_may_still_set_up(&error) =>
+                    {
                         std::thread::sleep(std::time::Duration::from_millis(100));
                     }
                     result => return result,
