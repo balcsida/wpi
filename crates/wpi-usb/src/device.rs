@@ -182,7 +182,7 @@ pub fn list_devices() -> Result<Vec<PhoneDevice>, Error> {
             #[cfg(windows)]
             arrival: crate::arrival::last_arrival(info.instance_id()),
             #[cfg(target_os = "macos")]
-            connector: crate::connector::number(info.registry_entry_id()),
+            connector: crate::connector::number(info.location_id()),
             info,
         })
         .collect())
