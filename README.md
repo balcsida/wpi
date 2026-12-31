@@ -8,7 +8,7 @@ The goal is to have it running on Windows, Linux and macOS, with its parts usabl
 
 ![wpi-gtk on Linux showing the info of a Lumia 640 in normal mode, with the log below](docs/wpi-gtk.png)
 
-## This is very-very alpha at the moment
+## This is a beta
 
 Only four real phones were unlocked with it so far. Everything else was tested on simulated phones and on firmware image files only.
 
