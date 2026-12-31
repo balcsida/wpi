@@ -482,6 +482,9 @@ pub fn run(options: Options) -> ExitCode {
         let Some(options) = options.borrow_mut().take() else {
             return;
         };
+        // A desktop on X11 may take the icon of a window from the window
+        // and not from the desktop file. `install.sh` installs the icon.
+        gtk::Window::set_default_icon_name(APP_ID);
         let started = Shell::start(application, options);
         started.notify_user(true);
         install_actions(application, &started);
