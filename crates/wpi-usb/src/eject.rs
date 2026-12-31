@@ -108,7 +108,7 @@ mod system {
         IOServiceGetMatchingService, kIOMasterPortDefault, kIORegistryIterateRecursively,
     };
 
-    /// How long a disk that a program still uses is tried again.
+    /// How long a disk with a volume that stays mounted is tried again.
     const LIMIT: Duration = Duration::from_secs(10);
 
     /// How long one call of a program may take. The slowest unmount of a disk
@@ -133,6 +133,11 @@ mod system {
     /// Ejects the disk until it is gone, or nothing of it was mounted for
     /// `quiet`: macOS keeps a disk that is not removable in its list, and
     /// can mount it after the eject because a program has just closed it.
+    ///
+    /// An eject that failed is tried again only while a volume is mounted.
+    /// macOS does not know the disk of a phone for a while after the phone
+    /// arrived (about 40 seconds on a Lumia 550): every eject then fails at
+    /// once, nothing is mounted, and nothing has to be taken away.
     pub(super) fn keep_ejected(
         disk_name: impl Fn() -> Option<String>,
         mut run: impl FnMut(&str, &[&str]) -> io::Result<String>,
@@ -141,12 +146,12 @@ mod system {
     ) -> io::Result<()> {
         let start = Instant::now();
         let mut result = Ok(());
-        let mut ejected: Option<Instant> = None;
+        let mut tried: Option<Instant> = None;
         while let Some(disk) = disk_name() {
             if start.elapsed() >= limit {
                 return result;
             }
-            match ejected {
+            match tried {
                 Some(at) if !run("mount", &[])?.contains(&format!("/dev/{disk}s")) => {
                     if at.elapsed() >= quiet {
                         return Ok(());
@@ -154,7 +159,7 @@ mod system {
                 }
                 _ => {
                     result = run("diskutil", &["eject", &disk]).map(drop);
-                    ejected = result.is_ok().then(Instant::now);
+                    tried = Some(Instant::now());
                 }
             }
             std::thread::sleep(PAUSE);
@@ -419,13 +424,53 @@ mod macos_tests {
     #[test]
     fn a_disk_in_use_is_tried_again_and_then_reported() {
         let ejects = Cell::new(0);
-        let run = |_: &str, _: &[&str]| {
-            ejects.set(ejects.get() + 1);
-            Err(io::Error::other("dissented"))
+        let run = |program: &str, _: &[&str]| {
+            if program == "diskutil" {
+                ejects.set(ejects.get() + 1);
+                return Err(io::Error::other("dissented"));
+            }
+            Ok("/dev/disk4s1 on /Volumes/EFIESP (msdos)\n".to_owned())
         };
         let error = keep_ejected(disk, run, QUIET, QUIET).unwrap_err();
         assert_eq!(error.to_string(), "dissented");
         assert!(ejects.get() > 1);
+    }
+
+    /// What stopped a Lumia 550: macOS did not know its disk yet, every
+    /// eject failed at once, and the time was over when the disk appeared.
+    #[test]
+    fn a_disk_that_the_system_does_not_know_yet_is_no_error() {
+        let ejects = Cell::new(0);
+        let run = |program: &str, _: &[&str]| {
+            if program == "diskutil" {
+                ejects.set(ejects.get() + 1);
+                return Err(io::Error::other("Failed to find disk disk4"));
+            }
+            Ok(String::new())
+        };
+        keep_ejected(disk, run, Duration::from_secs(2), QUIET).unwrap();
+        assert_eq!(ejects.get(), 1);
+    }
+
+    #[test]
+    fn an_eject_that_met_volumes_being_mounted_is_tried_again() {
+        let ejects = Cell::new(0);
+        let run = |program: &str, _: &[&str]| {
+            if program == "diskutil" {
+                ejects.set(ejects.get() + 1);
+                return match ejects.get() {
+                    1 => Err(io::Error::other("Volume failed to eject")),
+                    _ => Ok(String::new()),
+                };
+            }
+            Ok(if ejects.get() == 1 {
+                "/dev/disk4s1 on /Volumes/EFIESP (msdos)\n".to_owned()
+            } else {
+                String::new()
+            })
+        };
+        keep_ejected(disk, run, Duration::from_secs(10), QUIET).unwrap();
+        assert_eq!(ejects.get(), 2);
     }
 
     #[test]
