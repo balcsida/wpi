@@ -2,6 +2,12 @@
 
 What changed in each release, newest first. The notes of the releases before these are on the [releases page](https://github.com/balcsida/wpi/releases).
 
+## Unreleased
+
+### Fixed
+
+- `wpi-gtk` that was unpacked from the archive and not installed with `install.sh` no longer shows a broken picture as its icon, in the title bar on KDE and in its About dialog. It takes the icon that lies next to it in the archive, and without that file it shows no icon.
+
 ## 1.0.0-beta.1
 
 ### Added
