@@ -522,25 +522,28 @@ fn restart<B: Bus>(run: &mut Run<'_, '_, '_, B>) -> Result<()> {
 
 /// Splits EFIESP in two halves for the older way of the unlock: the
 /// original first and the unlocked second, or, on a phone that was unlocked
-/// before, the unlocked first and the backup second. Returns whether the
-/// table changed.
+/// before, the unlocked first and the backup second. In the table EFIESP
+/// always comes before the backup. Returns whether the table changed.
 fn split_efiesp(gpt: &mut Gpt, original: OriginalEfiesp, re_unlock: bool) -> Result<bool> {
     if gpt.partition("BACKUP_EFIESP").is_some() {
         return Ok(false);
     }
     let half = u64::from(original.size_in_sectors / 2);
-    let efiesp = gpt
-        .partition_mut("EFIESP")
+    let index = gpt
+        .partitions
+        .iter()
+        .position(|partition| partition.name.eq_ignore_ascii_case("EFIESP"))
         .ok_or_else(|| Error::PartitionNotFound("EFIESP".to_owned()))?;
+    let efiesp = &mut gpt.partitions[index];
     let first = efiesp.first_sector();
-    let added = if re_unlock {
+    if re_unlock {
         efiesp.set_last_sector(first + half - 1);
         let mut backup =
             Partition::with_sectors("BACKUP_EFIESP", first + half, first + 2 * half - 1);
         backup.attributes = efiesp.attributes;
         backup.partition_guid = fresh_guid();
         backup.partition_type_guid = fresh_guid();
-        backup
+        gpt.partitions.push(backup);
     } else {
         let type_guid = efiesp.partition_type_guid;
         let partition_guid = efiesp.partition_guid;
@@ -552,9 +555,11 @@ fn split_efiesp(gpt: &mut Gpt, original: OriginalEfiesp, re_unlock: bool) -> Res
         unlocked.attributes = efiesp.attributes;
         unlocked.partition_guid = partition_guid;
         unlocked.partition_type_guid = type_guid;
-        unlocked
-    };
-    gpt.partitions.push(added);
+        // A phone without a saved boot entry starts the first file system
+        // of the table that has a boot manager, and that must not be the
+        // backup: its boot manager refuses the unlocked files.
+        gpt.partitions.insert(index, unlocked);
+    }
     Ok(true)
 }
 
@@ -663,6 +668,9 @@ mod tests {
         );
         assert_eq!(efiesp.partition_guid, guid);
         assert_eq!(efiesp.attributes, 7);
+        // The firmware tries the file systems in the order of the table.
+        let names: Vec<_> = gpt.partitions.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["EFIESP", "BACKUP_EFIESP"]);
         // A second time changes nothing.
         assert!(!split_efiesp(&mut gpt, original, false).unwrap());
     }
