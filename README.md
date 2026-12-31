@@ -14,10 +14,10 @@ Only four real phones were unlocked with it so far. Everything else was tested o
 
 | Phone | Bootloader | System | Interface | What ran |
 | --- | --- | --- | --- | --- |
-| Lumia 640 (RM-1077) | Spec B | Linux, Windows | `wpi`, on Windows also `wpi-tui` and `wpi-win32` | Unlock, relock, flash of a complete image, backup, mode switches |
+| Lumia 640 (RM-1077) | Spec B | Linux, Windows, macOS | `wpi`, on Windows also `wpi-tui` and `wpi-win32` | Unlock, relock, flash of a complete image, backup, mode switches |
 | Lumia 820 | Spec A | Windows | `wpi-win32` | Unlock |
 | Lumia 1520 (RM-937) | Spec B | macOS | `WPInternals.app` | Unlock, root access |
-| Lumia 550 (RM-1127) | Spec B | Linux | `wpi-gtk`, `wpi`, `wpi-tui` | Unlock, relock, flash of a complete image, backup, root access on and off, mode switches |
+| Lumia 550 (RM-1127) | Spec B | Linux, macOS | `wpi`, on Linux also `wpi-gtk` and `wpi-tui` | Unlock, relock, flash of a complete image, backup, root access on and off, mode switches |
 
 If you try it on another phone, please [open an issue](https://github.com/balcsida/wpi/issues/new/choose) and tell how it went, also when it worked.
 
