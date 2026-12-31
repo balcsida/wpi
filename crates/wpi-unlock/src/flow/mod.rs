@@ -222,15 +222,10 @@ impl<'r, 'h, 's, B: Bus> Run<'r, 'h, 's, B> {
         }
     }
 
-    /// `SwitchToFlashAppContext` of the boot manager.
-    pub(crate) fn flash_app_context(&mut self) -> Result<()> {
-        let change = self.t.boot_manager()?.switch_to_flash_app()?;
-        self.t.follow(change)
-    }
-
     /// From the boot manager to the flash application the way the original
     /// does it after a restart: on the open connection for a boot manager of
-    /// protocol 2 or later, else with a restart (`ResetPhoneToFlashMode`).
+    /// protocol 2 or later, else with a restart (`ResetPhoneToFlashMode`),
+    /// after which the caller has to wait for flash mode.
     pub(crate) fn boot_manager_to_flash(&mut self) -> Result<()> {
         let manager = self.t.boot_manager()?;
         let modern = manager

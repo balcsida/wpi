@@ -183,7 +183,7 @@ pub(crate) fn relock<B: Bus, O: DiskOpener>(
         run.switch_to(Mode::Flash)?;
     }
     if run.mode() == Some(Mode::BootManager) {
-        run.flash_app_context()?;
+        run.boot_manager_to_flash()?;
     }
     run.expect_flash()?;
     run.status(Activity::Initializing, FLASHING, Some(FLASHING_DETAIL));
@@ -217,7 +217,7 @@ pub(crate) fn relock<B: Bus, O: DiskOpener>(
             run.t.wait_for_arrival(limits.app_switch)?;
         }
         if run.mode() == Some(Mode::BootManager) {
-            run.flash_app_context()?;
+            run.boot_manager_to_flash()?;
             run.wait_unless(&[Mode::Flash], limits.app_switch)?;
         }
         if !run.in_mode(&[Mode::Flash]) {
