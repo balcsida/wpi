@@ -33,7 +33,7 @@ use wpi_ffu::partition_image::PartitionImageReader;
 use wpi_gpt::Gpt;
 use wpi_transport::Transport;
 
-use crate::bus::{Bus, BusDevice};
+use crate::bus::{Bus, BusDevice, BusError};
 use crate::erased::{DynBus, DynLink};
 use crate::error::{Error, HookError};
 use crate::phone::{Mode, Phone, take_over};
@@ -1310,6 +1310,11 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
                 what: "a way to send on the diagnostic channel of the phone (SwitchOptions::diagnostic)",
                 needed_for: "leaving mass storage mode",
             })?;
+        match self.session.bus_mut().release_disk(&device) {
+            // The phone has left: what follows finds that out.
+            Ok(()) | Err(BusError::Gone(_)) => {}
+            Err(error) => return Err(Error::Supplied(error.into())),
+        }
         for packet in MASS_STORAGE_REBOOT_PACKETS {
             if let Err(error) = send(&device, packet) {
                 // A newer phone may have left after the first packet, so a

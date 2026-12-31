@@ -97,6 +97,11 @@ pub trait Bus {
     /// Opens the connection that the protocol of the device's mode runs over.
     fn open(&mut self, device: &BusDevice) -> Result<Self::Link, BusError>;
 
+    /// Takes the disk of a phone in mass storage mode away from the system, so
+    /// that nothing writes to it when the phone restarts (see
+    /// [`PhoneDevice::release_disk`]). [`eject`](Self::eject) does that itself.
+    fn release_disk(&mut self, device: &BusDevice) -> Result<(), BusError>;
+
     /// Asks a phone in mass storage mode that has only a disk to restart, on
     /// Windows by ejecting that disk (see [`PhoneDevice::eject`]). `Ok` when
     /// the phone gave no answer: one that restarts does not.
@@ -129,6 +134,10 @@ impl<B: Bus + ?Sized> Bus for &mut B {
 
     fn open(&mut self, device: &BusDevice) -> Result<Self::Link, BusError> {
         (**self).open(device)
+    }
+
+    fn release_disk(&mut self, device: &BusDevice) -> Result<(), BusError> {
+        (**self).release_disk(device)
     }
 
     fn eject(&mut self, device: &BusDevice) -> Result<(), BusError> {
@@ -283,6 +292,10 @@ impl Bus for UsbBus {
         };
         self.last_link = Some(link.description().to_owned());
         Ok(link)
+    }
+
+    fn release_disk(&mut self, device: &BusDevice) -> Result<(), BusError> {
+        Ok(self.find(device)?.release_disk()?)
     }
 
     fn eject(&mut self, device: &BusDevice) -> Result<(), BusError> {

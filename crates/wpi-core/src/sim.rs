@@ -131,6 +131,8 @@ struct Inner {
     endless_wait: EndlessWait,
     opened: usize,
     windows_refused: Option<String>,
+    disk_held: Option<String>,
+    released: usize,
     renames: bool,
 }
 
@@ -196,6 +198,8 @@ impl SimBus {
                 endless_wait: EndlessWait::Panic,
                 opened: 0,
                 windows_refused: None,
+                disk_held: None,
+                released: 0,
                 renames: false,
             })),
         }
@@ -241,6 +245,17 @@ impl SimBus {
     /// the drivers of the phone in that mode. `None` opens it again.
     pub fn refuse_to_open_in_windows(&self, why: Option<&str>) {
         self.lock().windows_refused = why.map(str::to_owned);
+    }
+
+    /// From now on [`Bus::release_disk`] ends with these words, as when a
+    /// program has a file on the disk open.
+    pub fn refuse_to_release_disks(&self, why: &str) {
+        self.lock().disk_held = Some(why.to_owned());
+    }
+
+    /// How often [`Bus::release_disk`] took a disk away so far.
+    pub fn disks_released(&self) -> usize {
+        self.lock().released
     }
 
     /// From now on a phone that reconnects gets a new connection name, and
@@ -312,6 +327,16 @@ impl Bus for SimBus {
             read_limit: Duration::ZERO,
             write_limit: Duration::ZERO,
         })
+    }
+
+    fn release_disk(&mut self, device: &BusDevice) -> Result<(), BusError> {
+        let mut inner = self.lock();
+        inner.present(device)?;
+        if let Some(why) = &inner.disk_held {
+            return Err(BusError::Other(why.clone()));
+        }
+        inner.released += 1;
+        Ok(())
     }
 
     fn eject(&mut self, device: &BusDevice) -> Result<(), BusError> {
