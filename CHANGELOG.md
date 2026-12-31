@@ -34,6 +34,7 @@ What changed in each release, newest first. The notes of the releases before the
 - Turning Root Access off no longer reports success when a file could not be put back.
 - The help of `--mounted` says which folder it wants, and two errors say what to do: a file that Windows stores compressed, and a phone that cannot leave mass storage mode.
 - A restart is held back until Windows on the phone is ready, and a phone in normal mode gets 120 seconds to leave the bus.
+- The unlock of a phone with Bootloader Spec B no longer ends in a restart loop and "It is not possible to unlock the bootloader straight after flashing" when the phone was not shut down since it was flashed. The unlocked EFIESP now comes before its backup in the partition table, so the phone starts it without a saved boot entry too. Found and tested on a Lumia 550.
 - The tool never takes another phone than the chosen one, and stops before it writes when another phone is a disk too.
 - `wpi unlock-bootloader` and `wpi relock-phone` refuse a phone with Bootloader Spec A before they write anything. The apps unlock such a phone.
 - On Windows, a phone that restarts very fast is noticed. Before, the tool waited 30 seconds and said that the phone did not leave its mode.
