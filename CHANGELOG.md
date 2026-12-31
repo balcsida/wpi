@@ -24,6 +24,7 @@ What changed in each release, newest first. The notes of the releases before the
 
 - Unlock and root access on phones with Bootloader Spec A, found on a Lumia 820.
 - A half-done unlock is finished, and the tool tells when a Spec A phone was unlocked before.
+- A phone that dropped off USB for a moment in mass storage mode and came back is asked to restart again. Before, the request went to the connection from before the drop and never reached the phone, and the tool asked for a restart by hand at once. Found on a Lumia 820 on macOS. This is not tried on a phone yet.
 - Unlock and root access read and patch the system files that Windows 10 Mobile stores compressed. Before, they stopped at the first such file, with EFIESP already patched. Tested on a real Lumia 550: unlock, root access on and off and relock.
 - A boot ROM that speaks Sahara is asked in Sahara in emergency download mode.
 - On Linux, a phone that udev has not granted yet is opened again a bit later.
