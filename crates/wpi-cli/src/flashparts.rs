@@ -285,14 +285,16 @@ fn file_size(path: &Path) -> Result<u64, std::io::Error> {
 /// the shared profiles.
 pub(crate) fn open_store() -> Result<ConfigStore, Box<dyn std::error::Error>> {
     let places = Locations::find()?;
-    let path = places.config_file;
+    let path = places.config_file.clone();
     let config = if path.exists() {
         Config::load(&path)?
     } else {
         Config::default()
     };
     let sharing = crate::sharing::open(&places.settings_file);
-    Ok(ConfigStore::new(config, Some(&path)).with_sharing(Arc::new(sharing)))
+    Ok(ConfigStore::new(config, Some(&path))
+        .with_sharing(Arc::new(sharing))
+        .with_wdrt(Some(places)))
 }
 
 fn ffu_line(ffu: Option<&Path>) -> String {

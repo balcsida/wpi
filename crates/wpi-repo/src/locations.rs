@@ -56,6 +56,14 @@ pub struct Locations {
     ///   `~/.local/share` when the variable is not set.
     /// - macOS: `~/Library/Application Support/WPinternals/Repository`.
     pub default_download_folder: PathBuf,
+    /// Where the Windows Device Recovery Tool keeps the FFU images that it
+    /// downloaded, in a folder per product type:
+    /// `%ALLUSERSPROFILE%\Microsoft\Packages\Products`. `None` where that
+    /// tool does not run.
+    pub wdrt_ffu_folder: Option<PathBuf>,
+    /// Where .NET keeps the settings of that tool, in a folder of its own:
+    /// `%LOCALAPPDATA%\Microsoft`. `None` where that tool does not run.
+    pub wdrt_settings_folder: Option<PathBuf>,
 }
 
 impl Locations {
@@ -84,6 +92,13 @@ impl Locations {
                     .join("WPInternals")
                     .join("settings.json"),
                 default_download_folder: PathBuf::from(r"C:\ProgramData\WPinternals\Repository"),
+                wdrt_ffu_folder: Some(
+                    required("ALLUSERSPROFILE")?
+                        .join("Microsoft")
+                        .join("Packages")
+                        .join("Products"),
+                ),
+                wdrt_settings_folder: set("LOCALAPPDATA").map(|folder| folder.join("Microsoft")),
             }),
             Os::MacOs => {
                 let folder = required("HOME")?
@@ -94,6 +109,8 @@ impl Locations {
                     config_file: folder.join("WPInternals.config"),
                     settings_file: folder.join("settings.json"),
                     default_download_folder: folder.join("Repository"),
+                    wdrt_ffu_folder: None,
+                    wdrt_settings_folder: None,
                 })
             }
             Os::Unix => {
@@ -114,6 +131,8 @@ impl Locations {
                     config_file: config.join("WPInternals.config"),
                     settings_file: config.join("settings.json"),
                     default_download_folder: data.join("Repository"),
+                    wdrt_ffu_folder: None,
+                    wdrt_settings_folder: None,
                 })
             }
         }
@@ -160,6 +179,15 @@ mod tests {
             found.default_download_folder,
             Path::new(r"C:\ProgramData\WPinternals\Repository")
         );
+        assert_eq!(
+            found.wdrt_ffu_folder,
+            Some(
+                Path::new(r"C:\ProgramData")
+                    .join("Microsoft")
+                    .join("Packages")
+                    .join("Products")
+            )
+        );
         assert!(matches!(
             Locations::find_for(Os::Windows, variables(&[("APPDATA", "x")])),
             Err(Error::NoLocation("ALLUSERSPROFILE"))
@@ -180,6 +208,7 @@ mod tests {
         assert_eq!(found.config_file, folder.join("WPInternals.config"));
         assert_eq!(found.settings_file, folder.join("settings.json"));
         assert_eq!(found.default_download_folder, folder.join("Repository"));
+        assert_eq!(found.wdrt_ffu_folder, None);
         assert!(matches!(
             Locations::find_for(Os::MacOs, variables(&[])),
             Err(Error::NoLocation("HOME"))

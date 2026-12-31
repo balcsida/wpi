@@ -109,6 +109,8 @@ Downloads trust the certificates that your system trusts, including the ones you
 
 The interfaces fill in the product type and code from the phone. A phone tells them while Windows runs, but not in flash mode. For that case they take the type from the name the phone gives over USB, like `Lumia 640 Dual SIM (RM-1077)`, and they remember what a phone told before in `wpi-phones.txt` next to the settings, by its Public ID. The phone is never switched to another mode for it. `download-ffu --partial` fetches only the 20 to 30 MB of an image that unlocking and mass storage mode need, but you can't restore a phone from that. `download-donor-ffu` gets such a part of an image with an OS version that the unlock patches support, for phones whose own firmware is too old for them.
 
+On Windows, FFU images that the Windows Device Recovery Tool downloaded are found too: in its default folder `%ProgramData%\Microsoft\Packages\Products`, and in the folder that you chose in its settings. The unlock, the restore and the switch to mass storage mode use one when the repository has no image that fits.
+
 ## Building
 
 You need Rust 1.92 or newer.

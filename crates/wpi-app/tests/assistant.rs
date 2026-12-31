@@ -613,7 +613,7 @@ fn every_state_of_the_firmware_lines() {
     let full = read(facts(true, true));
     let stock = line(&full, Task::Unlock, CheckItem::StockFfu);
     assert_eq!(stock.state, LineState::Done);
-    assert!(stock.explanation.ends_with("from the repository."));
+    assert!(stock.explanation.ends_with("found on this computer."));
     assert!(stock.buttons.is_empty());
     assert_eq!(
         line(&full, Task::Unlock, CheckItem::DonorFfu).state,

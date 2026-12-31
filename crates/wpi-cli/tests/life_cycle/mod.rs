@@ -1016,10 +1016,11 @@ fn platform_id(socket: &str) -> Result<String, String> {
 }
 
 /// The variables that keep the settings of a program in `home`.
-pub fn variables(home: &Path) -> [(&'static str, PathBuf); 5] {
+pub fn variables(home: &Path) -> [(&'static str, PathBuf); 6] {
     [
         ("ALLUSERSPROFILE", home.to_owned()),
         ("APPDATA", home.join("AppData")),
+        ("LOCALAPPDATA", home.join("LocalAppData")),
         ("HOME", home.to_owned()),
         ("XDG_CONFIG_HOME", home.join("config")),
         ("XDG_DATA_HOME", home.join("data")),

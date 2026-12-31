@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use wpi_customflash::v2::FlashProfile;
 use wpi_repo::shared::{FlashReport, Origin};
-use wpi_repo::{Config, FlashSettings, ProfileSource};
+use wpi_repo::{Config, FfuEntry, FlashSettings, Locations, ProfileSource};
 
 /// What identifies the settings that work on a phone: its firmware, and its
 /// type and product code, which are only stored along.
@@ -423,6 +423,9 @@ impl ProfileStore for MemoryStore {
 /// the original does: when neither this PC nor the app has a profile, the
 /// service is asked for one, and how every custom flash went is sent to it.
 /// The user can turn the reports off, which the service given here knows.
+///
+/// With [`ConfigStore::with_wdrt`] it also finds the FFU images that
+/// the Windows Device Recovery Tool downloaded, which the original does not.
 #[derive(Debug)]
 pub struct ConfigStore {
     /// The settings.
@@ -430,6 +433,10 @@ pub struct ConfigStore {
     path: Option<PathBuf>,
     last_save_error: Option<String>,
     sharing: Option<Arc<dyn ProfileSharing + Send + Sync>>,
+    wdrt: Option<Locations>,
+    /// The images of the Windows Device Recovery Tool, once they were looked
+    /// for.
+    wdrt_ffus: Option<Vec<FfuEntry>>,
     /// Where the profile came from that was handed out last.
     origin: Origin,
     profile_note: Option<String>,
@@ -444,6 +451,8 @@ impl ConfigStore {
             path: path.map(Path::to_path_buf),
             last_save_error: None,
             sharing: None,
+            wdrt: None,
+            wdrt_ffus: None,
             origin: Origin::Scan,
             profile_note: None,
             notes: Vec::new(),
@@ -455,6 +464,33 @@ impl ConfigStore {
     pub fn with_sharing(mut self, sharing: Arc<dyn ProfileSharing + Send + Sync>) -> Self {
         self.sharing = Some(sharing);
         self
+    }
+
+    /// The same store, which also looks for the FFU images that the Windows
+    /// Device Recovery Tool downloaded ([`wpi_repo::wdrt_ffus`]) when the
+    /// repository has none that fits. They are not added to the repository.
+    pub fn with_wdrt(mut self, places: Option<Locations>) -> Self {
+        self.wdrt = places;
+        self
+    }
+
+    /// The settings, with the images of the Windows Device Recovery Tool in
+    /// place of those of the repository.
+    fn wdrt_config(&mut self) -> Config {
+        let places = self.wdrt.as_ref();
+        let ffus = self
+            .wdrt_ffus
+            .get_or_insert_with(|| places.map(wpi_repo::wdrt_ffus).unwrap_or_default());
+        Config {
+            ffu_repository: ffus.clone(),
+            ..self.config.clone()
+        }
+    }
+
+    /// What `find` finds in the repository, or else among the images of the
+    /// Windows Device Recovery Tool.
+    fn find_ffu(&mut self, find: impl Fn(&Config) -> Option<PathBuf>) -> Option<PathBuf> {
+        find(&self.config).or_else(|| find(&self.wdrt_config()))
     }
 
     /// Asks the shared profiles, when there are any to ask.
@@ -630,10 +666,12 @@ impl ProfileStore for ConfigStore {
         platform_id: &str,
         phone_firmware: Option<&str>,
     ) -> Option<PathBuf> {
-        self.config
-            .select_profile_ffu(platform_id, phone_firmware)
-            .and_then(|entry| entry.path.as_deref())
-            .map(PathBuf::from)
+        self.find_ffu(|config| {
+            config
+                .select_profile_ffu(platform_id, phone_firmware)
+                .and_then(|entry| entry.path.as_deref())
+                .map(PathBuf::from)
+        })
     }
 
     fn programmer(
@@ -651,28 +689,33 @@ impl ProfileStore for ConfigStore {
     }
 
     fn profile_ffu(&mut self, platform_id: &str) -> Option<PathBuf> {
-        self.config
-            .profile_ffus(platform_id)
-            .first()
-            .and_then(|entry| entry.path.as_deref())
-            .map(PathBuf::from)
+        self.find_ffu(|config| {
+            config
+                .profile_ffus(platform_id)
+                .first()
+                .and_then(|entry| entry.path.as_deref())
+                .map(PathBuf::from)
+        })
     }
 
     /// Unlike the original, an entry whose file is gone is passed over: the
     /// unlock would fail on it only after its first step.
     fn donor_ffu(&mut self, supports: &dyn Fn(&str) -> bool) -> Option<PathBuf> {
-        self.config
-            .donor_ffus(supports)
-            .into_iter()
-            .find(|entry| entry.exists())
-            .and_then(|entry| entry.path.as_deref())
-            .map(PathBuf::from)
+        self.find_ffu(|config| {
+            config
+                .donor_ffus(supports)
+                .into_iter()
+                .find(|entry| entry.exists())
+                .and_then(|entry| entry.path.as_deref())
+                .map(PathBuf::from)
+        })
     }
 
     fn ffus_for(&mut self, platform_id: &str) -> Vec<PathBuf> {
-        self.config
-            .profile_ffus(platform_id)
+        let wdrt = self.wdrt_config();
+        [&self.config, &wdrt]
             .into_iter()
+            .flat_map(|config| config.profile_ffus(platform_id))
             .filter_map(|entry| entry.path.as_deref())
             .map(PathBuf::from)
             .collect()

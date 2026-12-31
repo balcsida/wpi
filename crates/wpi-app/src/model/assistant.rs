@@ -724,7 +724,7 @@ impl AppState {
             }
             (None, Some(found)) => {
                 line.state = LineState::Done;
-                line.explanation = format!("{}, from the repository.", file_name(found));
+                line.explanation = format!("{}, found on this computer.", file_name(found));
             }
             (None, None) if progress.running => {
                 line.state = LineState::Checking;
@@ -837,7 +837,7 @@ impl AppState {
             }
             (None, Some(found)) => {
                 line.state = LineState::Done;
-                line.explanation = format!("{}, from the repository.", file_name(found));
+                line.explanation = format!("{}, found on this computer.", file_name(found));
             }
             (None, None) if progress.running => {
                 line.state = LineState::Checking;

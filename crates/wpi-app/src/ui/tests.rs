@@ -1974,7 +1974,7 @@ fn the_unlock_page_asks_for_what_the_bootloader_needs() {
     assert_eq!(profile.clear, None);
     assert_eq!(
         text_of(&unlock.items, "profile-source").text,
-        "Taken from the repository."
+        "Found on this computer."
     );
     let find = button(&frame, "Find and download one from LumiaDB...");
     assert_eq!(find.role, ButtonRole::Link);
