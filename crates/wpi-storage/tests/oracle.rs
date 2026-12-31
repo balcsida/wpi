@@ -601,13 +601,15 @@ fn ntfs_volume(oracle: &Oracle, record: &Value, scratch: &Path, keep: &mut Keep)
         let len: u64 = len.parse().unwrap();
         let attributes: u64 = attributes.parse().unwrap();
         match kind {
-            "F" if attributes & ATTRIBUTE_REPARSE_POINT != 0 => {
-                let error = target.layout(path).unwrap_err();
-                assert!(
+            // A file that Windows stores compressed has a layout. Every
+            // other reparse point is refused.
+            "F" if attributes & ATTRIBUTE_REPARSE_POINT != 0 => match target.layout(path) {
+                Ok(layout) => assert_eq!(layout.size, len, "{name}: {path}"),
+                Err(error) => assert!(
                     matches!(storage_error(&error), Error::ReparsePoint(_)),
                     "{path}"
-                );
-            }
+                ),
+            },
             "F" => {
                 let layout = target
                     .layout(path)

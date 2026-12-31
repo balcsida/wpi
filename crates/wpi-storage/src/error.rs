@@ -257,11 +257,25 @@ pub enum Error {
     },
 
     /// A path leads through, or names, a reparse point (a junction, a
-    /// symbolic link or a mounted volume). It is not followed.
+    /// symbolic link or a mounted volume). It is not followed. A file that
+    /// Windows stores compressed is one too, and only its XPRESS formats are
+    /// read.
     #[error(
-        "\"{0}\" is a reparse point, which is not followed. A system file that Windows stores compressed is one: mount the volume and give the mounted folder instead"
+        "\"{0}\" is a reparse point, which is not followed. A file that Windows stores compressed with LZX is one: mount the volume and give the mounted folder instead"
     )]
     ReparsePoint(String),
+
+    /// A file that Windows stores compressed as a whole cannot get its new
+    /// content: nothing of it was written.
+    #[error(
+        "\"{path}\" is stored compressed and cannot be patched in place: {reason}. Mount the volume and give the mounted folder instead"
+    )]
+    PackedWrite {
+        /// The file.
+        path: String,
+        /// What is in the way.
+        reason: &'static str,
+    },
 
     /// The path names a directory, or a file of the file system itself.
     #[error("\"{0}\" is not a regular file")]

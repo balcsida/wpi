@@ -24,7 +24,7 @@ The tool writes to the bootloader and to the partitions of a phone, so a bug can
 What I know is missing or untested:
 
 - The normal tests don't use USB. Only the tests on a real phone do, and you have to ask for them.
-- The tool can't read a file that Windows 10 Mobile stores compressed when it reads the disk of the phone itself. On Linux the unlock of the Lumia 550 stopped at `ci.dll` for that, and root access at `ntoskrnl.exe`. Root access went through with MainOS mounted by the `ntfs3` driver of Linux and `--mounted`; the unlock after `ci.dll` was written again uncompressed by hand.
+- Windows 10 Mobile stores most of its system files compressed. The tool could not read these on the disk of the phone itself: on Linux the unlock of the Lumia 550 stopped at `ci.dll` for that, and root access at `ntoskrnl.exe`. Now it reads them and patches them in place. That ran on one real phone, a Lumia 550 (unlock, root access on and off and relock, from macOS; Windows started after each). Files that are compressed with LZX are still not read.
 - An unlock that stopped half way could not be finished on the Lumia 550: the phone did not get to mass storage mode again, not for a second unlock and not for the relock. The relock then left the patched `ci.dll` in place and Windows stopped with a blue screen. Flashing the complete image brought the phone back.
 - On the Lumia 550 the tool did not yet have the restart from mass storage mode (see "Leaving mass storage mode"): it was restarted by holding its power button for about 10 seconds, until it vibrates.
 - Relock of the older phones (Bootloader Spec A) never ran on a real phone.

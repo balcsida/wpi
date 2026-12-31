@@ -27,6 +27,7 @@ mod journal;
 mod layout;
 mod mass_storage;
 mod mounted;
+mod ntfs_clusters;
 #[cfg(test)]
 mod ntfs_image;
 mod ntfs_target;
@@ -39,6 +40,7 @@ mod stream;
 mod testing;
 #[cfg(any(windows, test))]
 mod volumes;
+mod wof;
 
 pub use discovery::{
     Candidate, DiskOpener, HEAD_SECTORS, PhoneDisk, Platform, ProgramRunner, Rejection, Survey,

@@ -13,7 +13,7 @@
 //! * The initialised size of an attribute, and the journal.
 
 use std::cmp::Ordering;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use ntfs::attribute_value::NtfsAttributeValue;
 use ntfs::structured_values::{NtfsAttributeList, NtfsFileAttributeFlags, NtfsVolumeFlags};
@@ -27,10 +27,10 @@ use crate::journal::{JournalState, journal_state};
 use crate::layout::VolumeKind;
 use crate::ntfs_target::{Extent, FileLayout, FileStorage, VolumeState};
 use crate::record::{
-    ATTRIBUTE_DATA, ATTRIBUTE_INDEX_ALLOCATION, ATTRIBUTE_INDEX_ROOT, AttributeForm,
-    AttributeHeader, FileRecord, remove_fixups, u16_at, u32_at, u64_at,
+    ATTRIBUTE_DATA, ATTRIBUTE_INDEX_ALLOCATION, ATTRIBUTE_INDEX_ROOT, ATTRIBUTE_REPARSE_POINT,
+    AttributeForm, AttributeHeader, FileRecord, remove_fixups, u16_at, u32_at, u64_at,
 };
-use crate::{Error, Result};
+use crate::{Error, Result, wof};
 
 /// The first record of the file table that is not a file of the file system
 /// itself, or kept free for one.
@@ -58,6 +58,19 @@ pub(crate) struct Located {
     pub(crate) layout: FileLayout,
     /// The value of a resident attribute, which was read with its record.
     pub(crate) resident: Option<Vec<u8>>,
+    /// Position of the record of every piece of the attribute.
+    pub(crate) records: Vec<u64>,
+    /// For the content of a file that Windows stores compressed as a whole:
+    /// its packed form. The content itself has no clusters then.
+    pub(crate) packed: Option<PackedStream>,
+}
+
+/// The packed content of a file, see [`wof`].
+pub(crate) struct PackedStream {
+    /// Size of the chunks that are packed one by one.
+    pub(crate) chunk_size: usize,
+    /// The data stream that holds them.
+    pub(crate) stream: Box<Located>,
 }
 
 /// An open NTFS volume.
@@ -174,15 +187,42 @@ impl Volume {
         if file.is_directory() {
             return Err(Error::NotAFile(path.to_owned()));
         }
-        if is_reparse_point(&file)? {
-            return Err(Error::ReparsePoint(path.to_owned()));
-        }
         let content = self.stream(fs, &file, ATTRIBUTE_DATA, "")?;
         // A file without content has no data attribute at all on some volumes.
-        Ok(Some(content.unwrap_or_else(|| Located {
+        let mut content = content.unwrap_or_else(|| Located {
             layout: empty_layout(&file),
             resident: None,
-        })))
+            records: Vec::new(),
+            packed: None,
+        });
+        if is_reparse_point(&file)? {
+            // Only a file that Windows stores compressed is read. Where a
+            // link or a junction leads is not looked up.
+            let packed = self.packed(fs, &file)?;
+            content.packed = Some(packed.ok_or_else(|| Error::ReparsePoint(path.to_owned()))?);
+        }
+        Ok(Some(content))
+    }
+
+    /// The packed content of a file that is a reparse point. Returns `None`
+    /// when it is not a file that [`wof`] reads.
+    fn packed<T: Read + Seek>(&self, fs: &mut T, file: &NtfsFile) -> Result<Option<PackedStream>> {
+        /// More than a reparse point of the Windows Overlay Filter has.
+        const MAX_REPARSE_POINT: u64 = 0x400;
+
+        let Some(point) = self.stream(fs, file, ATTRIBUTE_REPARSE_POINT, "")? else {
+            return Ok(None);
+        };
+        let len = point.layout.size.min(MAX_REPARSE_POINT) as usize;
+        let point = read_range(fs, &point, "the reparse point", 0, len)?;
+        let Some(chunk_size) = wof::chunk_size(&point) else {
+            return Ok(None);
+        };
+        let stream = self.stream(fs, file, ATTRIBUTE_DATA, wof::STREAM_NAME)?;
+        Ok(stream.map(|stream| PackedStream {
+            chunk_size,
+            stream: Box::new(stream),
+        }))
     }
 
     /// Walks a path from the root directory. Returns `None` when a component
@@ -347,7 +387,7 @@ impl Volume {
 
     /// Finds an attribute of a file by its type and name, with all its
     /// pieces. Returns `None` when the file has no such attribute.
-    fn stream<T: Read + Seek>(
+    pub(crate) fn stream<T: Read + Seek>(
         &self,
         fs: &mut T,
         file: &NtfsFile,
@@ -415,6 +455,7 @@ impl Volume {
             return Ok(None);
         };
 
+        let records = pieces.iter().map(|piece| piece.record_position).collect();
         let mut layout = empty_layout(file);
         layout.compressed = first.header.is_compressed();
         layout.encrypted = first.header.is_encrypted();
@@ -439,6 +480,8 @@ impl Volume {
                 Ok(Some(Located {
                     layout,
                     resident: first.value.clone(),
+                    records,
+                    packed: None,
                 }))
             }
             AttributeForm::NonResident {
@@ -496,6 +539,8 @@ impl Volume {
                 Ok(Some(Located {
                     layout,
                     resident: None,
+                    records,
+                    packed: None,
                 }))
             }
         }
@@ -697,4 +742,30 @@ pub(crate) fn read_range<T: Read + Seek>(
         }
     }
     Ok(content)
+}
+
+/// Writes `bytes` at `offset` of an attribute with these runs. The range has
+/// to be inside its initialised size. Nothing is written when a part of it
+/// has no clusters: the offset of that part comes back then.
+pub(crate) fn write_range<T: Write + Seek>(
+    fs: &mut T,
+    extents: &[Extent],
+    offset: u64,
+    bytes: &[u8],
+) -> Result<Option<u64>> {
+    let pieces = pieces_of(extents, offset, offset + bytes.len() as u64);
+    if let Some(hole) = pieces.iter().find(|piece| piece.volume_offset.is_none()) {
+        return Ok(Some(hole.file_offset));
+    }
+    for piece in pieces {
+        let Some(position) = piece.volume_offset else {
+            continue;
+        };
+        let start = (piece.file_offset - offset) as usize;
+        let data = &bytes[start..start + piece.len as usize];
+        fs.seek(SeekFrom::Start(position))
+            .and_then(|_| fs.write_all(data))
+            .map_err(|source| Error::volume_io("write", position, source))?;
+    }
+    Ok(None)
 }

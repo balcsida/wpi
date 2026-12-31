@@ -34,7 +34,9 @@ pub enum JournalState {
     /// What this does not rule out is a change that was logged while that
     /// last checkpoint was being written. Windows would apply it at the next
     /// mount. It can only matter to a file that Windows was changing at that
-    /// moment.
+    /// moment, and to clusters that Windows was giving out or taking back
+    /// then, when a file that it stores compressed is patched and moves to
+    /// free clusters.
     Idle,
     /// The journal is open and holds changes that are not in the file system
     /// yet, or it cannot be told that it does not. Windows applies them at

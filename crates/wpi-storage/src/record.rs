@@ -17,6 +17,10 @@ pub(crate) const ATTRIBUTE_DATA: u32 = 0x80;
 pub(crate) const ATTRIBUTE_INDEX_ROOT: u32 = 0x90;
 /// Type of the attribute that holds the other nodes of a directory index.
 pub(crate) const ATTRIBUTE_INDEX_ALLOCATION: u32 = 0xA0;
+/// Type of the attribute that makes a file a reparse point.
+pub(crate) const ATTRIBUTE_REPARSE_POINT: u32 = 0xC0;
+/// What stands where the next attribute would start, after the last one.
+const ATTRIBUTE_END: u32 = 0xFFFF_FFFF;
 
 pub(crate) fn u16_at(data: &[u8], offset: usize) -> Option<u16> {
     let bytes = data.get(offset..offset.checked_add(2)?)?;
@@ -142,6 +146,88 @@ impl FileRecord {
         u64_at(&self.data, 0x20).unwrap_or(0) & 0xFFFF_FFFF_FFFF
     }
 
+    /// Finds the attribute with this type and this name in UTF-16LE. Returns
+    /// its offset in the record.
+    pub(crate) fn find_attribute(&self, ty: u32, name: &[u8]) -> Result<Option<usize>> {
+        let corrupt = || Error::corrupt(self.position, "the attributes of the record are damaged");
+        let mut offset = u16_at(&self.data, 0x14).ok_or_else(corrupt)? as usize;
+        loop {
+            if u32_at(&self.data, offset).ok_or_else(corrupt)? == ATTRIBUTE_END {
+                return Ok(None);
+            }
+            let header = self.attribute(offset)?;
+            if header.ty == ty && header.name == name {
+                return Ok(Some(offset));
+            }
+            // `attribute` has checked the length.
+            offset += u32_at(&self.data, offset + 4).ok_or_else(corrupt)? as usize;
+        }
+    }
+
+    /// Gives the attribute at `offset`, whose value is in clusters, a value
+    /// of `size` bytes in one run of clusters, in place of the runs that it
+    /// had. Returns `false`, and changes nothing, when the record has no room
+    /// for that.
+    pub(crate) fn set_run(
+        &mut self,
+        offset: usize,
+        first_cluster: u64,
+        clusters: u64,
+        cluster_size: u64,
+        size: u64,
+    ) -> Result<bool> {
+        let position = self.position;
+        let corrupt = || Error::corrupt(position, "the runs of an attribute are damaged");
+        let data = &mut self.data;
+        let old_length = u32_at(data, offset + 4).ok_or_else(corrupt)? as usize;
+        let runs = u16_at(data, offset + 0x20).ok_or_else(corrupt)? as usize;
+        let used = u32_at(data, 0x18).ok_or_else(corrupt)? as usize;
+        let room = (u32_at(data, 0x1C).ok_or_else(corrupt)? as usize).min(data.len());
+        let after = offset + old_length;
+        if !(0x40..=old_length).contains(&runs) || after > used || used > room {
+            return Err(corrupt());
+        }
+
+        // A run is a byte with the lengths of two numbers, and then these:
+        // the number of clusters, and how far the first one is from the
+        // first one of the run before. A zero ends the runs.
+        let (count, first) = (signed_bytes(clusters), signed_bytes(first_cluster));
+        let mut pairs = vec![(first.len() << 4 | count.len()) as u8];
+        pairs.extend_from_slice(&count);
+        pairs.extend_from_slice(&first);
+        pairs.push(0);
+        let length = (runs + pairs.len()).next_multiple_of(8);
+        let now_used = used - old_length + length;
+        if now_used > room {
+            return Ok(false);
+        }
+
+        let rest = data[after..used].to_vec();
+        data[offset + runs..used.max(now_used)].fill(0);
+        data[offset + runs..][..pairs.len()].copy_from_slice(&pairs);
+        data[offset + length..][..rest.len()].copy_from_slice(&rest);
+        let mut set = |field: usize, value: &[u8]| {
+            data[field..field + value.len()].copy_from_slice(value);
+        };
+        set(0x18, &(now_used as u32).to_le_bytes());
+        set(offset + 4, &(length as u32).to_le_bytes());
+        // The first and the last cluster of the value.
+        set(offset + 0x10, &0u64.to_le_bytes());
+        set(offset + 0x18, &clusters.wrapping_sub(1).to_le_bytes());
+        // What is taken on the volume, the size of the value, and how much
+        // of it was written.
+        set(offset + 0x28, &(clusters * cluster_size).to_le_bytes());
+        set(offset + 0x30, &size.to_le_bytes());
+        set(offset + 0x38, &size.to_le_bytes());
+        // A new update sequence number, as NTFS gives a record with every
+        // write: it tells a record of which only one sector got written.
+        let (sequence, _) = update_sequence(data, position)?;
+        let number = u16_at(data, sequence).ok_or_else(corrupt)?;
+        let number = number.checked_add(1).unwrap_or(1);
+        data[sequence..sequence + 2].copy_from_slice(&number.to_le_bytes());
+        Ok(true)
+    }
+
     /// Reads the header of the attribute that starts at `offset` of the record.
     pub(crate) fn attribute(&self, offset: usize) -> Result<AttributeHeader> {
         let position = self.position.saturating_add(offset as u64);
@@ -207,6 +293,17 @@ impl FileRecord {
             form,
         })
     }
+}
+
+/// The bytes of a cluster number or count as a run stores it: as few as
+/// hold it as a signed number.
+fn signed_bytes(value: u64) -> Vec<u8> {
+    let bytes = value.to_le_bytes();
+    let mut len = bytes.len();
+    while len > 1 && bytes[len - 1] == 0 && bytes[len - 2] < 0x80 {
+        len -= 1;
+    }
+    bytes[..len].to_vec()
 }
 
 /// The fields of an attribute header.
