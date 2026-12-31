@@ -1126,14 +1126,7 @@ fn boot_manager_to_mass_storage() {
     assert_eq!(
         rig.sent(),
         [
-            "BM:NOKV",
-            "BM:NOKT",
-            "BM:NOKV",
-            "BM:NOKXCBF",
-            "F:NOKV",
-            "F:NOKD",
-            "F:NOKV",
-            "F:NOKM"
+            "BM:NOKV", "BM:NOKT", "BM:NOKS", "F:NOKV", "F:NOKD", "F:NOKV", "F:NOKM"
         ]
     );
     assert_eq!(rig.took(), secs(16.0));
