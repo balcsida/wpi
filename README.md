@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" width="120" alt="The logo of wpi: three blue tiles, with a fourth lifted open over an orange inside">
+
 # wpi
 
 A Rust port of [Windows Phone Internals](https://github.com/ReneLergner/WPinternals), the tool that unlocks the bootloader of Nokia and Microsoft Lumia phones, flashes them and enables root access on them.
