@@ -33,6 +33,7 @@ What changed in each release, newest first. The notes of the releases before the
 - The custom ROM flash takes an archive of `backup-archive`. The original refuses its own backup archives.
 - The Getting started text no longer links to the Windows Device Recovery Tool. The link of the original is dead.
 - The relock stops before it flashes when it could not put the patched files back. The original goes on and says that the phone is relocked.
+- The relock no longer stops with "the phone does not know this command" on a phone with an old boot manager (protocol 1). It restarts such a phone to flash mode, and so does the switch from the boot manager to mass storage mode. Found on a Lumia 820; the relock of such a phone has still not finished on a real phone.
 - Turning Root Access off no longer reports success when a file could not be put back.
 - The help of `--mounted` says which folder it wants, and two errors say what to do: a file that Windows stores compressed, and a phone that cannot leave mass storage mode.
 - A restart is held back until Windows on the phone is ready, and a phone in normal mode gets 120 seconds to leave the bus.
