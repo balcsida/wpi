@@ -333,9 +333,14 @@ impl<'r, 'h, 's, B: Bus> Run<'r, 'h, 's, B> {
     /// restart the phone in any case, so a failure only goes to the log.
     pub(crate) fn release_disk(&mut self) {
         let session = self.t.session_mut();
-        if let Some(device) = session.device().cloned()
-            && let Err(error) = session.bus_mut().release_disk(&device)
-        {
+        // Looked up anew: the phone can have reconnected since it was found.
+        let released = session.candidates().and_then(|phones| {
+            for phone in &phones {
+                session.bus_mut().release_disk(phone)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = released {
             self.log(&error.to_string());
         }
     }
@@ -626,6 +631,21 @@ mod tests {
         });
         result.unwrap();
         assert_eq!(log, ["a file is open"]);
+    }
+
+    #[test]
+    fn the_disk_of_a_phone_that_reconnected_is_released_before_a_restart_by_hand() {
+        let phone = || lumia(OnEject::Refuse, Mode::MassStorage);
+        let (result, _, log) = leave_by(phone(), |run| {
+            let bus = run.t.session_mut().bus_mut();
+            bus.rename_on_reconnect();
+            bus.plug("1", phone());
+            run.release_disk();
+            assert_eq!(run.t.session_mut().bus_mut().disks_released(), 1);
+            Ok(())
+        });
+        result.unwrap();
+        assert!(log.is_empty(), "{log:?}");
     }
 
     fn asked_the_user(log: &[String]) -> bool {
