@@ -83,6 +83,10 @@ mod linux {
             ("a_dialog_follows_its_overlay", a_dialog_follows_its_overlay),
             ("the_demo_types_into_a_field", the_demo_types_into_a_field),
             (
+                "the_icon_is_only_named_when_it_can_be_drawn",
+                the_icon_is_only_named_when_it_can_be_drawn,
+            ),
+            (
                 "the_demo_goes_through_the_unlock_assistant",
                 the_demo_goes_through_the_unlock_assistant,
             ),
@@ -647,6 +651,41 @@ mod linux {
     fn finish(shell: Rc<wpi_gtk::Shell>) {
         shell.ui().window().destroy();
         pump(Duration::from_millis(50));
+    }
+
+    /// In the unpacked archive the icon lies next to the program. Without it
+    /// the program names no icon, because GTK draws a name that it doesn't
+    /// know as a broken picture.
+    fn the_icon_is_only_named_when_it_can_be_drawn() {
+        let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("icon-next-to-the-program");
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("the folder of the test");
+        let program = folder.join("wpi-gtk");
+        // A theme that searches nowhere, so that an installed icon doesn't count.
+        let theme = gtk::IconTheme::new();
+        theme.set_search_path(&[]);
+        assert_eq!(wpi_gtk::icon_name(&theme, Some(&program)), None);
+        assert_eq!(wpi_gtk::icon_name(&theme, None), None);
+
+        let icon = folder.join(format!("{}.svg", wpi_gtk::APP_ID));
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/logo.svg"),
+            &icon,
+        )
+        .expect("the logo of the repository");
+        assert_eq!(
+            wpi_gtk::icon_name(&theme, Some(&program)),
+            Some(wpi_gtk::APP_ID)
+        );
+        let found = theme.lookup_icon(
+            wpi_gtk::APP_ID,
+            &[],
+            48,
+            1,
+            gtk::TextDirection::None,
+            gtk::IconLookupFlags::empty(),
+        );
+        assert_eq!(found.file().and_then(|file| file.path()), Some(icon));
     }
 
     fn the_demo_types_into_a_field() {
