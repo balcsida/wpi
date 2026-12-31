@@ -506,6 +506,10 @@ impl SimLumia {
         }
         if data.len() == 7 && data.starts_with(b"NOKXCB") {
             let to = match data[6] {
+                // As a Lumia 820 with a boot manager of protocol 1.
+                b'F' if app == Mode::BootManager && !modern => {
+                    return (answer(b"NOKU"), Effect::Stay);
+                }
                 b'F' => Mode::Flash,
                 b'P' => Mode::PhoneInfo,
                 b'B' => Mode::BootManager,

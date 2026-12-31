@@ -1053,7 +1053,11 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
             >= 2;
         let warning = self.mass_storage_warning(modern);
         let gpt = Some(manager.read_gpt()?);
-        let change = manager.switch_to_flash_app()?;
+        let change = if modern {
+            manager.switch_to_flash_app()?
+        } else {
+            manager.reset_phone_to_flash_mode()?
+        };
         let app = match self.next(manager.into_inner(), change, Mode::Flash)? {
             Phone::Flash(app) => app,
             other => return Err(wrong(Mode::Flash, &other)),

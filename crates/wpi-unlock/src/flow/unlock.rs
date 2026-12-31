@@ -341,7 +341,7 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
         if run.mode() != Some(Mode::BootManager) {
             return Err(wrong_mode_not_boot_manager(run.mode()));
         }
-        run.flash_app_context()?;
+        run.boot_manager_to_flash()?;
         let limit = run.limits().app_switch;
         run.wait_unless(&[Mode::Flash], limit)?;
         with_text(&mut parts, "Flashing unlocked bootloader (part 2)...");
@@ -481,7 +481,7 @@ fn wrong_mode_not_boot_manager(found: Option<Mode>) -> Error {
 fn to_flash_after_restart<B: Bus>(run: &mut Run<'_, '_, '_, B>) -> Result<()> {
     run.expect_boot_manager_or_flash()?;
     if run.mode() == Some(Mode::BootManager) {
-        run.flash_app_context()?;
+        run.boot_manager_to_flash()?;
         let limit = run.limits().app_switch;
         run.wait_unless(&[Mode::Flash], limit)?;
     }
@@ -496,7 +496,7 @@ fn flash_owned<B: Bus>(
     clear_flashing_status_at_end: bool,
 ) -> Result<()> {
     if run.mode() == Some(Mode::BootManager) {
-        run.flash_app_context()?;
+        run.boot_manager_to_flash()?;
         let limit = run.limits().app_switch;
         run.wait_unless(&[Mode::Flash], limit)?;
     }
@@ -514,8 +514,9 @@ fn flash_owned<B: Bus>(
 /// `ResetPhone` of the flash application at the end of a Spec A unlock.
 fn restart<B: Bus>(run: &mut Run<'_, '_, '_, B>) -> Result<()> {
     if run.mode() == Some(Mode::BootManager) {
-        run.flash_app_context()?;
+        run.boot_manager_to_flash()?;
     }
+    run.expect_flash()?;
     let change = run.t.flash()?.reset_phone()?;
     run.t.follow(change)
 }
@@ -607,7 +608,7 @@ fn put_back_encrypted<B: Bus, O: DiskOpener>(
         run.log(&error.to_string());
         return not_restored();
     }
-    if run.mode() == Some(Mode::BootManager) && run.flash_app_context().is_err() {
+    if run.mode() == Some(Mode::BootManager) && run.boot_manager_to_flash().is_err() {
         return not_restored();
     }
     let limit = run.limits().app_switch;

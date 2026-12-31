@@ -753,13 +753,14 @@ fn a_loader_that_never_starts_ends_the_restore() {
 }
 
 // ---------------------------------------------------------------------------
-// The relock of a made-up Spec B phone
+// The relock of a made-up phone
 // ---------------------------------------------------------------------------
 
 /// A phone that this tool unlocked, with only a disk in mass storage mode
 /// and the original start of EFIESP in the second half of the partition.
 struct UnlockedPhone {
-    /// The partitions that tell how far the unlock came.
+    /// The partitions that tell how far the unlock came. With
+    /// `IS_UNLOCKED_SBL3` it is a Spec A phone with an old boot manager.
     marks: &'static [&'static str],
     /// MainOS looks encrypted, so no file is restored. Otherwise neither
     /// EFIESP nor MainOS has a file system, and every restore fails.
@@ -833,7 +834,7 @@ impl UnlockedPhone {
             });
         }
 
-        let phone = FakeLumia::new(Settings {
+        let mut settings = Settings {
             // No R&D certificate: the boot loader is secure.
             security: [0x03, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x01],
             gpt_answer: common::gpt_answer(&disk[..0x4400]),
@@ -842,7 +843,16 @@ impl UnlockedPhone {
             only_a_disk: true,
             follows_nv: true,
             ..Settings::default()
-        });
+        };
+        if self.marks.contains(&"IS_UNLOCKED_SBL3") {
+            // The versions of a Lumia 820, which takes unsigned data.
+            settings.flash_protocol_major = 1;
+            settings.flash_protocol_minor = 18;
+            settings.flash_app_minor = 2;
+            settings.security = [0; 8];
+            settings.old_boot_manager = true;
+        }
+        let phone = FakeLumia::new(settings);
         let disk: SharedDisk = Arc::new(Mutex::new(disk));
         let disks = PhoneDisks::new(&phone, Some(disk.clone()));
         let (bus, mut session, found) = fake_rig(&phone);
@@ -949,6 +959,19 @@ fn a_half_unlocked_phone_is_put_back_without_mass_storage_mode() {
     assert!(!relocked.table.iter().any(|name| name == "BACKUP_BS_NV"));
     // Nobody looked at its files.
     assert!(!relocked.says_relocked(), "{:?}", relocked.log);
+}
+
+#[test]
+fn a_phone_with_an_old_boot_manager_is_relocked() {
+    let relocked = UnlockedPhone {
+        marks: &["HACK", "IS_UNLOCKED_SBL3", "BACKUP_BS_NV"],
+        encrypted: true,
+        button: Some(Duration::from_secs(40)),
+        reaches_mass_storage: true,
+    }
+    .relock();
+    assert!(relocked.result.is_ok(), "{:?}", relocked.result);
+    assert!(!relocked.table.iter().any(|name| name == "BACKUP_BS_NV"));
 }
 
 // ---------------------------------------------------------------------------

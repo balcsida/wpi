@@ -389,6 +389,10 @@ pub struct Settings {
     /// mass storage mode, and a restart from there to the boot manager.
     /// Other restarts follow the plan.
     pub follows_nv: bool,
+    /// The boot manager is of protocol 1, as on a Lumia 820: it does not
+    /// know the mode switch (`NOKXCB`), and the phone restarts to start the
+    /// flash application.
+    pub old_boot_manager: bool,
 }
 
 impl Default for Settings {
@@ -420,6 +424,7 @@ impl Default for Settings {
             mass_storage_reconnects_after: None,
             only_a_disk: false,
             follows_nv: false,
+            old_boot_manager: false,
         }
     }
 }
@@ -632,6 +637,9 @@ impl State {
         let mut answer = b"NOKV\0".to_vec();
         match self.app {
             'P' => answer.extend_from_slice(&[3, 2, 0, 2, 0, 0]),
+            'B' if self.settings.old_boot_manager => {
+                answer.extend_from_slice(&[1, 1, 1, 1, 16, 0]);
+            }
             'B' => answer.extend_from_slice(&[1, 2, 0, 2, 0, 0]),
             _ => {
                 let s = &self.settings;
@@ -841,6 +849,14 @@ impl State {
                     };
                     return;
                 }
+                b"NOKS" if self.settings.old_boot_manager => {
+                    self.answers.clear();
+                    self.place = Place::Away {
+                        left: Duration::from_secs(1),
+                        then: Arrival::App('F'),
+                    };
+                    return;
+                }
                 _ => {}
             }
         }
@@ -908,7 +924,7 @@ impl State {
             reply.push(value.len() as u8);
             reply.extend_from_slice(value.as_bytes());
             Some(reply)
-        } else if text.starts_with("NOKXCB") {
+        } else if text.starts_with("NOKXCB") && !(self.app == 'B' && s.old_boot_manager) {
             self.app = data.get(6).map_or('F', |letter| *letter as char);
             Some(answer("NOKXCB", 8, 0))
         } else if text.starts_with("NOKXFFS") {
@@ -937,7 +953,12 @@ impl State {
             self.app = 'F';
             (!self.settings.follows_nv).then(|| answer("NOKS", 8, 0))
         } else if text.starts_with("NOKF") {
+            self.keep_partition_table(data);
             Some(answer("NOKF", 8, 0))
+        } else if data == b"NOKM" && self.app == 'F' && s.old_boot_manager {
+            self.to_mass_storage = true;
+            self.pending = Some(Pending::Restart);
+            Some(answer("NOKM", 8, 0))
         } else if data == b"NOKR" {
             self.restart();
             None
