@@ -15,7 +15,7 @@ What changed in each release, newest first. The notes of the releases before the
 - `macos/run.sh` builds and starts the macOS app. `bundle.sh` signs it with the certificate in `CODESIGN_IDENTITY`.
 - `install.sh` in the Linux archive installs the programs and the udev rule.
 - `--socket` in the apps and in `wpi-tui` uses only the phone in that USB socket, as `wpi` does. `wpi devices` shows the socket of each phone.
-- An unlocked phone in mass storage mode restarts when the computer asks it to, so its power button is not needed. Only `mobilestartup.efi` 10.0.10586.318 has this patch, the file that the unlock puts on phones with Windows Phone 8.1. The original tool does not know the patched file.
+- An unlocked phone in mass storage mode restarts when the computer asks it to, so its power button is not needed. `mobilestartup.efi` 10.0.10586.318 and 10.0.10586.494 have this patch: the file that the unlock puts on phones with Windows Phone 8.1, and the one of a Lumia 550 with Windows 10 Mobile. The original tool does not know the patched files.
 - Tests on real phones: `cargo phone-tests` tours every phone that is plugged in with `wpi`, `wpi-tui` and the app of the system, `cargo phone-write-tests` takes a phone through flash, unlock, backups and relock, and `cargo phone-report` makes a table of the results.
 - `wpi flash-ffu` and the Flash page of the apps flash an FFU image to a phone in Simple IO or UFP (Unified Flashing Platform) mode too. The phone is not switched to another mode for that. Tested on one real phone, an unlocked Lumia 640.
 - A phone in UFP mode can be switched to mass storage mode, if its boot loader allows it.
