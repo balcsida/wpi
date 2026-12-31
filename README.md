@@ -155,7 +155,7 @@ sudo apt install libgtk-4-dev libadwaita-1-dev
 cargo run -p wpi-gtk -- --demo
 ```
 
-Without `--demo` it talks to the phone that is plugged in. `packaging/linux/` has the desktop file and the AppStream file for it. On Windows and macOS `wpi-gtk` builds as a stub that says it is for Linux.
+Without `--demo` it talks to the phone that is plugged in. `packaging/linux/` has the desktop file and the AppStream file for it, and its icon is `assets/logo.svg`. On Windows and macOS `wpi-gtk` builds as a stub that says it is for Linux.
 
 Windows app: `wpi-win32` is the same interface made of the controls of Windows (buttons, edit fields, a tree of pages), so it is small, follows the light or dark setting and the scaling of the screen, and needs nothing installed besides Windows 10 or 11:
 
@@ -182,7 +182,7 @@ To build the app and start it in one step, run `macos/run.sh`, or `macos/run.sh 
 ## Drivers and access
 
 - Windows: it uses the drivers that the original Windows Phone Internals needs and doesn't install or replace any. It also reads and writes the same settings file and repository as the original (`%ProgramData%\WPInternals`).
-- Linux: there is no kernel driver, the phone is used from user space. Copy `packaging/linux/60-wpinternals.rules` to `/etc/udev/rules.d/` so it works without root. In the Linux archive of a release, `sudo sh install.sh` does that and puts the programs under `/usr/local`.
+- Linux: there is no kernel driver, the phone is used from user space. Copy `packaging/linux/60-wpinternals.rules` to `/etc/udev/rules.d/` so it works without root. In the Linux archive of a release, `sudo sh install.sh` does that and puts the programs, the desktop file and its icon under `/usr/local`.
 - macOS: the same approach as on Linux, and no driver or rule is needed. The disk of the phone needs administrator rights and Full Disk Access (System Settings > Privacy & Security).
 
 Everything that reads or writes the disk of a phone in mass storage mode needs administrator rights on Windows, root (or access to the disk device) on Linux, and root with Full Disk Access on macOS.
