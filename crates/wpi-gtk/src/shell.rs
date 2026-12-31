@@ -6,7 +6,7 @@
 //! touches a widget.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
@@ -421,13 +421,16 @@ impl Shell {
             } else {
                 credits.name.as_str()
             })
-            .application_icon(APP_ID)
             .version(env!("CARGO_PKG_VERSION"))
             .copyright(credits.copyright.as_str())
             .comments(credits.version.as_str())
             .license_type(gtk::License::MitX11)
             .developer_name("Heathcliff74 and contributors")
             .build();
+        // Only an icon that `icon_name` found: see there.
+        if let Some(icon) = gtk::Window::default_icon_name() {
+            about.set_application_icon(&icon);
+        }
         if let Some((_, url)) = credits
             .links
             .iter()
@@ -465,6 +468,25 @@ impl Shell {
     }
 }
 
+/// The name of the icon of the program, if this system can draw it. GTK draws
+/// a name that the icon theme doesn't know as a broken picture: in the About
+/// dialog, and in the title bar on a desktop that shows the icon there (KDE).
+///
+/// `install.sh` puts the icon into the icon theme. In the unpacked archive it
+/// lies next to the program, so its folder is searched when the theme has
+/// none. `program` is the path of the program.
+pub fn icon_name(theme: &gtk::IconTheme, program: Option<&Path>) -> Option<&'static str> {
+    if theme.has_icon(APP_ID) {
+        return Some(APP_ID);
+    }
+    let folder = program?.parent()?;
+    if !folder.join(format!("{APP_ID}.svg")).is_file() {
+        return None;
+    }
+    theme.add_search_path(folder);
+    Some(APP_ID)
+}
+
 /// Runs the program: the application, one window, and the session behind it.
 pub fn run(options: Options) -> ExitCode {
     let application = adw::Application::builder()
@@ -482,9 +504,16 @@ pub fn run(options: Options) -> ExitCode {
         let Some(options) = options.borrow_mut().take() else {
             return;
         };
-        // A desktop on X11 may take the icon of a window from the window
-        // and not from the desktop file. `install.sh` installs the icon.
-        gtk::Window::set_default_icon_name(APP_ID);
+        // A desktop may take the icon of a window from the window and not
+        // from the desktop file: on X11, and KDE for its title bar.
+        if let Some(display) = gtk::gdk::Display::default()
+            && let Some(icon) = icon_name(
+                &gtk::IconTheme::for_display(&display),
+                std::env::current_exe().ok().as_deref(),
+            )
+        {
+            gtk::Window::set_default_icon_name(icon);
+        }
         let started = Shell::start(application, options);
         started.notify_user(true);
         install_actions(application, &started);

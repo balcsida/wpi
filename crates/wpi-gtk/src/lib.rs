@@ -49,6 +49,6 @@ mod style;
 mod window;
 
 #[cfg(target_os = "linux")]
-pub use shell::{Shell, run};
+pub use shell::{Shell, icon_name, run};
 #[cfg(target_os = "linux")]
 pub use window::Ui;
