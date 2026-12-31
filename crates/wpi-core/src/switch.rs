@@ -33,7 +33,7 @@ use wpi_ffu::partition_image::PartitionImageReader;
 use wpi_gpt::Gpt;
 use wpi_transport::Transport;
 
-use crate::bus::{Bus, BusDevice};
+use crate::bus::{Bus, BusDevice, BusError};
 use crate::erased::{DynBus, DynLink};
 use crate::error::{Error, HookError};
 use crate::phone::{Mode, Phone, take_over};
@@ -1310,6 +1310,11 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
                 what: "a way to send on the diagnostic channel of the phone (SwitchOptions::diagnostic)",
                 needed_for: "leaving mass storage mode",
             })?;
+        match self.session.bus_mut().release_disk(&device) {
+            // The phone has left: what follows finds that out.
+            Ok(()) | Err(BusError::Gone(_)) => {}
+            Err(error) => return Err(Error::Supplied(error.into())),
+        }
         for packet in MASS_STORAGE_REBOOT_PACKETS {
             if let Err(error) = send(&device, packet) {
                 // A newer phone may have left after the first packet, so a
@@ -1325,12 +1330,13 @@ impl<'r, 'a, B: Bus> Run<'r, 'a, B> {
     fn restart_mass_storage(&mut self, text: &str, back: Mode) -> Result<Phone<B::Link>, Error> {
         let failure = self.send_reboot_packets()?;
         self.say(text);
+        let not_sent = failure.is_some();
         self.leave_mass_storage(failure)?;
         let phone = self.wait_arrival(back)?;
-        // A phone with only a disk can drop off the bus and be back a moment
-        // later. An eject to the connection from before did not reach it.
-        if phone.mode() != Mode::MassStorage || !self.session.device().is_some_and(has_only_a_disk)
-        {
+        // A phone can drop off the bus and be back a moment later. What went to
+        // the connection from before did not reach it; an eject cannot tell.
+        let ask_again = not_sent || self.session.device().is_some_and(has_only_a_disk);
+        if phone.mode() != Mode::MassStorage || !ask_again {
             return Ok(phone);
         }
         let failure = self.send_reboot_packets()?;

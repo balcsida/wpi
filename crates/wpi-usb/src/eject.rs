@@ -27,6 +27,18 @@ use crate::Error;
 /// How long the system waits for the answer.
 const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 
+/// Takes the disk of `phone` away from the system before the phone restarts.
+#[cfg(windows)]
+pub(crate) fn release_disk(_: &DeviceInfo) -> Result<(), Error> {
+    Ok(())
+}
+
+/// Takes the disk of `phone` away from the system before the phone restarts.
+#[cfg(not(windows))]
+pub(crate) fn release_disk(phone: &DeviceInfo) -> Result<(), Error> {
+    system::release_disk(phone).map_err(Error::Eject)
+}
+
 /// Asks `phone` to restart after writing out what the system still holds for
 /// its disk. `Ok` when no answer came: the phone restarts.
 #[cfg(windows)]
@@ -38,15 +50,15 @@ pub(crate) fn eject(phone: &DeviceInfo) -> Result<(), Error> {
     }
 }
 
-/// Asks `phone` to restart after writing out what the system still holds for
-/// its disk. `Ok` when no answer came: the phone restarts.
+/// Asks `phone` to restart after taking its disk away from the system. `Ok`
+/// when no answer came: the phone restarts.
 #[cfg(not(windows))]
 pub(crate) fn eject(phone: &DeviceInfo) -> Result<(), Error> {
     use nusb::MaybeFuture;
     use nusb::transfer::{ControlOut, ControlType, Recipient};
 
     let device = phone.open().wait().map_err(crate::device::open_failure)?;
-    system::write_out(phone).map_err(Error::Eject)?;
+    release_disk(phone)?;
     // On the wire this starts with "@WPI", which the patch compares.
     let request = ControlOut {
         control_type: ControlType::Vendor,
@@ -76,7 +88,7 @@ fn judge(end: Result<(), nusb::transfer::TransferError>) -> Result<(), Error> {
 #[cfg(target_os = "linux")]
 mod system {
     /// Writes out every disk, also what a mounted partition still holds.
-    pub(super) fn write_out(_: &nusb::DeviceInfo) -> std::io::Result<()> {
+    pub(super) fn release_disk(_: &nusb::DeviceInfo) -> std::io::Result<()> {
         rustix::fs::sync();
         Ok(())
     }
@@ -85,7 +97,8 @@ mod system {
 #[cfg(target_os = "macos")]
 mod system {
     use std::io;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
     use core_foundation::base::{CFType, TCFType};
     use core_foundation::string::CFString;
@@ -95,18 +108,91 @@ mod system {
         IOServiceGetMatchingService, kIOMasterPortDefault, kIORegistryIterateRecursively,
     };
 
-    /// Unmounts the volumes of the disk of `phone`: `sync` of macOS does not
-    /// wait until all is written. Without a disk (the user may have ejected
+    /// How long a disk with a volume that stays mounted is tried again.
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    /// How long one call of a program may take. The slowest unmount of a disk
+    /// image took 9 seconds, a hung eject on a Lumia 820 minutes. This is
+    /// longer than [`LIMIT`], so a call that hangs is not repeated.
+    const CALL_LIMIT: Duration = Duration::from_secs(20);
+
+    /// How long no volume may be mounted after the eject. The volumes of a
+    /// Lumia 820 were mounted within 2 seconds after its disk was closed.
+    const QUIET: Duration = Duration::from_secs(2);
+
+    const PAUSE: Duration = Duration::from_millis(250);
+
+    /// Ejects the disk of `phone`. Without a disk (the user may have ejected
     /// it) nothing is mounted.
-    pub(super) fn write_out(phone: &nusb::DeviceInfo) -> io::Result<()> {
-        let Some(disk) = disk_name(phone.registry_entry_id()) else {
-            return Ok(());
-        };
-        let output = Command::new("diskutil")
-            .args(["unmountDisk", &disk])
-            .output()?;
+    pub(super) fn release_disk(phone: &nusb::DeviceInfo) -> io::Result<()> {
+        let disk = || disk_name(phone.registry_entry_id());
+        let run = |program: &str, args: &[&str]| run(program, args, CALL_LIMIT);
+        keep_ejected(disk, run, LIMIT, QUIET)
+    }
+
+    /// Ejects the disk until it is gone, or nothing of it was mounted for
+    /// `quiet`: macOS keeps a disk that is not removable in its list, and
+    /// can mount it after the eject because a program has just closed it.
+    ///
+    /// An eject that failed is tried again only while a volume is mounted.
+    /// macOS does not know the disk of a phone for a while after the phone
+    /// arrived (about 40 seconds on a Lumia 550): every eject then fails at
+    /// once, nothing is mounted, and nothing has to be taken away.
+    pub(super) fn keep_ejected(
+        disk_name: impl Fn() -> Option<String>,
+        mut run: impl FnMut(&str, &[&str]) -> io::Result<String>,
+        limit: Duration,
+        quiet: Duration,
+    ) -> io::Result<()> {
+        let start = Instant::now();
+        let mut result = Ok(());
+        let mut tried: Option<Instant> = None;
+        while let Some(disk) = disk_name() {
+            if start.elapsed() >= limit {
+                return result;
+            }
+            match tried {
+                Some(at) if !run("mount", &[])?.contains(&format!("/dev/{disk}s")) => {
+                    if at.elapsed() >= quiet {
+                        return Ok(());
+                    }
+                }
+                _ => {
+                    result = run("diskutil", &["eject", &disk]).map(drop);
+                    tried = Some(Instant::now());
+                }
+            }
+            std::thread::sleep(PAUSE);
+        }
+        Ok(())
+    }
+
+    /// Runs a program and returns what it prints, or fails with what it
+    /// reports. One that takes longer than `limit` is stopped.
+    pub(super) fn run(program: &str, args: &[&str], limit: Duration) -> io::Result<String> {
+        let start = Instant::now();
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        // shortcut: output that fills the pipe (64 KB, `mount` prints about 1)
+        // looks like a hang, read it meanwhile if a program prints that much.
+        while child.try_wait()?.is_none() {
+            if start.elapsed() >= limit {
+                // Not waited for: one that hangs in the system may not end.
+                child.kill()?;
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{program} did not end within {limit:?} and was stopped"),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let output = child.wait_with_output()?;
         if output.status.success() {
-            return Ok(());
+            return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
         }
         let said = String::from_utf8_lossy(&output.stderr);
         Err(io::Error::other(said.trim().to_owned()))
@@ -298,5 +384,121 @@ mod tests {
         }
         let not_sent = judge(Err(TransferError::InvalidArgument));
         assert!(matches!(not_sent, Err(Error::Eject(_))));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use std::cell::Cell;
+    use std::io;
+    use std::time::{Duration, Instant};
+
+    use super::system::{keep_ejected, run};
+
+    const QUIET: Duration = Duration::from_millis(500);
+
+    fn disk() -> Option<String> {
+        Some("disk4".to_owned())
+    }
+
+    #[test]
+    fn a_volume_that_is_mounted_after_the_eject_is_ejected_too() {
+        let (ejects, looks) = (Cell::new(0), Cell::new(0));
+        let run = |program: &str, args: &[&str]| {
+            if program == "diskutil" {
+                assert_eq!(args, ["eject", "disk4"]);
+                ejects.set(ejects.get() + 1);
+                return Ok(String::new());
+            }
+            looks.set(looks.get() + 1);
+            Ok(if looks.get() == 2 {
+                "/dev/disk4s1 on /Volumes/EFIESP (msdos)\n".to_owned()
+            } else {
+                "/dev/disk41s1 on /Volumes/Other (hfs)\n".to_owned()
+            })
+        };
+        keep_ejected(disk, run, Duration::from_secs(10), QUIET).unwrap();
+        assert_eq!(ejects.get(), 2);
+    }
+
+    #[test]
+    fn a_disk_in_use_is_tried_again_and_then_reported() {
+        let ejects = Cell::new(0);
+        let run = |program: &str, _: &[&str]| {
+            if program == "diskutil" {
+                ejects.set(ejects.get() + 1);
+                return Err(io::Error::other("dissented"));
+            }
+            Ok("/dev/disk4s1 on /Volumes/EFIESP (msdos)\n".to_owned())
+        };
+        let error = keep_ejected(disk, run, QUIET, QUIET).unwrap_err();
+        assert_eq!(error.to_string(), "dissented");
+        assert!(ejects.get() > 1);
+    }
+
+    /// What stopped a Lumia 550: macOS did not know its disk yet, every
+    /// eject failed at once, and the time was over when the disk appeared.
+    #[test]
+    fn a_disk_that_the_system_does_not_know_yet_is_no_error() {
+        let ejects = Cell::new(0);
+        let run = |program: &str, _: &[&str]| {
+            if program == "diskutil" {
+                ejects.set(ejects.get() + 1);
+                return Err(io::Error::other("Failed to find disk disk4"));
+            }
+            Ok(String::new())
+        };
+        keep_ejected(disk, run, Duration::from_secs(2), QUIET).unwrap();
+        assert_eq!(ejects.get(), 1);
+    }
+
+    #[test]
+    fn an_eject_that_met_volumes_being_mounted_is_tried_again() {
+        let ejects = Cell::new(0);
+        let run = |program: &str, _: &[&str]| {
+            if program == "diskutil" {
+                ejects.set(ejects.get() + 1);
+                return match ejects.get() {
+                    1 => Err(io::Error::other("Volume failed to eject")),
+                    _ => Ok(String::new()),
+                };
+            }
+            Ok(if ejects.get() == 1 {
+                "/dev/disk4s1 on /Volumes/EFIESP (msdos)\n".to_owned()
+            } else {
+                String::new()
+            })
+        };
+        keep_ejected(disk, run, Duration::from_secs(10), QUIET).unwrap();
+        assert_eq!(ejects.get(), 2);
+    }
+
+    #[test]
+    fn a_program_that_hangs_is_stopped_and_reported() {
+        let mark = std::env::temp_dir().join(format!("wpi-eject-{}", std::process::id()));
+        let script = format!("sleep 2; touch '{}'", mark.display());
+        let hang = |_: &str, _: &[&str]| run("sh", &["-c", &script], QUIET);
+        let start = Instant::now();
+        let error = keep_ejected(disk, hang, QUIET, QUIET).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "sh did not end within 500ms and was stopped"
+        );
+        assert!(start.elapsed() < Duration::from_secs(2));
+        // It would have left its mark by then.
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!mark.exists());
+    }
+
+    #[test]
+    fn a_disk_that_is_gone_is_no_error() {
+        let gone = Cell::new(false);
+        let disk = || disk().filter(|_| !gone.get());
+        let run = |_: &str, _: &[&str]| {
+            gone.set(true);
+            Err(io::Error::other("Failed to find disk disk4"))
+        };
+        keep_ejected(disk, run, QUIET, QUIET).unwrap();
+        keep_ejected(disk, |_, _| panic!("nothing to run"), QUIET, QUIET).unwrap();
     }
 }

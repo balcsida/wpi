@@ -336,6 +336,7 @@ pub(crate) fn unlock<B: Bus, O: DiskOpener>(
         if run.t.has_only_a_disk() {
             run.leave_mass_storage("unlock")?;
         } else {
+            run.release_disk();
             run.manual_reset_in_mass_storage("unlock")?;
         }
         if run.mode() != Some(Mode::BootManager) {

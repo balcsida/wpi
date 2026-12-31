@@ -1353,6 +1353,115 @@ fn a_phone_that_stays_after_the_eject_needs_the_power_button() {
 }
 
 #[test]
+fn the_disk_is_released_before_the_first_packet() {
+    let mut rig = Rig::legacy(Mode::MassStorage);
+    let (bus, mut diagnostic) = (rig.bus.clone(), rig.diagnostic());
+    let released = RefCell::new(Vec::new());
+    let mut send = |device: &BusDevice, packet: &[u8]| {
+        released.borrow_mut().push(bus.disks_released());
+        diagnostic(device, packet)
+    };
+    let mut options = SwitchOptions {
+        diagnostic: Some(&mut send),
+        ..SwitchOptions::default()
+    };
+    assert_eq!(
+        rig.switch(Mode::BootManager, &mut options).unwrap(),
+        Mode::BootManager
+    );
+    // Once, for both packets.
+    assert_eq!(*released.borrow(), [1, 1]);
+}
+
+#[test]
+fn a_phone_whose_disk_is_held_is_not_asked_to_restart() {
+    let mut rig = Rig::legacy(Mode::MassStorage);
+    rig.bus.refuse_to_release_disks("a file is open");
+    let mut send = rig.diagnostic();
+    let mut options = SwitchOptions {
+        diagnostic: Some(&mut send),
+        ..SwitchOptions::default()
+    };
+    match rig.switch(Mode::Normal, &mut options) {
+        Err(Error::Supplied(cause)) => assert_eq!(cause.to_string(), "a file is open"),
+        other => panic!("{other:?}"),
+    }
+    assert!(rig.sent().is_empty());
+    // Nothing was asked, so nothing is waited for.
+    assert_eq!(rig.took(), Duration::ZERO);
+}
+
+#[test]
+fn a_phone_that_reconnected_before_the_packets_is_asked_once_more() {
+    // The session holds the connection from before, where nobody listens.
+    let connected = || {
+        let mut rig = Rig::legacy(Mode::MassStorage);
+        rig.bus.rename_on_reconnect();
+        rig.phone = Some(rig.session.connect(Duration::ZERO).unwrap().phone);
+        rig
+    };
+    let phone = SimLumia::new(LumiaProfile::legacy(), Mode::MassStorage);
+    let mut rig = connected();
+    rig.journal = phone.journal();
+    rig.bus.plug("port-1", phone);
+    let mut send = rig.diagnostic();
+    let mut options = SwitchOptions {
+        diagnostic: Some(&mut send),
+        ..SwitchOptions::default()
+    };
+    assert_eq!(
+        rig.switch(Mode::BootManager, &mut options).unwrap(),
+        Mode::BootManager
+    );
+    assert_eq!(rig.bus.disks_released(), 1);
+    assert_eq!(
+        rig.sent()[..2],
+        ["MS:0700000008000000", "MS:7E0A0000B6B57E"]
+    );
+
+    // One that ignores the packets is waited for once.
+    let silent = Stage::silent(Presence::new(0x05C6, 0x9006));
+    let mut rig = connected();
+    rig.bus.plug("port-1", StagedPhone::new(vec![silent]));
+    let mut send = rig.diagnostic();
+    let mut options = SwitchOptions {
+        diagnostic: Some(&mut send),
+        ..SwitchOptions::default()
+    };
+    let error = rig.switch(Mode::BootManager, &mut options);
+    assert!(matches!(error, Err(Error::StillThere { .. })), "{error:?}");
+    assert_eq!(rig.took(), LEAVE_TIMEOUT);
+}
+
+#[test]
+fn a_phone_that_took_the_packets_and_reconnects_is_not_asked_again() {
+    let disk = || Presence::new(0x05C6, 0x9006);
+    let phone = StagedPhone::new(vec![
+        Stage::new(
+            disk(),
+            table(vec![(
+                MASS_STORAGE_REBOOT_PACKETS[1].to_vec(),
+                Reaction::silence().and_go(secs(1.0), 1),
+            )]),
+        ),
+        Stage::silent(disk()),
+    ]);
+    let journal = phone.journal();
+    let bus = SimBus::new();
+    bus.plug("port-1", phone);
+    let (mut session, phone) = connect(&bus);
+    let mut diagnostic = MassStorageDiagnostic::new(bus.clone());
+    let mut send = |device: &BusDevice, packet: &[u8]| diagnostic.send(device, packet);
+    let mut options = SwitchOptions {
+        diagnostic: Some(&mut send),
+        ..SwitchOptions::default()
+    };
+    let error = switch_to(&mut session, phone, Mode::BootManager, &mut options).map(drop);
+    assert!(matches!(error, Err(Error::WrongMode { .. })), "{error:?}");
+    assert_eq!(journal.lock().unwrap().len(), 2);
+}
+
+#[test]
 fn a_failed_packet_is_reported_when_the_phone_stays() {
     let mut rig = Rig::legacy(Mode::MassStorage);
     let mut send = |_: &BusDevice, _: &[u8]| -> Result<(), HookError> { Err("no port".into()) };

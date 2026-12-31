@@ -24,11 +24,13 @@ What changed in each release, newest first. The notes of the releases before the
 
 - Unlock and root access on phones with Bootloader Spec A, found on a Lumia 820.
 - A half-done unlock is finished, and the tool tells when a Spec A phone was unlocked before.
+- A phone that dropped off USB for a moment in mass storage mode and came back is asked to restart again. Before, the request went to the connection from before the drop and never reached the phone, and the tool asked for a restart by hand at once. Found on a Lumia 820 on macOS. This is not tried on a phone yet.
 - Unlock and root access read and patch the system files that Windows 10 Mobile stores compressed. Before, they stopped at the first such file, with EFIESP already patched. Tested on a real Lumia 550: unlock, root access on and off and relock.
 - A boot ROM that speaks Sahara is asked in Sahara in emergency download mode.
 - On Linux, a phone that udev has not granted yet is opened again a bit later.
 - A file that an earlier run patched in part is finished.
 - Raw disks are flushed on macOS.
+- On macOS, the disk of the phone is ejected before the phone is restarted from mass storage mode, also when you restart it by hand. Before, macOS could still have its volumes mounted and write to them. Found on a Lumia 820. This is not tried on a phone yet.
 - On macOS, the disk of a phone that has just come up in mass storage mode is unmounted and opened again for up to 10 seconds when the system mounts one of its volumes in that moment. Before, a relock could stop with "is in use by the operating system". Found on a Lumia 550.
 - The disk of a phone in mass storage mode is read and written at most 64 KiB at a time. Before, a relock on macOS could stop with "Device not configured", because the phone stopped answering at a larger read. Found on a Lumia 820, and not confirmed on the phone yet.
 - The custom ROM flash takes an archive of `backup-archive`. The original refuses its own backup archives.

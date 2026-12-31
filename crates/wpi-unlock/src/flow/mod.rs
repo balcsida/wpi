@@ -328,6 +328,23 @@ impl<'r, 'h, 's, B: Bus> Run<'r, 'h, 's, B> {
         }
     }
 
+    /// Takes the disk of a phone in mass storage mode away from the system,
+    /// for a restart by hand that the tool did not try itself. The user has to
+    /// restart the phone in any case, so a failure only goes to the log.
+    pub(crate) fn release_disk(&mut self) {
+        let session = self.t.session_mut();
+        // Looked up anew: the phone can have reconnected since it was found.
+        let released = session.candidates().and_then(|phones| {
+            for phone in &phones {
+                session.bus_mut().release_disk(phone)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = released {
+            self.log(&error.to_string());
+        }
+    }
+
     /// The manual restart of a phone in mass storage mode, with the texts of
     /// the original. A phone that only reconnects in mass storage mode
     /// meanwhile is waited for further (see [`MASS_STORAGE_RECONNECT`]).
@@ -600,6 +617,35 @@ mod tests {
                 "{log:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_disk_that_cannot_be_released_does_not_stop_a_restart_by_hand() {
+        let (result, _, log) = leave_by(lumia(OnEject::Refuse, Mode::MassStorage), |run| {
+            run.release_disk();
+            let bus = run.t.session_mut().bus_mut();
+            assert_eq!(bus.disks_released(), 1);
+            bus.refuse_to_release_disks("a file is open");
+            run.release_disk();
+            Ok(())
+        });
+        result.unwrap();
+        assert_eq!(log, ["a file is open"]);
+    }
+
+    #[test]
+    fn the_disk_of_a_phone_that_reconnected_is_released_before_a_restart_by_hand() {
+        let phone = || lumia(OnEject::Refuse, Mode::MassStorage);
+        let (result, _, log) = leave_by(phone(), |run| {
+            let bus = run.t.session_mut().bus_mut();
+            bus.rename_on_reconnect();
+            bus.plug("1", phone());
+            run.release_disk();
+            assert_eq!(run.t.session_mut().bus_mut().disks_released(), 1);
+            Ok(())
+        });
+        result.unwrap();
+        assert!(log.is_empty(), "{log:?}");
     }
 
     fn asked_the_user(log: &[String]) -> bool {

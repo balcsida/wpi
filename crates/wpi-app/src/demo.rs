@@ -975,6 +975,10 @@ impl Bus for DemoBus {
         Ok(DemoLink(self.inner.open(device)?))
     }
 
+    fn release_disk(&mut self, device: &BusDevice) -> Result<(), BusError> {
+        self.inner.release_disk(device)
+    }
+
     fn eject(&mut self, device: &BusDevice) -> Result<(), BusError> {
         self.inner.eject(device)
     }
