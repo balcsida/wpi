@@ -6,6 +6,7 @@ What changed in each release, newest first. The notes of the releases before the
 
 ### Added
 
+- A logo, which is also the icon of `wpi-win32`, of the macOS app and of `wpi-gtk` once `install.sh` has installed it. `tools/app_icons.py` makes the icon files from `assets/logo.svg`.
 - `wpi-tui`, a terminal interface built with ratatui, for Windows, Linux and macOS.
 - The macOS app asks for administrator rights when it starts and guides you to Full Disk Access.
 - Downloads use the proxy of the system settings, also with a PAC script, and trust the certificates of the system. On Linux a PAC script needs JavaScriptCoreGTK.
