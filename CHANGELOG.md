@@ -46,6 +46,7 @@ What changed in each release, newest first. The notes of the releases before the
 - With several phones plugged in, the apps forget what they read from a phone when it leaves its USB port. Before, another phone in the same port could be unlocked or restored with the facts of the first one.
 - The apps say when a phone in Simple IO or UFP mode cannot be switched to the mode that a task starts in, and offer what works there: starting Windows, or the Flash page for the stock FFU image. Before, the unlock and the restore started and stopped with an error.
 - On macOS, a phone that has just appeared, or leaves while it is opened, no longer stops a run with "failed to create IOKit PlugInInterface". The tool tries again for 2 seconds and then goes on waiting for the phone.
+- On a Mac, a phone that changes between USB 3 and USB 2 when it restarts (a Lumia 950) is found again. The tool waited for it at the port of the other speed and gave up with "no phone appeared". The two ports of a USB-C socket now have one name, such as `01:c2`.
 
 ### Removed
 

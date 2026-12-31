@@ -30,6 +30,8 @@
 mod arrival;
 mod bulk;
 pub mod care;
+#[cfg(target_os = "macos")]
+mod connector;
 mod device;
 pub mod diagnostic;
 mod eject;

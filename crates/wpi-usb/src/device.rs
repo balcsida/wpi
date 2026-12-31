@@ -154,6 +154,22 @@ pub struct PhoneDevice {
     /// When it was plugged in or came back, as read when it was listed.
     #[cfg(windows)]
     arrival: Option<u64>,
+    /// The USB-C socket of the Mac that it hangs on, as read when it was
+    /// listed.
+    #[cfg(target_os = "macos")]
+    connector: Option<u32>,
+}
+
+/// The name of a socket. Where the system tells which socket of the computer
+/// the first port belongs to, the number of that socket stands in its place:
+/// a Mac has one port for the USB 2 side of a socket and one for the USB 3
+/// side, and a phone can come back on the other one.
+fn socket_name(bus: &str, ports: &[u8], connector: Option<u32>) -> String {
+    let mut ports: Vec<String> = ports.iter().map(u8::to_string).collect();
+    if let (Some(first), Some(connector)) = (ports.first_mut(), connector) {
+        *first = format!("c{connector}");
+    }
+    format!("{bus}:{}", ports.join("."))
 }
 
 /// Every USB device that is plugged in, phone or not.
@@ -165,6 +181,8 @@ pub fn list_devices() -> Result<Vec<PhoneDevice>, Error> {
             profile: profile(info.vendor_id(), info.product_id()),
             #[cfg(windows)]
             arrival: crate::arrival::last_arrival(info.instance_id()),
+            #[cfg(target_os = "macos")]
+            connector: crate::connector::number(info.location_id()),
             info,
         })
         .collect())
@@ -231,8 +249,11 @@ impl PhoneDevice {
     /// back at the same socket, which is how a caller follows one phone among
     /// several.
     pub fn socket(&self) -> String {
-        let ports: Vec<String> = self.info.port_chain().iter().map(u8::to_string).collect();
-        format!("{}:{}", self.info.bus_id(), ports.join("."))
+        #[cfg(target_os = "macos")]
+        let connector = self.connector;
+        #[cfg(not(target_os = "macos"))]
+        let connector = None;
+        socket_name(self.info.bus_id(), self.info.port_chain(), connector)
     }
 
     /// A name for this connection of the device. It differs between two
@@ -713,7 +734,20 @@ pub(crate) fn open_failure(error: nusb::Error) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_forced_interface;
+    use super::{parse_forced_interface, socket_name};
+
+    /// A Lumia 950 on a Mac: port 2 of its bus in Windows, with USB 3, and
+    /// port 1 in the boot manager and in flash mode, with USB 2.
+    #[test]
+    fn both_sides_of_a_usb_c_socket_have_one_name() {
+        assert_eq!(socket_name("01", &[2], Some(2)), "01:c2");
+        assert_eq!(socket_name("01", &[1], Some(2)), "01:c2");
+        assert_eq!(socket_name("00", &[2, 3], Some(1)), "00:c1.3");
+        // A port that the system tells nothing about keeps its number, and
+        // is never taken for a socket with that number.
+        assert_eq!(socket_name("01", &[2], None), "01:2");
+        assert_eq!(socket_name("001", &[2, 3], None), "001:2.3");
+    }
 
     #[test]
     fn the_forced_interface_is_a_plain_number() {
