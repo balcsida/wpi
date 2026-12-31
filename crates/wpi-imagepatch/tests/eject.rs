@@ -23,8 +23,6 @@ struct Version {
     with_restart: &'static str,
     /// Of the whole entry in `PatchDefinitions.xml`, see [`entry_digest`].
     entry: &'static str,
-    /// Offset, bytes of Microsoft and bytes of the patch.
-    changes: [(usize, &'static str, &'static str); 3],
 }
 
 /// The SCSI program answers a command it does not know at the first offset:
@@ -69,22 +67,36 @@ struct Version {
 /// other:  b.w  acknowledge
 /// reset_request: b.w back_to_it
 /// ```
-const COVERED: [Version; 1] = [Version {
-    name: "10.0.10586.318",
-    original: "8E71D1F0255E8C71BDE6F8D3780C4827C244375B",
-    without_restart: "619484E25618AFE34A651741921430520CF51DDD",
-    with_restart: "C54070BD82FA40C34231CD71D31A4F6C9D88BC92",
-    entry: "EDDE53C76E0DEBF78E1898C89B6D8F8913451B40",
-    changes: [
-        (0x70D02, "00250323", "00F0FBB9"),
-        (0x7021C, "FF2B70D1", "00F07BBF"),
-        (
-            0x710FC,
-            "0DF1100B8CB000230393049305938DF8083006933B4B3A4804AA089349F2CA33ADF8243041F2D213ADF82630AA238DF828300D238DF82930",
-            "1B2C06D13B7B022B03D1154690F7CCFF2A4600250323FFF7F8BDFF2B0AD0226845F24073C4F650139A4201D190F7BCFFFFF7E9B8FFF776B8",
-        ),
-    ],
-}];
+///
+/// Each change is an offset, the bytes of Microsoft and the bytes of the
+/// patch. The machine code of the covered versions is the same, byte for
+/// byte, so the changes are too.
+const CHANGES: [(usize, &str, &str); 3] = [
+    (0x70D02, "00250323", "00F0FBB9"),
+    (0x7021C, "FF2B70D1", "00F07BBF"),
+    (
+        0x710FC,
+        "0DF1100B8CB000230393049305938DF8083006933B4B3A4804AA089349F2CA33ADF8243041F2D213ADF82630AA238DF828300D238DF82930",
+        "1B2C06D13B7B022B03D1154690F7CCFF2A4600250323FFF7F8BDFF2B0AD0226845F24073C4F650139A4201D190F7BCFFFFF7E9B8FFF776B8",
+    ),
+];
+
+const COVERED: [Version; 2] = [
+    Version {
+        name: "10.0.10586.318",
+        original: "8E71D1F0255E8C71BDE6F8D3780C4827C244375B",
+        without_restart: "619484E25618AFE34A651741921430520CF51DDD",
+        with_restart: "C54070BD82FA40C34231CD71D31A4F6C9D88BC92",
+        entry: "EDDE53C76E0DEBF78E1898C89B6D8F8913451B40",
+    },
+    Version {
+        name: "10.0.10586.494",
+        original: "B03EA0984975D4025960C87527E8760B58C504F3",
+        without_restart: "ED4CE6DD96EF4FA440B6898EFD4AE9EB1025D10A",
+        with_restart: "D94AE8C8326CB16724BD07E090AAD620D2B90910",
+        entry: "508F23A2070A85E2A6267422D38B2E61028C57EE",
+    },
+];
 
 fn sha1(content: &[u8]) -> String {
     hex::encode_upper(&FileDigest::of(content).sha1, "")
@@ -171,7 +183,7 @@ fn the_restart_patch_fits_the_real_file() {
     assert_eq!(report.description, version.name);
     let patched = fs::read(&path).unwrap();
     assert_eq!(sha1(&patched), version.with_restart);
-    for (offset, before, after) in version.changes {
+    for (offset, before, after) in CHANGES {
         let place = offset..offset + before.len() / 2;
         assert_eq!(hex::encode_upper(&original[place.clone()], ""), before);
         assert_eq!(hex::encode_upper(&patched[place], ""), after);
@@ -191,7 +203,7 @@ fn the_restart_patch_fits_the_real_file() {
     assert_eq!(sha1(&old), version.without_restart);
     // The three changes, and the checksum of the file, are all that is new.
     let mut added = old.clone();
-    for (offset, _, after) in version.changes {
+    for (offset, _, after) in CHANGES {
         let after = hex::decode(after).unwrap();
         added[offset..offset + after.len()].copy_from_slice(&after);
     }

@@ -52,7 +52,7 @@ fn has_the_counted_definitions() {
         ("RootAccess-MainOS", 34, 212, 1819, 14, 357),
         ("SecureBootHack-V1-EFIESP", 33, 66, 139, 2, 4),
         ("SecureBootHack-V1.1-EFIESP", 16, 16, 110, 0, 0),
-        ("SecureBootHack-V2-EFIESP", 21, 21, 157, 3, 21),
+        ("SecureBootHack-V2-EFIESP", 21, 21, 160, 4, 28),
         ("SecureBootHack-MainOS", 38, 76, 156, 0, 0),
     ];
     assert_eq!(engine.definitions().len(), expected.len());
@@ -75,7 +75,7 @@ fn has_the_counted_definitions() {
         total[3] += counts.obsolete_files;
         total[4] += counts.obsolete_patches;
     }
-    assert_eq!(total, [142, 391, 2381, 19, 382]);
+    assert_eq!(total, [142, 391, 2384, 20, 389]);
 }
 
 fn check_file(file: &TargetFile) {
