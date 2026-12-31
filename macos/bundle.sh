@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds WPInternals.app: the SwiftUI app for Apple silicon and Intel, with
-# wpi-backend and wpi in Contents/Helpers, signed ad hoc.
+# wpi-backend and wpi in Contents/Helpers and its icon, signed ad hoc.
 #
 #   macos/bundle.sh <wpi-backend> <wpi> <output folder>
 #
@@ -58,11 +58,13 @@ done
 
 app="$output/WPInternals.app"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 lipo -create -output "$app/Contents/MacOS/WPInternals" "$output/WPInternals-arm64" "$output/WPInternals-x86_64"
 rm "$output/WPInternals-arm64" "$output/WPInternals-x86_64"
 cp "$backend" "$app/Contents/Helpers/wpi-backend"
 cp "$cli" "$app/Contents/Helpers/wpi"
+# tools/app_icons.py makes the icon from the logo.
+cp "$here/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 chmod 755 "$app/Contents/MacOS/WPInternals" "$app/Contents/Helpers/wpi-backend" "$app/Contents/Helpers/wpi"
 
 cat > "$app/Contents/Info.plist" <<EOF
@@ -78,6 +80,8 @@ cat > "$app/Contents/Info.plist" <<EOF
     <string>Windows Phone Internals</string>
     <key>CFBundleExecutable</key>
     <string>WPInternals</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key>

@@ -113,6 +113,8 @@ jobs:
             Linux)
               cp "target/$TARGETS/release/wpi" "target/$TARGETS/release/wpi-tui" "target/$TARGETS/release/wpi-gtk" "dist/$name/"
               cp packaging/linux/* "dist/$name/"
+              # The icon of the desktop file is the logo.
+              cp assets/logo.svg "dist/$name/io.github.balcsida.wpi.svg"
               ;;
             macOS)
               for binary in wpi wpi-tui; do

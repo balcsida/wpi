@@ -4,9 +4,14 @@
 //! systems (Windows 11 has the id of Windows 10).
 //!
 //! On MSVC the linker embeds the file itself, so no `rc.exe` is needed.
+//!
+//! It also gives the exe its icon, `icon.res`, which `tools/app_icons.py`
+//! makes from the logo. That is a compiled resource file, and the linker of
+//! MSVC takes it as it is.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=icon.res");
     if std::env::var_os("CARGO_CFG_WINDOWS").is_none() {
         return;
     }
@@ -23,6 +28,12 @@ fn main() {
     // the same manifest: without it Windows gives them version 5 of the
     // common controls, which has no task dialogs and no cue banners.
     let msvc = std::env::var("TARGET").is_ok_and(|target| target.ends_with("windows-msvc"));
+    // shortcut: no icon with the GNU toolchain, whose linker reads no .res
+    // file; convert it with windres when a release is built that way.
+    if msvc && let Some(here) = std::env::var_os("CARGO_MANIFEST_DIR") {
+        let icon = std::path::Path::new(&here).join("icon.res");
+        println!("cargo:rustc-link-arg-bins={}", icon.display());
+    }
     if msvc && let Some(out) = std::env::var_os("OUT_DIR") {
         let file = std::path::Path::new(&out).join("manifest.xml");
         println!("cargo:rustc-link-arg-tests=/MANIFEST:EMBED");
