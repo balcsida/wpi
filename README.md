@@ -18,6 +18,7 @@ Only four real phones were unlocked with it so far. Everything else was tested o
 | Lumia 820 (RM-825) | Spec A | Windows, macOS | `wpi-win32`, on macOS `wpi-tui` | Unlock on Windows, relock on macOS |
 | Lumia 1520 (RM-937) | Spec B | macOS | `WPInternals.app` | Unlock, root access |
 | Lumia 550 (RM-1127) | Spec B | Linux, macOS | `wpi`, on Linux also `wpi-gtk` and `wpi-tui` | Unlock, relock, flash of a complete image, backup, root access on and off, mode switches |
+| Lumia 950 (RM-1104) | Spec B | macOS | `wpi` | Flash of a complete image, mode switches |
 
 If you try it on another phone, please [open an issue](https://github.com/balcsida/wpi/issues/new/choose) and tell how it went, also when it worked.
 
@@ -36,6 +37,7 @@ What I know is missing or untested:
 - In a virtual machine a phone that runs Windows may not answer. See "When it can't read your phone".
 - On macOS the unlock needs the disk of the phone in mass storage mode, and for that administrator rights and Full Disk Access. The tool checks both before it writes anything. The app asks for them; run `wpi` with `sudo`, in a terminal that has Full Disk Access.
 - On macOS the Lumia 1520 could not be switched out of mass storage mode by the app. Hold its power button for about 10 seconds instead, until it vibrates. Other phones with the same mass storage mode need that too. There is a new patch for it. A Lumia 640 with that patch restarted by itself on Linux and Windows. On macOS and on the Lumia 1520 it was never tried. See "Leaving mass storage mode".
+- On macOS the unlock of a Lumia 950 did not work. In mass storage mode macOS got no disk from the phone, and after 30 seconds the phone left USB and stayed away until its power button was held. Flashing the complete image twice brought it back. This was tried once.
 - Flashing MMOS is not ported. The Patcher is not ported either.
 - Flashing an FFU image to a phone in Simple IO or Unified Flashing Platform (UFP) mode was tested on one real phone, an unlocked Lumia 640, and otherwise only on simulated phones. It took about 2 minutes in UFP mode and about 6 minutes in Simple IO mode. Afterwards the phone came back in flash mode. It started Windows after the same image was flashed once more there. The switch from UFP to mass storage mode ran on the same phone. It only works if the boot loader of the phone allows it, and only the power button got the phone out of mass storage mode again. Flashing in Simple IO mode works the way Microsoft's own library does it.
 - When the unlock assistant reads a phone in emergency download mode, a boot ROM that speaks Sahara (a Lumia 550 has one) is asked in Sahara for the hash of its root key, the serial number of its chip and its hardware ID. The original asks every phone in the older protocol there; a Lumia 550 took no more packets after that until it was restarted. The Sahara questions never ran on a phone.
