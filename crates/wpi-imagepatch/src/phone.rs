@@ -188,6 +188,14 @@ pub struct RootAccessReport {
     pub main_os: Vec<(&'static str, PatchReport)>,
 }
 
+impl RootAccessReport {
+    /// Returns whether anything was written.
+    pub fn changed(&self) -> bool {
+        self.efiesp.as_ref().is_some_and(PatchReport::changed)
+            || self.main_os.iter().any(|(_, report)| report.changed())
+    }
+}
+
 /// Enables root access on the phone, as the Root Access page of the
 /// original does: `LumiaUnlockRootViewModel.DoUnlockPhone` and `StartPatch`.
 ///
@@ -208,27 +216,14 @@ pub fn enable_root_access<D: SectorDisk>(
 
     let efiesp = if !has_new_bootloader && !has_v11_patches {
         Some(with_efiesp(storage, access, |volume| {
-            volume
-                .patch(engine, SECURE_BOOT_HACK_V1_EFIESP)?
-                .ok_or(Error::Failed {
-                    message: ROOT_ACCESS_FAILED,
-                    sub_message: ROOT_ACCESS_FAILED_EFIESP,
-                })
+            root_access_on_efiesp(volume, engine)
         })?)
     } else {
         None
     };
 
     let main_os = with_main_os(storage, access, |target| {
-        let mut reports = Vec::new();
-        for definition in [ROOT_ACCESS_MAIN_OS, SECURE_BOOT_HACK_MAIN_OS] {
-            let report = engine.patch(target, definition)?.ok_or(Error::Failed {
-                message: ROOT_ACCESS_FAILED,
-                sub_message: ROOT_ACCESS_FAILED_MAIN_OS,
-            })?;
-            reports.push((definition, report));
-        }
-        Ok(reports)
+        root_access_on_main_os(target, engine)
     })?;
 
     Ok(RootAccessReport {
@@ -237,6 +232,56 @@ pub fn enable_root_access<D: SectorDisk>(
         efiesp,
         main_os,
     })
+}
+
+/// Enables root access on ROM images, as the Root Access page of the
+/// original does: `LumiaUnlockRootViewModel.DoUnlockImage` and `StartPatch`.
+///
+/// `SecureBootHack-V1-EFIESP` is applied to EFIESP, then `RootAccess-MainOS`
+/// and `SecureBootHack-MainOS` to MainOS. The BCD store is left alone. This
+/// is for phones of Spec A only. That a definition matches no version is an
+/// error, and what was written before it stays.
+///
+/// The commands of the original for images are another thing: see
+/// [`run_image_command`](crate::run_image_command).
+pub fn enable_root_access_on_images(
+    engine: &PatchEngine,
+    efiesp: &mut dyn FileVolume,
+    main_os: Option<&mut dyn PatchTarget>,
+) -> Result<RootAccessReport> {
+    Ok(RootAccessReport {
+        has_new_bootloader: false,
+        has_v11_patches: false,
+        efiesp: Some(root_access_on_efiesp(efiesp, engine)?),
+        main_os: match main_os {
+            Some(target) => root_access_on_main_os(target, engine)?,
+            None => Vec::new(),
+        },
+    })
+}
+
+fn root_access_on_efiesp(volume: &mut dyn FileVolume, engine: &PatchEngine) -> Result<PatchReport> {
+    volume
+        .patch(engine, SECURE_BOOT_HACK_V1_EFIESP)?
+        .ok_or(Error::Failed {
+            message: ROOT_ACCESS_FAILED,
+            sub_message: ROOT_ACCESS_FAILED_EFIESP,
+        })
+}
+
+fn root_access_on_main_os(
+    target: &mut dyn PatchTarget,
+    engine: &PatchEngine,
+) -> Result<Vec<(&'static str, PatchReport)>> {
+    let mut reports = Vec::new();
+    for definition in [ROOT_ACCESS_MAIN_OS, SECURE_BOOT_HACK_MAIN_OS] {
+        let report = engine.patch(target, definition)?.ok_or(Error::Failed {
+            message: ROOT_ACCESS_FAILED,
+            sub_message: ROOT_ACCESS_FAILED_MAIN_OS,
+        })?;
+        reports.push((definition, report));
+    }
+    Ok(reports)
 }
 
 /// Disables root access on the phone: the other way of `StartPatch`.
@@ -980,6 +1025,8 @@ pub fn restore_gpt_from_file<D: SectorDisk>(
 
 #[cfg(test)]
 mod tests {
+    use wpi_patch::{FileDigest, Patch, PatchDefinition, TargetFile, TargetVersion};
+
     use super::*;
 
     #[test]
@@ -1001,5 +1048,70 @@ mod tests {
         assert_eq!(partition_name_of(Path::new("A.img.img")), "A");
         assert_eq!(partition_name_of(Path::new("MainOS.bin")), "MainOS.bin");
         assert_eq!(partition_name_of(Path::new("UEFI.IMG")), "UEFI.IMG");
+    }
+
+    /// A definition that turns the content of `path`, its own name, to upper case.
+    fn definition(name: &str, path: &str) -> PatchDefinition {
+        let patched = name.to_uppercase();
+        PatchDefinition {
+            name: name.to_owned(),
+            target_versions: vec![TargetVersion {
+                description: "1".to_owned(),
+                target_files: vec![TargetFile {
+                    path: path.to_owned(),
+                    hash_original: FileDigest::of(name.as_bytes()).sha1.to_vec(),
+                    hash_patched: FileDigest::of(patched.as_bytes()).sha1.to_vec(),
+                    patches: vec![Patch {
+                        address: 0,
+                        original_bytes: name.as_bytes().to_vec(),
+                        patched_bytes: patched.into_bytes(),
+                    }],
+                    obsolete: Vec::new(),
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn root_access_on_images_takes_the_first_boot_patch() {
+        let names = [
+            SECURE_BOOT_HACK_V1_EFIESP,
+            SECURE_BOOT_HACK_V2_EFIESP,
+            ROOT_ACCESS_MAIN_OS,
+            SECURE_BOOT_HACK_MAIN_OS,
+        ];
+        let engine = PatchEngine::new(names.map(|name| definition(name, name)).to_vec());
+        // Neither folder has a BCD store: an edit of it would fail.
+        let folder = tempfile::tempdir().unwrap();
+        for name in names {
+            fs::write(folder.path().join(name), name).unwrap();
+        }
+        let mut efiesp = DirVolume::new(folder.path());
+        let mut main_os = DirTarget::new(folder.path());
+
+        let report =
+            enable_root_access_on_images(&engine, &mut efiesp, Some(&mut main_os)).unwrap();
+        assert!(report.changed());
+        assert_eq!(
+            report
+                .main_os
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>(),
+            [ROOT_ACCESS_MAIN_OS, SECURE_BOOT_HACK_MAIN_OS]
+        );
+        for name in names {
+            let expected = if name == SECURE_BOOT_HACK_V2_EFIESP {
+                name.to_owned()
+            } else {
+                name.to_uppercase()
+            };
+            let content = fs::read_to_string(folder.path().join(name)).unwrap();
+            assert_eq!(content, expected);
+        }
+
+        let again = enable_root_access_on_images(&engine, &mut efiesp, None).unwrap();
+        assert!(!again.changed());
+        assert!(again.main_os.is_empty());
     }
 }

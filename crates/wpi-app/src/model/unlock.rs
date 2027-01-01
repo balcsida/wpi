@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use wpi_core::{Bus, Mode};
-use wpi_imagepatch::{Donor, ImageCommand, VolumeAccess};
+use wpi_imagepatch::{Donor, FileVolume, ImageCommand, VolumeAccess};
 use wpi_unlock::{Generation, ProfileStore};
 
 use super::env::Environment;
@@ -138,6 +138,7 @@ pub struct ImagePlan {
     /// The image of MainOS, or the folder where it is mounted.
     pub main_os: Option<PathBuf>,
     /// An FFU image whose `mobilestartup.efi` replaces the one of EFIESP.
+    /// Not used with `root_access`, whose patch covers `bootarm.efi` as well.
     pub donor_ffu: Option<PathBuf>,
 }
 
@@ -544,22 +545,16 @@ impl<B: Bus> Operation<B> for RootOnImages {
     }
 
     fn run(self: Box<Self>, context: &mut Context<'_, B>) -> Outcome {
-        let plan = self.0;
-        let command = if plan.root_access {
-            ImageCommand::EnableRootAccess
-        } else {
-            ImageCommand::UnlockBootloader
-        };
         context.step("Patching the images...");
-        match patch_images(&plan, command) {
-            Ok(report) => {
-                for (definition, patched) in &report.main_os {
+        match patch_images(&self.0) {
+            Ok((changed, main_os)) => {
+                for (definition, patched) in &main_os {
                     context.log(
                         Severity::Info,
                         format!("{definition}: {}", patched.description),
                     );
                 }
-                if report.changed() {
+                if changed {
                     Outcome::success("The images were patched successfully!")
                 } else {
                     Outcome::success("The images were patched already; nothing was changed.")
@@ -570,32 +565,41 @@ impl<B: Bus> Operation<B> for RootOnImages {
     }
 }
 
-fn patch_images(
-    plan: &ImagePlan,
-    command: ImageCommand,
-) -> Result<wpi_imagepatch::ImageReport, wpi_imagepatch::Error> {
+/// Whether anything was written, and what the MainOS definitions did.
+type ImagesPatched = (bool, Vec<(&'static str, wpi_patch::PatchReport)>);
+
+fn patch_images(plan: &ImagePlan) -> Result<ImagesPatched, wpi_imagepatch::Error> {
     let engine = wpi_imagepatch::default_engine()?;
-    let donor = plan.donor_ffu.as_deref().map(Donor::Ffu);
+    let mut efiesp: Box<dyn FileVolume>;
+    let mut main_os: Option<Box<dyn wpi_patch::PatchTarget>>;
     if plan.efiesp.is_dir() {
-        let mut efiesp = wpi_imagepatch::DirVolume::new(&plan.efiesp);
-        let mut main_os = plan.main_os.as_deref().map(main_os_folder);
-        wpi_imagepatch::run_image_command(
-            &engine,
-            command,
-            &mut efiesp,
-            main_os
-                .as_mut()
-                .map(|target| target.as_mut() as &mut dyn wpi_patch::PatchTarget),
-            donor.as_ref(),
-        )
+        efiesp = Box::new(wpi_imagepatch::DirVolume::new(&plan.efiesp));
+        main_os = plan.main_os.as_deref().map(main_os_folder);
     } else {
-        wpi_imagepatch::run_image_command_on_files(
+        // Both are opened before anything is written.
+        efiesp = Box::new(wpi_imagepatch::open_fat_image(&plan.efiesp)?);
+        main_os = match &plan.main_os {
+            Some(path) => Some(Box::new(wpi_imagepatch::open_ntfs_image(path)?)),
+            None => None,
+        };
+    }
+    let main_os = main_os
+        .as_mut()
+        .map(|target| target.as_mut() as &mut dyn wpi_patch::PatchTarget);
+    if plan.root_access {
+        let report =
+            wpi_imagepatch::enable_root_access_on_images(&engine, efiesp.as_mut(), main_os)?;
+        Ok((report.changed(), report.main_os))
+    } else {
+        let donor = plan.donor_ffu.as_deref().map(Donor::Ffu);
+        let report = wpi_imagepatch::run_image_command(
             &engine,
-            command,
-            &plan.efiesp,
-            plan.main_os.as_deref(),
+            ImageCommand::UnlockBootloader,
+            efiesp.as_mut(),
+            main_os,
             donor.as_ref(),
-        )
+        )?;
+        Ok((report.changed(), report.main_os))
     }
 }
 

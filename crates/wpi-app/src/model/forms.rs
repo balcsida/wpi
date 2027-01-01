@@ -992,10 +992,15 @@ impl AppState {
         let Some(efiesp) = form.efiesp else {
             return;
         };
-        let mut lines = vec![format!(
-            "EFIESP ({}) gets the bootloader patch and nointegritychecks in its BCD.",
-            shown(&efiesp)
-        )];
+        let mut lines = vec![match card {
+            ImageCard::Unlock => format!(
+                "EFIESP ({}) gets the bootloader patch and nointegritychecks in its BCD.",
+                shown(&efiesp)
+            ),
+            ImageCard::Root => {
+                format!("EFIESP ({}) gets SecureBootHack-V1-EFIESP.", shown(&efiesp))
+            }
+        }];
         if let Some(donor) = &form.donor {
             lines.push(format!(
                 "Its mobilestartup.efi is replaced by the one of {} first.",
