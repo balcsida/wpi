@@ -634,6 +634,16 @@ fn log(state: &AppState) -> Log {
             command("clear", "Clear", Command::ClearLog),
             button("copy", "Copy", Action::CopyLog)
                 .with_hint("Copy the whole log to the clipboard"),
+            button(
+                "export",
+                "Export...",
+                pick_with(
+                    folder_dialog("Select the folder for the logs"),
+                    Input::ExportFolder,
+                ),
+            )
+            .with_hint("Save this log and the log files of the phone to a folder")
+            .enabled_if(state.can_start()),
         ],
         lines: if shown {
             state

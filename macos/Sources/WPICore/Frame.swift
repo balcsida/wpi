@@ -238,7 +238,7 @@ public struct Log: Sendable, Equatable, Codable {
     public var title: String
     /// Shows or hides the log.
     public var toggle: ActionButton
-    /// The buttons of the log: empty it, copy it.
+    /// The buttons of the log: empty it, copy it, export it.
     public var buttons: [ActionButton]
     /// The lines, the oldest first. Empty while the log is hidden.
     public var lines: [LogLine]

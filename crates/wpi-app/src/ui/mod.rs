@@ -756,7 +756,7 @@ pub struct Log {
     /// Shows or hides the log. It belongs in the header, where it can be
     /// reached while the log is hidden.
     pub toggle: Button,
-    /// The buttons of the log: empty it, copy it.
+    /// The buttons of the log: empty it, copy it, export it.
     pub buttons: Vec<Button>,
     /// The lines, the oldest first. Empty while the log is hidden. New
     /// lines are added at the end, so a front end that shows as many lines
@@ -850,6 +850,8 @@ pub enum Input {
     BackupFile,
     /// The folder for the log files of the phone. A path.
     LogsFolder,
+    /// The folder to export all logs to. A path.
+    ExportFolder,
     /// A file or folder that a page asks for. A path.
     File(FileChoice),
 }
@@ -922,6 +924,7 @@ impl Input {
             Input::DumpFolder => Command::ChooseDumpFolder(path()?),
             Input::BackupFile => Command::ChooseBackupFile(path()?),
             Input::LogsFolder => Command::SaveDeviceLogs(path()?),
+            Input::ExportFolder => Command::ExportLogs(path()?),
             Input::File(choice) => Command::Page(choice.command(path()?)),
         })
     }

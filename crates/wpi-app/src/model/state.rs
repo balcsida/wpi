@@ -294,6 +294,9 @@ pub enum Command {
     Switch(Target),
     /// Save the log files that the phone hands out to this folder.
     SaveDeviceLogs(PathBuf),
+    /// Save the log pane, and the log files of the phone when it hands out
+    /// some, to this folder.
+    ExportLogs(PathBuf),
     /// An FFU file was chosen on the Flash screen.
     ChooseFlashImage(PathBuf),
     /// Go on although the image or the phone look wrong.
@@ -935,6 +938,10 @@ impl AppState {
                     .is_some_and(|page| !page.log_files.is_empty());
                 (self.can_start() && has_logs).then_some(Request::SaveLogs { folder })
             }
+            Command::ExportLogs(folder) => self.can_start().then(|| Request::ExportLogs {
+                folder,
+                log: self.log_text(),
+            }),
             Command::ChooseFlashImage(path) => {
                 self.flash = FlashForm {
                     image: FfuChoice::Reading(path.clone()),

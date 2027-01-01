@@ -100,6 +100,14 @@ pub enum Request {
         /// The folder to write them to.
         folder: PathBuf,
     },
+    /// Save the log of this program, and the log files of the phone when it
+    /// hands out some.
+    ExportLogs {
+        /// The folder to write them to.
+        folder: PathBuf,
+        /// The log of this program.
+        log: String,
+    },
     /// Switch the phone to flash mode and find out what the unlock and the
     /// restore of the boot loader need, with the files the repository has.
     ReadUnlockFacts,
@@ -403,6 +411,7 @@ pub fn built_in<B: Bus>(request: Request) -> Option<Box<dyn Operation<B>>> {
         }),
         Request::BackupPartitionTable { xml } => Box::new(BackupPartitionTable { xml }),
         Request::SaveLogs { folder } => Box::new(SaveLogs { folder }),
+        Request::ExportLogs { folder, log } => Box::new(ExportLogs { folder, log }),
         Request::ReadUnlockFacts => Box::new(unlock::ReadFacts),
         Request::UnlockBootloader(plan) => Box::new(unlock::Unlock(plan)),
         Request::RestoreBootloader(plan) => Box::new(unlock::Relock(plan)),
@@ -933,5 +942,60 @@ impl<B: Bus> Operation<B> for SaveLogs {
                 names.len()
             ))
         }
+    }
+}
+
+/// Saves the log of this program, and next to it the log files that a
+/// running phone hands out.
+struct ExportLogs {
+    folder: PathBuf,
+    log: String,
+}
+
+impl ExportLogs {
+    /// Writes the log under the first name that is free: the log of an
+    /// earlier run cannot be made again.
+    fn write(&self) -> std::io::Result<PathBuf> {
+        fs::create_dir_all(&self.folder)?;
+        let mut number = 1;
+        loop {
+            let path = self.folder.join(format!("wpi-log-{number}.txt"));
+            match File::create_new(&path) {
+                Ok(mut file) => {
+                    file.write_all(self.log.as_bytes())?;
+                    return Ok(path);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl<B: Bus> Operation<B> for ExportLogs {
+    fn title(&self) -> String {
+        "Exporting logs...".to_owned()
+    }
+
+    fn run(self: Box<Self>, context: &mut Context<'_, B>) -> Outcome {
+        let saved = match self.write() {
+            Ok(path) => Outcome::success(format!("The log was saved to {}", path.display())),
+            Err(error) => {
+                return Outcome::failure("The log could not be saved")
+                    .with_detail(error.to_string());
+            }
+        };
+        if context.page().is_none_or(|page| page.log_files.is_empty()) {
+            return saved;
+        }
+        // The log of this program is saved, whatever the phone does now.
+        let phone = Box::new(SaveLogs {
+            folder: self.folder,
+        })
+        .run(context);
+        saved.with_detail(match phone.detail {
+            Some(detail) => format!("{} {detail}", phone.message),
+            None => phone.message,
+        })
     }
 }

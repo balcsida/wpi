@@ -903,6 +903,14 @@ fn the_log_holds_its_lines_only_while_it_is_shown() {
         copy.hint.as_deref(),
         Some("Copy the whole log to the clipboard")
     );
+    let Action::PickFile { dialog, then } = &button(&frame, "Export...").action else {
+        panic!("the folder is asked for with a dialog");
+    };
+    assert_eq!(dialog.mode, DialogMode::Folder);
+    assert_eq!(
+        command_of(then, Some(Value::Path("logs".to_owned()))),
+        Command::ExportLogs(PathBuf::from("logs"))
+    );
 
     let hidden = shown("log-hidden");
     assert!(!hidden.log.shown);

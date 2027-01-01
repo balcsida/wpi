@@ -286,7 +286,7 @@ final class PresenterTests: XCTestCase {
         XCTAssertEqual(log.lines.map(\.symbol), [nil, "exclamationmark.triangle.fill", "xmark.octagon.fill"])
         XCTAssertEqual(log.lines.map(\.tint), [.primary, .orange, .red])
         XCTAssertEqual(log.toggle.label, "Show log")
-        XCTAssertEqual(log.buttons.map(\.id), ["clear", "copy"])
+        XCTAssertEqual(log.buttons.map(\.id), ["clear", "copy", "export"])
         XCTAssertEqual(log.buttons[1].tooltip, "Copy the whole log to the clipboard")
     }
 

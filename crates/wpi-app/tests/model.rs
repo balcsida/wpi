@@ -734,6 +734,41 @@ fn the_logs_of_the_phone_are_saved() {
 }
 
 #[test]
+fn all_logs_are_exported_and_an_earlier_export_stays() {
+    let folder = tempfile::tempdir().unwrap();
+    let read = |name: &str| std::fs::read_to_string(folder.path().join(name));
+    let bus = bus();
+    let (mut engine, events) = engine(&bus);
+    let mut state = AppState::new(true);
+    let mut export = |engine: &mut Engine<_>| {
+        for event in take(&events) {
+            state.apply(event);
+        }
+        let log = state.log_text();
+        let request = state.command(Command::ExportLogs(folder.path().to_owned()));
+        engine.handle(request.expect("nothing else runs"));
+        let events = take(&events);
+        assert!(finished(&events).success, "{events:#?}");
+        log
+    };
+
+    // Without a phone there is the log of the program.
+    engine.poll();
+    let first = export(&mut engine);
+    assert_eq!(read("wpi-log-1.txt").unwrap(), first);
+    assert!(read("Boot.log").is_err());
+
+    // A phone that runs gives its own log files too.
+    bus.plug("1", phone(DemoMode::Normal));
+    engine.poll();
+    let second = export(&mut engine);
+    assert!(second.contains("Connected device: Lumia"), "{second}");
+    assert_eq!(read("wpi-log-2.txt").unwrap(), second);
+    assert_eq!(read("wpi-log-1.txt").unwrap(), first);
+    assert!(read("Boot.log").unwrap().contains("Windows Phone"));
+}
+
+#[test]
 fn an_ffu_image_is_dumped() {
     let folder = tempfile::tempdir().unwrap();
     let path = common::ffu_file(folder.path(), 4);
