@@ -2,7 +2,7 @@
 
 What changed in each release, newest first. The notes of the releases before these are on the [releases page](https://github.com/balcsida/wpi/releases).
 
-## Unreleased
+## 1.0.0-beta.2
 
 ### Added
 
@@ -11,6 +11,7 @@ What changed in each release, newest first. The notes of the releases before the
 ### Fixed
 
 - `wpi-gtk` that was unpacked from the archive and not installed with `install.sh` no longer shows a broken picture as its icon, in the title bar on KDE and in its About dialog. It takes the icon that lies next to it in the archive, and without that file it shows no icon.
+- "Enable Root Access on ROM images" in the apps uses the V1 boot patch, as the original does. It takes 13 OS versions that it refused before, such as 8.10.14234.375, leaves the BCD store alone and has no donor FFU any more. It no longer takes 10.0.10011.16384, which only the V2 patch of the command line knows. The patch was tried on the EFIESP images of two phones, and no image patched this way was flashed to a phone yet.
 
 ## 1.0.0-beta.1
 
