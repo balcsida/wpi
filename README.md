@@ -202,7 +202,7 @@ The original Windows Phone Internals and `wpi` from before this patch (v0.1.0-al
 
 ## When it can't read your phone
 
-`wpi devices --verbose` lists the USB interfaces of the phone and marks the one the tool would use. It opens the phone to read its descriptors and sends nothing else. Please attach its output if you open an issue. In the apps the Copy button of the log panel copies the whole log.
+`wpi devices --verbose` lists the USB interfaces of the phone and marks the one the tool would use. It opens the phone to read its descriptors and sends nothing else. Please attach its output if you open an issue. In the apps the Copy button of the log panel copies the whole log. Its "Export..." button saves the log to a folder, and next to it the log files of the phone, if the phone runs Windows and hands them out. The app forgets its log when you close it, so export it before that. The logs may have the IMEI and other numbers of your phone in them, so look at them before you share them.
 
 A running phone has several USB interfaces and only one of them answers. The tool asks the phone which one it is, and takes the last vendor-specific one if the phone doesn't tell. If that is the wrong one for your phone, you can set the number by hand with the `WPI_CARE_INTERFACE` environment variable:
 

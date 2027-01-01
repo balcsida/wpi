@@ -18,7 +18,7 @@ Output of `wpi devices --verbose`:
 ```
 ```
 
-The log, if you used an app (the Copy button of the log panel copies all of it):
+The log, if you used an app (the Copy button of the log panel copies all of it, "Export..." saves it to a folder with the logs of the phone):
 
 ```
 ```

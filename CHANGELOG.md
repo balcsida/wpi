@@ -4,6 +4,10 @@ What changed in each release, newest first. The notes of the releases before the
 
 ## Unreleased
 
+### Added
+
+- The log panel of the apps has an "Export..." button. It saves the log to a folder, and next to it the log files of the phone, if the phone runs Windows and hands them out. An earlier export in the same folder stays.
+
 ### Fixed
 
 - `wpi-gtk` that was unpacked from the archive and not installed with `install.sh` no longer shows a broken picture as its icon, in the title bar on KDE and in its About dialog. It takes the icon that lies next to it in the archive, and without that file it shows no icon.

@@ -720,6 +720,27 @@
         "action": {
           "kind": "copy_log"
         }
+      },
+      {
+        "id": "export",
+        "label": "Export...",
+        "hint": "Save this log and the log files of the phone to a folder",
+        "enabled": false,
+        "why_disabled": null,
+        "role": "normal",
+        "action": {
+          "kind": "pick_file",
+          "dialog": {
+            "mode": "folder",
+            "title": "Select the folder for the logs",
+            "filters": [],
+            "file_name": null
+          },
+          "then": {
+            "kind": "input",
+            "input": "export_folder"
+          }
+        }
       }
     ],
     "lines": [
