@@ -2,7 +2,7 @@
 
 What changed in each release, newest first. The notes of the releases before these are on the [releases page](https://github.com/balcsida/wpi/releases).
 
-## Unreleased
+## 1.0.0-beta.2
 
 ### Added
 
